@@ -97,7 +97,7 @@ See `PORT.md` "Fixture round, the last seven".
 | Case | Status | Root cause |
 | --- | --- | --- |
 | `collapse_vars/issue_2436_6` | **pass** | Wrong code (`(void 0).b`). A `value_def` collapse (`c=o` into `c.a`, `c.b`) does `value_def.replaced--` per rewritten read; the port kept `o`'s count at 1, so after flatten `get_lhs` took `var o={..}` as single-use and moved it into its first read. `body.rs` now adds the reads to `unreplaced`. |
-| `collapse_vars/unsafe_builtin` | open | |
+| `collapse_vars/unsafe_builtin` | **pass** | collapse's `has_side_effects` / `may_throw` / `is_modified` had no compressor, so `Math.abs(a)` (pure under `unsafe`) was a side effect and `Math` in `get_lvalues` was modified by its call. `body.rs` `collect_pure_calls` marks the calls `natives::callee_pure_by_options` / `is_call_pure` clear (`tighten.rs` `PURE_CALLS`); `expr_effects`, `expr_may_throw` and `is_callee` (`is_modified`'s `!parent.is_callee_pure(compressor)`, which also had no annotation test) read them. |
 | `collapse_vars/issue_2506` | open | |
 | `drop-unused/unused_null_conditional_chain_2` | open | |
 | `hoist_props/undefined_key` | open | |
