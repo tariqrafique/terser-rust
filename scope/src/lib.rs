@@ -6,9 +6,11 @@
 //! spelling is chosen after character frequency is counted on the unmangled
 //! print, which is what makes the output byte-exact.
 
-use ast::{Data, FuncKind, Key, N, Node, SymKind};
-use std::collections::HashMap;
+use ast::{Data, FuncKind, Key, N, SymKind};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+
+pub mod propmangle;
 
 const LEADING: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ$_";
 const DIGITS: &[u8] = b"0123456789";
@@ -26,6 +28,9 @@ struct Def {
 
 struct Scope {
     parent: Option<usize>,
+    /// The function expression's own name definition (terser
+    /// `AST_Function.next_mangled`: an argument never takes its mangled name).
+    lambda_def: Option<usize>,
     fn_scope: usize,
     block: bool,
     func: bool,
@@ -36,6 +41,13 @@ struct Scope {
     vars: HashMap<String, usize>,
     enclosed: Vec<usize>,
     cname: i32,
+}
+
+/// terser `expand_names` walk: an `AST_Scope` node (its variables) or an
+/// `AST_SymbolCatch` (its definition), in tree order.
+enum RenameEvent {
+    Scope(usize),
+    Catch(N),
 }
 
 enum LabelEvent {
@@ -54,6 +66,7 @@ struct Analyzer {
     label_nodes: Vec<N>,
     label_ref_nodes: Vec<N>,
     label_events: Vec<LabelEvent>,
+    rename_events: Vec<RenameEvent>,
     label_refs: HashMap<usize, usize>,
     refs: Vec<(N, usize)>,
     error: Option<ScopeError>,
@@ -62,7 +75,26 @@ struct Analyzer {
     /// terser `mangle_names` `unmangleable_names`: the names of the
     /// `MASK_EXPORT_DONT_MANGLE` definitions, which `next_mangled` never
     /// hands out in any scope.
-    unmangleable_names: std::collections::HashSet<String>,
+    unmangleable_names: HashSet<String>,
+    /// terser `toplevel.globals`: undeclared names. They also sit in the
+    /// toplevel scope's `vars` unless a declaration there has the name.
+    globals: HashMap<String, usize>,
+    /// The scope each reference was seen in.
+    ref_scope: HashMap<usize, usize>,
+    /// Catch parameters in tree order with their catch scope (`ie8` / `safari10`).
+    catch_syms: Vec<(N, usize)>,
+    /// `for` / `for in` / `for of` scopes (`safari10`).
+    for_scopes: Vec<usize>,
+    /// `var x = function(){}`: the binding nodes (terser `function_defs`).
+    fn_var_nodes: Vec<N>,
+    /// terser `mangle_names` `function_defs`, live while names are assigned.
+    function_defs: Option<HashSet<usize>>,
+    /// terser `mangle_names` `mangled_names`: the name cache's values, which
+    /// a toplevel definition never takes.
+    cache_values: HashSet<String>,
+    /// `export {x as y} from "m"`: `x` names the other module's export and is
+    /// bound as a global (terser pass 2, `AST_NameMapping` with `module_name`).
+    forced_globals: HashSet<usize>,
 }
 
 /// terser `scope.js` `format_mangler_options`. `module` implies `toplevel`.
@@ -72,6 +104,76 @@ pub struct MangleOptions {
     /// terser `figure_out_scope` with `module`: the code is strict, so a function
     /// declaration in a block is bound in the block.
     pub module: bool,
+    /// Mangle names in scopes that use `eval` or `with`.
+    pub eval: bool,
+    /// terser `figure_out_scope` pass 3: a catch parameter is bound in the
+    /// enclosing function scope; a function expression's name is mangled in
+    /// the parent scope.
+    pub ie8: bool,
+    /// The catch rebinding of `ie8`, and a `for` scope never reuses a name of
+    /// its parent scope (pass 4).
+    pub safari10: bool,
+    pub keep_fnames: KeepName,
+    pub keep_classnames: KeepName,
+    /// Never used as a mangled name and never mangled (`arguments` is always
+    /// reserved).
+    pub reserved: HashSet<String>,
+    /// `mangle.cache.props` (the `$` already stripped): an undeclared or
+    /// toplevel name found here takes the cached name.
+    pub cache: Option<HashMap<String, String>>,
+    pub nth_identifier: NthIdentifier,
+    /// `mangle.properties` is set: property names leave the character
+    /// frequency too.
+    pub properties: bool,
+}
+
+/// terser `keep_name`: `true` or a RegExp tested against the name.
+#[derive(Clone, Debug, Default)]
+pub enum KeepName {
+    #[default]
+    Off,
+    All,
+    Pattern(regex::Regex),
+}
+
+impl KeepName {
+    pub fn keeps(&self, name: &str) -> bool {
+        match self {
+            KeepName::Off => false,
+            KeepName::All => true,
+            KeepName::Pattern(re) => re.is_match(name),
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        !matches!(self, KeepName::Off)
+    }
+}
+
+/// terser `nth_identifier`. `Base54` is terser's frequency-sorted `base54`;
+/// the others stand for the function-valued options of the compress tests
+/// (they have no `reset` / `sort`, so no frequency is counted).
+#[derive(Clone, Debug, Default)]
+pub enum NthIdentifier {
+    #[default]
+    Base54,
+    /// `get(n)` returns this string for every `n`.
+    Const(String),
+    /// `get(n)` returns the `n`th character, `"undefined"` past the end.
+    Index(Vec<char>),
+}
+
+/// A JavaScript RegExp as a Rust regex (`i`, `m`, `s` flags; `g` / `y` do not
+/// change `test` on a fresh object).
+pub fn js_regex(source: &str, flags: &str) -> Option<regex::Regex> {
+    let mut prefix = String::new();
+    for flag in ['i', 'm', 's'] {
+        if flags.contains(flag) {
+            prefix.push(flag);
+        }
+    }
+    let pattern = if prefix.is_empty() { source.to_string() } else { format!("(?{prefix}){source}") };
+    regex::Regex::new(&pattern).ok()
 }
 
 #[derive(Clone)]
@@ -86,6 +188,25 @@ pub fn mangle_map(root: &N) -> Result<(HashMap<usize, String>, HashMap<String, S
 }
 
 pub fn mangle_map_with(root: &N, opts: &MangleOptions) -> Result<(HashMap<usize, String>, HashMap<String, String>), ScopeError> {
+    let m = mangle(root, opts)?;
+    Ok((m.names, m.privates))
+}
+
+/// The name mangler's result.
+pub struct Mangled {
+    /// Mangled name of each renamed symbol node (`Rc::as_ptr`).
+    pub names: HashMap<usize, String>,
+    /// Mangled name of each private name (`#x`).
+    pub privates: HashMap<String, String>,
+    /// Symbol references bound to undeclared globals (`Rc::as_ptr`).
+    pub undeclared: HashSet<usize>,
+    /// `nth_identifier` as `compute_char_frequency` left it.
+    pub base54: NameGen,
+}
+
+/// terser `figure_out_scope`, `compute_char_frequency`, `mangle_names` and
+/// the naming of `mangle_private_properties`.
+pub fn mangle(root: &N, opts: &MangleOptions) -> Result<Mangled, ScopeError> {
     let mut a = Analyzer::new();
     a.opts = opts.clone();
     a.scopes[0].strict = opts.module;
@@ -95,26 +216,39 @@ pub fn mangle_map_with(root: &N, opts: &MangleOptions) -> Result<(HashMap<usize,
     }
     a.resolve_refs();
     a.enclose_redefined_catches();
-    // Frequency is counted on the comment-free print. The mangled result
-    // still keeps license comments.
-    let printed = codegen::print_without_comments(root);
-    let mut freq = Freq::new();
-    freq.consider(&printed, 1);
-    // terser's print hook subtracts a symbol at each place it is printed; the
-    // compressor can put one node at several places (collapse's `multi_replacer`).
-    let mangleable: HashMap<usize, String> = a.mangleable_nodes().into_iter().collect();
-    fn uses(n: &N, out: &mut HashMap<usize, usize>) {
-        *out.entry(Rc::as_ptr(n) as usize).or_insert(0) += 1;
-        ast::walk_children(n, &mut |c| uses(c, out));
+    if opts.ie8 || opts.safari10 {
+        a.rebind_catches();
     }
-    let mut counts = HashMap::new();
-    uses(root, &mut counts);
-    for (ptr, name) in &mangleable {
-        for _ in 0..counts.get(ptr).copied().unwrap_or(1).max(1) {
-            freq.consider(name, -1);
+    if opts.safari10 {
+        a.enclose_for_scopes();
+    }
+    let mut freq = NameGen::new(opts.nth_identifier.clone());
+    // terser `compute_char_frequency` returns early for an `nth_identifier`
+    // without `reset` / `consider` / `sort`.
+    if matches!(opts.nth_identifier, NthIdentifier::Base54) {
+        // NameGenuency is counted on the comment-free print. The mangled result
+        // still keeps license comments.
+        let printed = codegen::print_without_comments(root);
+        freq.consider(&printed, 1);
+        // terser's print hook subtracts a symbol at each place it is printed; the
+        // compressor can put one node at several places (collapse's `multi_replacer`).
+        let mangleable: HashMap<usize, String> = a.mangleable_nodes().into_iter().collect();
+        fn uses(n: &N, out: &mut HashMap<usize, usize>) {
+            *out.entry(Rc::as_ptr(n) as usize).or_insert(0) += 1;
+            ast::walk_children(n, &mut |c| uses(c, out));
         }
+        let mut counts = HashMap::new();
+        uses(root, &mut counts);
+        for (ptr, name) in &mangleable {
+            for _ in 0..counts.get(ptr).copied().unwrap_or(1).max(1) {
+                freq.consider(name, -1);
+            }
+        }
+        if opts.properties {
+            subtract_props(root, &mut freq);
+        }
+        freq.sort();
     }
-    freq.sort();
     a.assign(&freq);
     let mut map = HashMap::new();
     for (ptr, id) in &a.node_def {
@@ -130,13 +264,132 @@ pub fn mangle_map_with(root: &N, opts: &MangleOptions) -> Result<(HashMap<usize,
         n += 1;
         privates.insert(name.clone(), freq.get(n));
     }
-    Ok((map, privates))
+    let undeclared = a.node_def.iter().filter(|(_, id)| a.defs[**id].undeclared).map(|(p, _)| *p).collect();
+    Ok(Mangled { names: map, privates, undeclared, base54: freq })
+}
+
+/// terser `compute_char_frequency` with `mangle.properties`: each printed
+/// `a.b` subtracts `b` (`#b` for a private name), each `a["b"]` its strings.
+fn subtract_props(n: &N, freq: &mut NameGen) {
+    fn skip_string(n: &N, freq: &mut NameGen) {
+        match &n.data {
+            Data::String { value, .. } => freq.consider(value, -1),
+            Data::Cond { cons, alt, .. } => {
+                skip_string(cons, freq);
+                skip_string(alt, freq);
+            }
+            Data::Seq { exprs } => {
+                if let Some(last) = exprs.last() {
+                    skip_string(last, freq);
+                }
+            }
+            _ => {}
+        }
+    }
+    ast::walk_children(n, &mut |c| subtract_props(c, freq));
+    match &n.data {
+        Data::Dot { prop, private: true, .. } => freq.consider(&format!("#{prop}"), -1),
+        Data::Dot { prop, .. } => freq.consider(prop, -1),
+        Data::Sub { prop, .. } => skip_string(prop, freq),
+        _ => {}
+    }
+}
+
+/// terser `AST_Toplevel.expand_names` after `figure_out_scope` (the
+/// `rename` option of the compress tests): every function-level variable and
+/// catch parameter that may be mangled gets the next `nth_identifier` name in
+/// one sequence over the whole tree, before compress. Block-scoped
+/// declarations other than catch parameters keep their names.
+pub fn expand_names(root: &N, opts: &MangleOptions) -> Result<N, ScopeError> {
+    let mut a = Analyzer::new();
+    a.opts = opts.clone();
+    a.scopes[0].strict = opts.module;
+    a.walk(root);
+    if let Some(err) = a.error.clone() {
+        return Err(err);
+    }
+    a.resolve_refs();
+    a.enclose_redefined_catches();
+    if opts.ie8 || opts.safari10 {
+        a.rebind_catches();
+    }
+    if opts.safari10 {
+        a.enclose_for_scopes();
+    }
+    let freq = NameGen::new(opts.nth_identifier.clone());
+    let events = std::mem::take(&mut a.rename_events);
+    let mut visit: Vec<usize> = Vec::new();
+    let mut globals: Vec<usize> = a.globals.values().copied().collect();
+    globals.sort_unstable();
+    visit.extend(globals);
+    for event in &events {
+        match event {
+            RenameEvent::Scope(id) => visit.extend(a.scopes[*id].vars_order.iter().copied()),
+            RenameEvent::Catch(n) => {
+                if let Some(&id) = a.node_def.get(&(Rc::as_ptr(n) as usize)) {
+                    visit.push(id);
+                }
+            }
+        }
+    }
+    // terser `find_colliding_names`.
+    let cache = opts.cache.clone();
+    let mut avoid: HashSet<String> = opts.reserved.clone();
+    avoid.insert("arguments".into());
+    for &id in &visit {
+        let d = &a.defs[id];
+        if let Some(cached) = cache.as_ref().filter(|_| d.global).and_then(|c| c.get(&d.name)) {
+            avoid.insert(cached.clone());
+        } else if a.unmangleable(id) {
+            avoid.insert(d.name.clone());
+        }
+    }
+    let originals: Vec<String> = a.defs.iter().map(|d| d.name.clone()).collect();
+    let mut cname = 0i32;
+    for id in visit {
+        if a.defs[id].global && cache.is_some() {
+            continue;
+        }
+        if a.unmangleable(id) || a.reserved(&a.defs[id].name) {
+            continue;
+        }
+        let name = match a.redefined_catch(id) {
+            Some(redef) => a.defs[redef].name.clone(),
+            None => loop {
+                let name = freq.get(cname);
+                cname += 1;
+                if !avoid.contains(&name) && !is_reserved(&name) {
+                    break name;
+                }
+            },
+        };
+        a.defs[id].name = name;
+    }
+    let mut map: HashMap<usize, String> = HashMap::new();
+    for (ptr, id) in &a.node_def {
+        if a.defs[*id].name != originals[*id] {
+            map.insert(*ptr, a.defs[*id].name.clone());
+        }
+    }
+    fn rename(n: &N, map: &HashMap<usize, String>) -> N {
+        if let Data::Symbol { kind, quote, .. } = &n.data {
+            if let Some(name) = map.get(&(Rc::as_ptr(n) as usize)) {
+                return n.rebuild(Data::Symbol { name: name.clone(), kind: *kind, quote: *quote });
+            }
+        }
+        ast::map_children(n, &mut |c| rename(c, map))
+    }
+    if map.is_empty() {
+        return Ok(Rc::clone(root));
+    }
+    Ok(rename(root, &map))
 }
 
 impl Analyzer {
     fn new() -> Self {
         let top = Scope {
             parent: None,
+            lambda_def: None,
             fn_scope: 0,
             block: false,
             func: true,
@@ -158,12 +411,21 @@ impl Analyzer {
             label_nodes: Vec::new(),
             label_ref_nodes: Vec::new(),
             label_events: Vec::new(),
+            rename_events: vec![RenameEvent::Scope(0)],
             label_refs: HashMap::new(),
             refs: Vec::new(),
             error: None,
             privates: Vec::new(),
             opts: MangleOptions::default(),
-            unmangleable_names: std::collections::HashSet::new(),
+            unmangleable_names: HashSet::new(),
+            globals: HashMap::new(),
+            ref_scope: HashMap::new(),
+            catch_syms: Vec::new(),
+            for_scopes: Vec::new(),
+            fn_var_nodes: Vec::new(),
+            function_defs: None,
+            cache_values: HashSet::new(),
+            forced_globals: HashSet::new(),
         }
     }
 
@@ -222,7 +484,7 @@ impl Analyzer {
 
     fn def_global(&mut self, node: &N, name: &str) {
         let ptr = Rc::as_ptr(node) as usize;
-        if let Some(&id) = self.scopes[0].vars.get(name) {
+        if let Some(&id) = self.globals.get(name) {
             self.node_def.insert(ptr, id);
             self.note_enclosed(self.cur, id);
             return;
@@ -238,8 +500,11 @@ impl Analyzer {
             kind: SymKind::Ref,
             funarg: false,
         });
-        self.scopes[0].vars.insert(name.to_string(), id);
-        self.scopes[0].vars_order.push(id);
+        self.globals.insert(name.to_string(), id);
+        if !self.scopes[0].vars.contains_key(name) {
+            self.scopes[0].vars.insert(name.to_string(), id);
+            self.scopes[0].vars_order.push(id);
+        }
         self.node_def.insert(ptr, id);
         self.note_enclosed(self.cur, id);
     }
@@ -275,6 +540,7 @@ impl Analyzer {
         let fn_scope = if func { id } else { self.fn_scope };
         self.scopes.push(Scope {
             parent: Some(parent),
+            lambda_def: None,
             fn_scope,
             block,
             func,
@@ -288,6 +554,7 @@ impl Analyzer {
         });
         self.cur = id;
         if func {
+            self.rename_events.push(RenameEvent::Scope(id));
             self.fn_scope = id;
             if !matches_arrow_scope() {
                 // arguments is installed by walk_func when it is not an arrow
@@ -327,7 +594,7 @@ impl Analyzer {
                 self.push_scope(false, true, true);
                 if let Some(name) = name {
                     if let Data::Symbol { kind: SymKind::Class, name: nm, .. } = &name.data {
-                        self.define(self.cur, name, nm, SymKind::Class);
+                        let _ = self.define(self.cur, name, nm, SymKind::Class);
                     }
                 }
                 if let Some(ext) = extends {
@@ -361,6 +628,7 @@ impl Analyzer {
                 let prev_c = self.cur;
                 let prev_f = self.fn_scope;
                 self.push_scope(true, false, false);
+                self.for_scopes.push(self.cur);
                 if let Some(i) = init {
                     self.walk(i);
                 }
@@ -377,6 +645,7 @@ impl Analyzer {
                 let prev_c = self.cur;
                 let prev_f = self.fn_scope;
                 self.push_scope(true, false, false);
+                self.for_scopes.push(self.cur);
                 self.walk(init);
                 self.walk(object);
                 self.walk(body);
@@ -386,6 +655,7 @@ impl Analyzer {
                 let prev_c = self.cur;
                 let prev_f = self.fn_scope;
                 self.push_scope(true, false, false);
+                self.for_scopes.push(self.cur);
                 self.walk(init);
                 self.walk(object);
                 self.walk(body);
@@ -464,6 +734,14 @@ impl Analyzer {
             }
             // terser `mark_export`: a declaration directly under `export`
             // keeps its name, except a default-exported function or class.
+            Data::Export { names: Some(names), module_name: Some(_), .. } => {
+                for m in names {
+                    if let Data::NameMap { name, .. } = &m.data {
+                        self.forced_globals.insert(Rc::as_ptr(name) as usize);
+                    }
+                }
+                self.walk_children(&n.data);
+            }
             Data::Export { is_default, definition: Some(def), .. } => {
                 self.walk_children(&n.data);
                 let default_decl = *is_default
@@ -508,7 +786,7 @@ impl Analyzer {
             if let Some(name) = name {
                 if let Data::Symbol { name: nm, kind: sk, .. } = &name.data {
                     let target = if self.scopes[self.cur].strict { self.cur } else { self.fn_scope };
-                    self.define(target, name, nm, *sk);
+                    let _ = self.define(target, name, nm, *sk);
                 }
             }
         }
@@ -522,7 +800,10 @@ impl Analyzer {
         if kind != FuncKind::Decl {
             if let Some(name) = name {
                 if let Data::Symbol { name: nm, kind: sk, .. } = &name.data {
-                    self.define(fs, name, nm, *sk);
+                    let _ = self.define(fs, name, nm, *sk);
+                    if kind == FuncKind::Expr {
+                        self.scopes[fs].lambda_def = self.node_def.get(&(Rc::as_ptr(name) as usize)).copied();
+                    }
                 }
             }
         }
@@ -573,6 +854,11 @@ impl Analyzer {
                 None => self.cur,
             };
             self.bind_pattern(name, scope);
+            if let (Data::Symbol { .. }, Some(v)) = (&name.data, value) {
+                if matches!(v.data, Data::Func { name: None, .. }) {
+                    self.fn_var_nodes.push(Rc::clone(name));
+                }
+            }
             if let Some(v) = value {
                 self.walk(v);
             }
@@ -585,7 +871,11 @@ impl Analyzer {
         match &n.data {
             Data::Symbol { kind, name, .. } if is_binding(*kind) => {
                 let where_ = if *kind == SymKind::Var { self.fn_scope } else { scope };
-                self.define(where_, n, name, *kind);
+                let _ = self.define(where_, n, name, *kind);
+                if *kind == SymKind::Catch {
+                    self.catch_syms.push((Rc::clone(n), where_));
+                    self.rename_events.push(RenameEvent::Catch(Rc::clone(n)));
+                }
             }
             Data::DefaultAssign { left, right } | Data::Assign { left, right, .. } => {
                 self.bind_pattern(left, scope);
@@ -616,7 +906,7 @@ impl Analyzer {
             SymKind::Var | SymKind::Let | SymKind::Const | SymKind::Using | SymKind::Funarg | SymKind::Catch | SymKind::Import => {
                 let scope = if kind == SymKind::Var || kind == SymKind::Funarg { self.fn_scope } else { self.cur };
                 if !self.node_def.contains_key(&(Rc::as_ptr(n) as usize)) {
-                    self.define(scope, n, name, kind);
+                    let _ = self.define(scope, n, name, kind);
                 }
             }
             _ => {}
@@ -657,14 +947,22 @@ impl Analyzer {
                 if *kind == SymKind::LabelRef || *kind == SymKind::Label {
                     continue;
                 }
-                if let Some(id) = self.find(*scope, name) {
-                    self.node_def.insert(Rc::as_ptr(n) as usize, id);
+                let ptr = Rc::as_ptr(n) as usize;
+                self.ref_scope.insert(ptr, *scope);
+                let found = if self.forced_globals.contains(&ptr) { None } else { self.find(*scope, name) };
+                if let Some(id) = found {
+                    self.node_def.insert(ptr, id);
                     self.note_enclosed(*scope, id);
                 } else {
                     let saved = self.cur;
                     self.cur = *scope;
                     self.def_global(n, name);
                     self.cur = saved;
+                    if *kind == SymKind::Export {
+                        if let Some(&id) = self.node_def.get(&ptr) {
+                            self.defs[id].export_dont = true;
+                        }
+                    }
                 }
             }
         }
@@ -697,25 +995,100 @@ impl Analyzer {
         !self.unmangleable(id)
     }
 
-    fn can_mangle(&self, id: usize) -> bool {
-        self.freq_subtract(id) && !is_reserved(&self.defs[id].name)
+    /// terser `format_mangler_options` `reserved` (always with `arguments`).
+    fn reserved(&self, name: &str) -> bool {
+        name == "arguments" || self.opts.reserved.contains(name)
     }
 
+    /// terser `SymbolDef.unmangleable`.
     fn unmangleable(&self, id: usize) -> bool {
         let d = &self.defs[id];
+        if let Some(fdefs) = &self.function_defs {
+            if fdefs.contains(&id) && self.opts.keep_fnames.keeps(&d.name) {
+                return true;
+            }
+        }
         if (d.global && !self.opts.toplevel) || d.undeclared || d.export_dont {
             return true;
         }
-        if self.scopes[d.scope].pinned {
+        if !self.opts.eval && self.scopes[d.scope].pinned {
             return true;
         }
-        if d.kind == SymKind::Method {
-            return true;
+        match d.kind {
+            SymKind::Lambda | SymKind::Defun => self.opts.keep_fnames.keeps(&d.name),
+            SymKind::Method => true,
+            SymKind::Class | SymKind::DefClass => self.opts.keep_classnames.keeps(&d.name),
+            _ => false,
         }
-        false
     }
 
-    fn assign(&mut self, freq: &Freq) {
+    /// terser `figure_out_scope` pass 3 (`ie8` / `safari10`): a catch
+    /// parameter and its references are bound to the enclosing function
+    /// scope's variable of that name, a global, or a new variable there. The
+    /// catch scope keeps its own definition, which is still mangled.
+    fn rebind_catches(&mut self) {
+        let catches = std::mem::take(&mut self.catch_syms);
+        for (node, cscope) in catches {
+            let ptr = Rc::as_ptr(&node) as usize;
+            let Some(&old) = self.node_def.get(&ptr) else { continue };
+            let name = self.defs[old].name.clone();
+            let defun = self.scopes[cscope].fn_scope;
+            let def = match self.find(defun, &name).or_else(|| self.globals.get(&name).copied()) {
+                Some(def) => def,
+                None => {
+                    let id = self.defs.len();
+                    self.defs.push(Def {
+                        name: name.clone(),
+                        mangled: None,
+                        scope: defun,
+                        global: self.scopes[defun].parent.is_none(),
+                        undeclared: false,
+                        export_dont: false,
+                        kind: SymKind::Catch,
+                        funarg: false,
+                    });
+                    self.scopes[defun].vars.insert(name.clone(), id);
+                    self.scopes[defun].vars_order.push(id);
+                    id
+                }
+            };
+            let mut refs: Vec<usize> = self
+                .node_def
+                .iter()
+                .filter(|(p, d)| **d == old && **p != ptr)
+                .map(|(p, _)| *p)
+                .collect();
+            refs.sort_unstable();
+            for r in refs {
+                self.node_def.insert(r, def);
+                let from = self.ref_scope.get(&r).copied().unwrap_or(cscope);
+                self.note_enclosed(from, def);
+            }
+            self.node_def.insert(ptr, def);
+            self.note_enclosed(cscope, def);
+        }
+    }
+
+    /// terser `figure_out_scope` pass 4 (`safari10`): a loop scope encloses
+    /// every variable of its parent scope.
+    fn enclose_for_scopes(&mut self) {
+        for scope in self.for_scopes.clone() {
+            let Some(parent) = self.scopes[scope].parent else { continue };
+            let vars: Vec<usize> = self.scopes[parent]
+                .vars_order
+                .iter()
+                .copied()
+                .filter(|id| !self.defs[*id].undeclared)
+                .collect();
+            for id in vars {
+                if !self.scopes[scope].enclosed.contains(&id) {
+                    self.scopes[scope].enclosed.push(id);
+                }
+            }
+        }
+    }
+
+    fn assign(&mut self, freq: &NameGen) {
         // Sibling labels reuse names. The counter is saved around each
         // labeled statement and restored after its body.
         let mut lname = -1i32;
@@ -782,36 +1155,76 @@ impl Analyzer {
             }
         }
 
-        let mut order = Vec::new();
-        self.collect(0, &mut order);
-        // terser `collect`: every exported definition's name is set aside
-        // before any definition is mangled.
-        for id in &order {
-            if self.defs[*id].export_dont {
-                self.unmangleable_names.insert(self.defs[*id].name.clone());
-            }
+        // terser `mangle_names`: with a name cache the globals come first,
+        // then every scope's variables in tree order.
+        let mut cache = self.opts.cache.clone();
+        if let Some(cache) = &cache {
+            self.cache_values = cache.values().cloned().collect();
         }
-        for id in order {
-            if self.defs[id].mangled.is_some() {
-                continue;
-            }
-            if self.defs[id].kind == SymKind::Catch {
-                if let Some(redef) = self.redefined_catch(id) {
-                    let name = self.defs[redef]
-                        .mangled
-                        .clone()
-                        .unwrap_or_else(|| self.defs[redef].name.clone());
-                    self.defs[id].mangled = Some(name);
-                    continue;
+        let mut order = Vec::new();
+        if cache.is_some() {
+            let mut globals: Vec<usize> = self.globals.values().copied().collect();
+            globals.sort_unstable();
+            order.extend(globals);
+        }
+        let mut walked = Vec::new();
+        self.collect(0, &mut walked);
+        order.extend(walked.into_iter().filter(|id| !self.defs[*id].undeclared));
+        if self.opts.keep_fnames.is_on() {
+            let mut fdefs = HashSet::new();
+            for n in &self.fn_var_nodes {
+                if let Some(&id) = self.node_def.get(&(Rc::as_ptr(n) as usize)) {
+                    if self.opts.keep_fnames.keeps(&self.defs[id].name) {
+                        fdefs.insert(id);
+                    }
                 }
             }
-            if !self.can_mangle(id) {
+            self.function_defs = Some(fdefs);
+        }
+        // terser `collect`: every exported definition's name is set aside
+        // before any definition is mangled.
+        let mut to_mangle = Vec::new();
+        for id in order {
+            if self.defs[id].export_dont {
+                self.unmangleable_names.insert(self.defs[id].name.clone());
+            } else if !self.reserved(&self.defs[id].name) {
+                to_mangle.push(id);
+            }
+        }
+        if self.opts.keep_fnames.is_on() || self.opts.keep_classnames.is_on() {
+            for &id in &to_mangle {
+                if self.defs[id].name.encode_utf16().count() < 6 && self.unmangleable(id) {
+                    self.unmangleable_names.insert(self.defs[id].name.clone());
+                }
+            }
+        }
+        for id in to_mangle {
+            // terser `SymbolDef.mangle`.
+            let global = self.defs[id].global;
+            if let Some(cached) = cache.as_ref().filter(|_| global).and_then(|c| c.get(&self.defs[id].name)) {
+                self.defs[id].mangled = Some(cached.clone());
                 continue;
             }
-            let scope = self.defs[id].scope;
-            let name = self.next_mangled(scope, freq);
+            if self.defs[id].mangled.is_some() || self.unmangleable(id) {
+                continue;
+            }
+            let name = if let Some(redef) = self.redefined_catch(id) {
+                self.defs[redef].mangled.clone().unwrap_or_else(|| self.defs[redef].name.clone())
+            } else {
+                let mut scope = self.defs[id].scope;
+                if self.opts.ie8 && self.defs[id].kind == SymKind::Lambda {
+                    scope = self.scopes[scope].parent.unwrap_or(scope);
+                }
+                self.scope_next_mangled(scope, id, freq)
+            };
+            if global {
+                if let Some(cache) = cache.as_mut() {
+                    cache.insert(self.defs[id].name.clone(), name.clone());
+                }
+            }
             self.defs[id].mangled = Some(name);
         }
+        self.function_defs = None;
     }
 
     fn collect(&self, scope: usize, out: &mut Vec<usize>) {
@@ -824,7 +1237,32 @@ impl Analyzer {
         }
     }
 
-    fn next_mangled(&mut self, mut scope: usize, freq: &Freq) -> String {
+    /// terser's `next_mangled` methods: `AST_Toplevel` skips the name cache's
+    /// values, `AST_Function` keeps an argument off the function's own name.
+    fn scope_next_mangled(&mut self, scope: usize, def: usize, freq: &NameGen) -> String {
+        if scope == 0 {
+            loop {
+                let name = self.next_mangled(scope, freq);
+                if !self.cache_values.contains(&name) {
+                    return name;
+                }
+            }
+        }
+        let tricky = match self.scopes[scope].lambda_def {
+            Some(lambda) if self.defs[def].kind == SymKind::Funarg => {
+                Some(self.defs[lambda].mangled.clone().unwrap_or_else(|| self.defs[lambda].name.clone()))
+            }
+            _ => None,
+        };
+        loop {
+            let name = self.next_mangled(scope, freq);
+            if tricky.as_deref() != Some(name.as_str()) {
+                return name;
+            }
+        }
+    }
+
+    fn next_mangled(&mut self, mut scope: usize, freq: &NameGen) -> String {
         if self.scopes[scope].block {
             let fs = self.scopes[scope].fn_scope;
             if self.scopes[fs].has_block_defun {
@@ -834,7 +1272,7 @@ impl Analyzer {
         loop {
             self.scopes[scope].cname += 1;
             let m = freq.get(self.scopes[scope].cname);
-            if is_reserved(&m) || self.unmangleable_names.contains(&m) {
+            if is_reserved(&m) || self.reserved(&m) || self.unmangleable_names.contains(&m) {
                 continue;
             }
             let hit = self.scopes[scope].enclosed.iter().any(|id| {
@@ -998,22 +1436,26 @@ fn is_reserved(name: &str) -> bool {
     )
 }
 
-struct Freq {
+/// terser `base54` (frequency-sorted) or another `nth_identifier`.
+pub struct NameGen {
+    nth: NthIdentifier,
     leading: Vec<char>,
     digits: Vec<char>,
     count: HashMap<char, i32>,
     chars: Vec<char>,
 }
 
-impl Freq {
-    fn new() -> Self {
+impl NameGen {
+    pub fn new(nth: NthIdentifier) -> Self {
         let leading: Vec<char> = LEADING.iter().map(|b| *b as char).collect();
         let digits: Vec<char> = DIGITS.iter().map(|b| *b as char).collect();
         let mut count = HashMap::new();
         for c in leading.iter().chain(digits.iter()) {
             count.insert(*c, 0);
         }
-        Self { leading, digits, count, chars: Vec::new() }
+        let mut freq = Self { nth, leading, digits, count, chars: Vec::new() };
+        freq.sort();
+        freq
     }
 
     fn consider(&mut self, s: &str, delta: i32) {
@@ -1038,7 +1480,18 @@ impl Freq {
         self.chars.extend(digits);
     }
 
-    fn get(&self, mut num: i32) -> String {
+    pub fn get(&self, mut num: i32) -> String {
+        match &self.nth {
+            NthIdentifier::Base54 => {}
+            NthIdentifier::Const(s) => return s.clone(),
+            NthIdentifier::Index(chars) => {
+                return usize::try_from(num)
+                    .ok()
+                    .and_then(|i| chars.get(i))
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "undefined".into())
+            }
+        }
         let mut ret = String::new();
         let mut base = 54i32;
         num += 1;

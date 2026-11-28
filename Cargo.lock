@@ -246,6 +246,7 @@ version = "0.1.0"
 dependencies = [
  "ast",
  "codegen",
+ "regex",
 ]
 
 [[package]]
@@ -320,6 +321,7 @@ dependencies = [
  "codegen",
  "compress",
  "parser",
+ "regex",
  "scope",
  "serde_json",
 ]

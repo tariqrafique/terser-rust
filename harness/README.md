@@ -78,7 +78,7 @@ Counts from the current extract: **2681 / 2681** cases, **0 skipped**, 171 files
 
 `OutputStream` fills its own defaults when a key is missing: `beautify: false`, `comments: "some"`, `ecma: 5`, `semicolons: true`, `quote_style: 0`, `ascii_only: false`, `width: 80`, and the rest of the list in `lib/output.js`. `shorthand` turns on when `ecma > 5`.
 
-The oracle evaluates `exprs` with `new Function("return(" + expr + ")")()`, the same way the runner evaluates assignments. That is what keeps `pure_funcs` and `nth_identifier` functions working. The Rust board passes the tagged `fixture` JSON into `Options` and does not eval JavaScript.
+The oracle evaluates `exprs` with `new Function("return(" + expr + ")")()`, the same way the runner evaluates assignments. That is what keeps `pure_funcs` and `nth_identifier` functions working. The Rust board passes the tagged `fixture` JSON into `Options::compress_test` (test/compress.js's sequence: `rename` runs `expand_names`, annotated properties are found after compress) and does not eval JavaScript: `board.rs` `KNOWN_FUNCTIONS` maps the exact source of each of the three functions to a `"port"` marker (`const:foo`, `index:zyxwvutsrq`, `first_arg_print_lacks:a`) that the Rust side implements. A function not in the table stays unmarked and is ignored.
 
 ### Reparse vs the handwritten expect
 
@@ -131,7 +131,7 @@ cargo build --profile fast -p harness
 ./target/fast/harness board --compare
 ```
 
-`--corpus`, `--set`, and `--filter` narrow the run. `--failed` reruns ids written to gitignored `harness/.board-cache/failed.tsv` by the previous invocation. Each case is timed out independently (`--timeout-ms`, default 30s) and a panic in one case does not abort the process. Failures are bucketed by the token at the first differing byte. The dev and `fast` profiles keep dependency code optimized and emit line tables only, and linking uses the toolchain's lld when it is present.
+`--corpus`, `--set`, and `--filter` narrow the run. `--save-baseline` replaces only the (corpus, set) groups the run scored in `harness/.board-cache/baseline.tsv` and keeps the rest, with a `git <corpus> <set> <sha>` line per group, so `--set default --save-baseline` and `--set fixture --save-baseline` keep one baseline each; `--compare` reads the entries of the groups it runs. `--failed` reruns ids written to gitignored `harness/.board-cache/failed.tsv` by the previous invocation. Each case is timed out independently (`--timeout-ms`, default 30s) and a panic in one case does not abort the process. Failures are bucketed by the token at the first differing byte. The dev and `fast` profiles keep dependency code optimized and emit line tables only, and linking uses the toolchain's lld when it is present.
 
 ## Board id
 
