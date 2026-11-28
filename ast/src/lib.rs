@@ -32,8 +32,6 @@ pub struct Comment {
 
 #[derive(Clone, Debug)]
 pub struct Tok {
-    pub ty: &'static str,
-    pub value: String,
     pub line: u32,
     pub col: u32,
     pub pos: u32,
@@ -44,7 +42,6 @@ pub struct Tok {
     pub comments_after: Vec<Comment>,
     /// Identity of `comments_after`. Shared with the next token's `comments_before`.
     pub comments_after_id: u32,
-    pub quote: Option<char>,
 }
 
 /// The identity of a node across rebuilds: terser's "same object". Ids are minted from a
