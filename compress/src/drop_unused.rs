@@ -36,9 +36,20 @@ fn drop_unused_in(root: &N, toplevel_vars: bool, toplevel_funcs: bool, strict: b
     }
     let saved = NESTED.with(|d| d.replace(0));
     let saved_root = ROOT.with(|r| r.replace(ptr(root)));
-    let saved_defs = BLOCK_DEFS.with(|b| b.replace(block_defs(&table)));
+    let marks = block_defs(&table);
+    // The walk of a root function's body runs a pass on a block with names of its own or
+    // a trigger, drops the unread name of a function expression of this scope and of a
+    // class expression anywhere, and no more: without any of these it changes nothing.
+    let quiet = matches!(root.data, Data::Func { .. })
+        && !table.rewrite_triggers
+        && !table.named_class
+        && !table.own_named_fn
+        && !marks.iter().zip(&table.fn_of).any(|(mark, f)| *mark && *f == 1);
+    let saved_quiet = QUIET.with(|q| q.replace(quiet));
+    let saved_defs = BLOCK_DEFS.with(|b| b.replace(marks));
     let saved_dirty = BLOCK_DIRTY.with(|d| d.replace(0));
     let out = scope(root, &table, toplevel_vars, toplevel_funcs, cx);
+    QUIET.with(|q| q.set(saved_quiet));
     if Rc::ptr_eq(&out, root) && matches!(root.data, Data::Func { .. }) {
         mark_settled(root);
     }
@@ -108,6 +119,8 @@ thread_local! {
     /// their uses counted, their declarations are left for their own call.
     static NESTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static ROOT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The walk of the root function's body has nothing to do (`drop_unused_in`).
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// `block_defs` of the bind `drop_unused_in` runs on.
     static BLOCK_DEFS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Counts what makes a block's own pass necessary (`block_pass_trigger`, a pass that
@@ -184,7 +197,7 @@ fn nested() -> bool {
 }
 
 /// The scope walk; a node without children comes back at the call.
-#[inline]
+#[inline(always)]
 fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<&crate::Cx>) -> N {
     if childless(n) {
         return Rc::clone(n);
@@ -225,9 +238,11 @@ fn scope_node(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Op
             }
             // Below another scope's function the walk only drops class names, by the
             // class's own names: what it left alone once it leaves alone again.
-            let settled = !is_root && is_settled(n);
+            let settled = if is_root { QUIET.with(|q| q.get()) } else { is_settled(n) };
+            let dirty = BLOCK_DIRTY.with(|d| d.get());
             let mapped = if settled && !cfg!(debug_assertions) { None } else { map_same(original, |s| scope(s, table, true, true, cx)) };
             debug_assert!(!(settled && mapped.is_some()), "drop_unused: the scope walk changed a settled function");
+            debug_assert!(!(settled && is_root && BLOCK_DIRTY.with(|d| d.get()) != dirty), "drop_unused: a block pass in a quiet function");
             if !is_root {
                 NESTED.with(|d| d.set(d.get() - 1));
                 if mapped.is_none() && !settled {
@@ -376,7 +391,7 @@ impl FromIterator<usize> for InUse {
 }
 
 /// A node without children: a walk has nothing to do below it.
-#[inline]
+#[inline(always)]
 fn childless(n: &N) -> bool {
     matches!(
         n.data,
@@ -602,8 +617,16 @@ fn trim_iifes(n: &N, table: &SymTable, in_use: &InUse, keep_fargs: bool) -> N {
 /// IIFE in a field value, a computed key, `extends` or a static block (not an
 /// `AST_Scope` change in `tt`) has its parameters trimmed there, not in the enclosing
 /// scope. `None` when nothing changes.
+#[inline]
 pub(crate) fn trim_class_iifes(n: &N) -> Option<N> {
-    if !matches!(n.data, Data::Class { .. }) || !has_iife(n) {
+    if !matches!(n.data, Data::Class { .. }) {
+        return None;
+    }
+    trim_class_iifes_in(n)
+}
+
+fn trim_class_iifes_in(n: &N) -> Option<N> {
+    if !has_iife(n) {
         return None;
     }
     let table = syms::bind(n);
@@ -756,7 +779,7 @@ fn strict_body(body: &[N]) -> bool {
 
 /// `scan_ref_scoped` in drop-unused.js. `record_inits` is pass 1; pass 2 only marks refs.
 /// A reference is marked and a node without children passed here, at the call.
-#[inline]
+#[inline(always)]
 fn scan_ref_scoped(n: &N, table: &SymTable, u: &mut Use, record_inits: bool) {
     if let Data::Symbol { kind, .. } = &n.data {
         if *kind == SymKind::Ref {
@@ -768,7 +791,7 @@ fn scan_ref_scoped(n: &N, table: &SymTable, u: &mut Use, record_inits: bool) {
 }
 
 /// A reference in `scan_ref_scoped`: its definition is in use.
-#[inline]
+#[inline(always)]
 fn mark_ref(n: &N, table: &SymTable, u: &mut Use) {
     if let Some(id) = table.def_of(n) {
         if u.in_use.insert(id) && is_catch_def(table, id) {
@@ -1180,7 +1203,7 @@ fn evictable(n: &N) -> bool {
 /// `None` is `MAP.skip` in a list; a caller with a single slot puts `0` there.
 /// Inside a nested scope (`scope !== self`, `u.nested`) only the `assign_as_unused`
 /// rule and the `after` sequence cleanup apply.
-#[inline]
+#[inline(always)]
 fn rewrite_expr(n: &N, table: &SymTable, u: &Use, scope_id: Option<usize>, drop_vars: bool, discarded: bool) -> Option<N> {
     // Nothing to rewrite in a node without children.
     if childless(n) {

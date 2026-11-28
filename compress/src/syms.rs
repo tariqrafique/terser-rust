@@ -283,6 +283,11 @@ pub struct SymTable {
     /// already: the one place where a walk reads what an earlier walk of the same nodes
     /// (a subtree that is in the tree twice) left, so not a table to keep.
     late_class: bool,
+    /// `bind_defs` only: a class expression with a name, anywhere under the root; a
+    /// function expression with a name in the root function's own scope (not in a function
+    /// below it). drop_unused drops such a name when nothing reads it.
+    pub named_class: bool,
+    pub own_named_fn: bool,
     /// The walk may copy a function's kept bind ([`Kept`]) instead of walking it.
     use_kept: bool,
     /// A kept bind was copied in.
@@ -575,6 +580,7 @@ fn copy_kept(b: &Kept, n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut
     table.class_scopes.extend(t.class_scopes.iter().map(|s| at(*s)));
     table.block_vars.extend(t.block_vars.iter().copied());
     table.has_var |= t.has_var;
+    table.named_class |= t.named_class;
     table.rewrite_triggers |= t.rewrite_triggers;
     table.odd_callee |= t.odd_callee;
     // Counted at the end of this bind, by the definitions the nodes then have.
@@ -669,6 +675,7 @@ fn same_tables(a: &SymTable, b: &SymTable) -> Result<(), String> {
         ("block_vars", a.block_vars == b.block_vars),
         ("class_scopes", a.class_scopes == b.class_scopes),
         ("flags", (a.has_var, a.rewrite_triggers, a.odd_callee, a.late_class) == (b.has_var, b.rewrite_triggers, b.odd_callee, b.late_class)),
+        ("names", (a.named_class, a.own_named_fn) == (b.named_class, b.own_named_fn)),
         ("free", a.free == b.free),
         ("write_nodes", sorted(&a.write_nodes) == sorted(&b.write_nodes)),
         ("decl_nodes", sorted(&a.decl_nodes) == sorted(&b.decl_nodes)),
@@ -734,6 +741,8 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         free: Vec::new(),
         record_free: false,
         late_class: false,
+        named_class: false,
+        own_named_fn: false,
         use_kept: false,
         copied: Cell::new(false),
         scope_bits: Vec::new(),
@@ -890,7 +899,7 @@ fn note_for_drop_unused(n: &N, table: &mut SymTable) {
 
 /// The walk of `n`: a reference is bound and a node without children is passed here, at
 /// the call (half the nodes of a tree).
-#[inline]
+#[inline(always)]
 fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
     match &n.data {
         Data::Symbol { name, kind, .. } => {
@@ -921,6 +930,12 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
 fn walk_node(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
     if LITE.with(|l| l.get()) {
         note_for_drop_unused(n, table);
+        match &n.data {
+            // Scope 1 is the root function's (scope 0 the toplevel's, when that is the root).
+            Data::Func { kind: ast::FuncKind::Expr, name: Some(_), .. } => table.own_named_fn |= scopes[scope].fn_scope == 1,
+            Data::Class { stmt: false, name: Some(_), .. } => table.named_class = true,
+            _ => {}
+        }
     }
     match &n.data {
         Data::Func { .. } if table.use_kept && kept_of(n, scopes[scope].strict).is_some_and(|b| {
