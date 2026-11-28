@@ -122,6 +122,9 @@ pub struct SymTable {
     /// `try` or `catch`): terser leaves their `sym.scope` on that block scope
     /// (`figure_out_scope` only moves references to the defun scope).
     pub block_vars: ast::IdSet,
+    /// A call whose callee is not a name, a property access or another call: the only calls
+    /// that are, or can become by dropping an assignment, a call of a function expression.
+    pub odd_callee: bool,
     /// Scope indexes of classes (block scopes in this table, scopes of their own in terser).
     pub class_scopes: HashSet<usize>,
     /// Declaration names copied by a plain `clone(true)` (flatten's
@@ -232,6 +235,7 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         inlined_nodes: RefCell::new(HashMap::new()),
         injected_vars: RefCell::new(HashMap::new()),
         block_vars: ast::IdSet::default(),
+        odd_callee: false,
         class_scopes: HashSet::new(),
         copied_decls: RefCell::new(ast::IdSet::default()),
         fresh_refs: RefCell::new(ast::IdMap::default()),
@@ -489,6 +493,9 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
             let is_eval = |n: &N| matches!(&n.data, Data::Symbol { kind: SymKind::Ref, name, .. } if name == "eval");
             if is_eval(expr) || args.iter().any(is_eval) {
                 pin_fn(table, scopes, scope);
+            }
+            if !matches!(expr.data, Data::Symbol { .. } | Data::Dot { .. } | Data::Sub { .. } | Data::Call { .. } | Data::Super | Data::This) {
+                table.odd_callee = true;
             }
             // `AST_Call._walk`: the arguments, then the callee.
             for arg in args {
