@@ -6,7 +6,7 @@ Board at `e0d50d6`: **2109/2671, 562 failing.** After T3 (F2, F6, F8, F11 and th
 
 After T2 (`bd10891`, with the branch merged at `3240127`): 2192/2671 (F3 43/43, F4 39/43, F14 moved to F2b). No failure is an error on the terser side; the port panics on 3 cases and fails to parse 11 TypeScript ones.
 
-After T6 (F10, F9, F5a `keep_fargs`, F5d, with the branch merged at `d405bb9`): **2409/2671, 262 failing** (2335 at that tip without T6). T6 cases still failing and their owners are listed under F10 below.
+After T6 (F10, F9, F5a `keep_fargs`, F5d, with the branch merged at `d405bb9`): **2409/2671, 262 failing** (2335 at that tip without T6); merged again at `7377419` (T1 in): **2513/2671, 158 failing** (2439 without T6). T6 cases still failing and their owners are listed under F10 below.
 
 ## Method
 
