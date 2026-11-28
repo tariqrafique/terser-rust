@@ -613,27 +613,110 @@ fn static_word(w: &[u8]) -> Option<&'static str> {
 /// `read_word`'s token type for a word that does not follow a dot, with the word as a
 /// `'static` string; `None` for a plain name.
 fn classify_word(w: &[u8]) -> Option<(TT, &'static str)> {
-    if w.len() < 2 || w.len() > 10 || !w[0].is_ascii_lowercase() {
-        return None;
+    // By length first: a word is compared with the few keywords of its length.
+    Some(match w.len() {
+        2 => match w {
+            b"do" => (TT::Keyword, "do"),
+            b"if" => (TT::Keyword, "if"),
+            b"in" => (TT::Operator, "in"),
+            _ => return None,
+        },
+        3 => match w {
+            b"for" => (TT::Keyword, "for"),
+            b"let" => (TT::Keyword, "let"),
+            b"new" => (TT::Operator, "new"),
+            b"try" => (TT::Keyword, "try"),
+            b"var" => (TT::Keyword, "var"),
+            _ => return None,
+        },
+        4 => match w {
+            b"case" => (TT::Keyword, "case"),
+            b"else" => (TT::Keyword, "else"),
+            b"null" => (TT::Atom, "null"),
+            b"true" => (TT::Atom, "true"),
+            b"void" => (TT::Operator, "void"),
+            b"with" => (TT::Keyword, "with"),
+            _ => return None,
+        },
+        5 => match w {
+            b"break" => (TT::Keyword, "break"),
+            b"catch" => (TT::Keyword, "catch"),
+            b"class" => (TT::Keyword, "class"),
+            b"const" => (TT::Keyword, "const"),
+            b"false" => (TT::Atom, "false"),
+            b"throw" => (TT::Keyword, "throw"),
+            b"while" => (TT::Keyword, "while"),
+            _ => return None,
+        },
+        6 => match w {
+            b"delete" => (TT::Operator, "delete"),
+            b"export" => (TT::Keyword, "export"),
+            b"return" => (TT::Keyword, "return"),
+            b"switch" => (TT::Keyword, "switch"),
+            b"typeof" => (TT::Operator, "typeof"),
+            _ => return None,
+        },
+        7 => match w {
+            b"default" => (TT::Keyword, "default"),
+            b"extends" => (TT::Keyword, "extends"),
+            b"finally" => (TT::Keyword, "finally"),
+            _ => return None,
+        },
+        8 => match w {
+            b"continue" => (TT::Keyword, "continue"),
+            b"debugger" => (TT::Keyword, "debugger"),
+            b"function" => (TT::Keyword, "function"),
+            _ => return None,
+        },
+        10 => match w {
+            b"instanceof" => (TT::Operator, "instanceof"),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+const fn ascii_classes() -> [u8; 128] {
+    let mut t = [0u8; 128];
+    let mut c = 0;
+    while c < 128 {
+        let b = c as u8;
+        if b.is_ascii_alphanumeric() || b == b'$' || b == b'_' {
+            t[c] |= C_ID;
+        }
+        if b == b'"' || b == b'\'' || b == b'\\' || b == b'\n' || b == b'\r' {
+            t[c] |= C_STR;
+        }
+        c += 1;
     }
-    let s = static_word(w)?;
-    let ty = if is_keyword_atom(s) {
-        TT::Atom
-    } else if !is_keyword(s) {
-        return None;
-    } else if is_operator_word(s) {
-        TT::Operator
-    } else {
-        TT::Keyword
-    };
-    Some((ty, s))
+    t
+}
+/// An ASCII identifier character.
+const C_ID: u8 = 1;
+/// A character that may end a run of plain string characters: a quote, `\`, CR or LF.
+const C_STR: u8 = 2;
+static ASCII_CLASS: [u8; 128] = ascii_classes();
+
+/// The number of units at the start of `text` that a string quoted with `quote` holds as
+/// they are: up to the quote, an escape, a line terminator or a surrogate.
+fn plain_string_run(text: &[u16], quote: u16) -> usize {
+    for (i, &u) in text.iter().enumerate() {
+        if u < 0x80 {
+            if ASCII_CLASS[u as usize] & C_STR != 0 && (u == quote || u == b'\\' as u16 || u == 0x0a || u == 0x0d) {
+                return i;
+            }
+        } else if (0xd800..=0xdfff).contains(&u) || u == 0x2028 || u == 0x2029 {
+            return i;
+        }
+    }
+    text.len()
 }
 
 fn is_ascii_id_start(u: u16) -> bool {
     u < 0x80 && ((u as u8).is_ascii_alphabetic() || u == b'$' as u16 || u == b'_' as u16)
 }
 fn is_ascii_id_char(u: u16) -> bool {
-    u < 0x80 && ((u as u8).is_ascii_alphanumeric() || u == b'$' as u16 || u == b'_' as u16)
+    u < 0x80 && ASCII_CLASS[u as usize] & C_ID != 0
 }
 fn is_ws_unit(u: u16) -> bool {
     matches!(
@@ -668,6 +751,8 @@ pub struct LiveTok {
     pub quote: Option<char>,
     /// The last `ast::Tok` made of this token ([`Tokenizer::tok_rc`]).
     snap: Option<Rc<Tok>>,
+    /// [`Tokenizer::epoch`] when `snap` was last known to be up to date.
+    snap_epoch: u32,
 }
 
 pub struct Tokenizer<'a> {
@@ -705,6 +790,9 @@ pub struct Tokenizer<'a> {
     pub lists: Vec<Vec<Comment>>,
     /// The first token that starts at each source position, plus one; 0 for none.
     pos_index: Vec<u32>,
+    /// Counts the changes to comment lists and to the tokens' `nlb` and lists: a snapshot
+    /// checked in this epoch is still up to date.
+    epoch: u32,
     /// Snapshots that [`Tokenizer::tok_rc`] replaced, with their token.
     stale: Vec<(Rc<Tok>, usize)>,
     next_comment_id: u32,
@@ -765,9 +853,10 @@ impl<'a> Tokenizer<'a> {
             latest_raw: (0, 0),
             template_raws: PtrMap::default(),
             units: PtrMap::default(),
-            tokens: Vec::with_capacity(n / 5 + 16),
-            lists: Vec::with_capacity(n / 5 + 16),
+            tokens: Vec::with_capacity(n / 8 + 16),
+            lists: Vec::with_capacity(n / 8 + 16),
             pos_index: vec![0; n + 2],
+            epoch: 0,
             stale: Vec::new(),
             next_comment_id: 1,
             html5_comments,
@@ -810,20 +899,12 @@ impl<'a> Tokenizer<'a> {
         }
     }
 
-    /// The token's value as the `ast::Tok` holds it.
-    fn ast_string(&self, value: &TokVal) -> String {
-        match value {
-            TokVal::Undef => String::new(),
-            TokVal::Num(n) => js_num_to_string(*n),
-            other => self.val_of(other).unwrap_or("").to_string(),
-        }
-    }
-
     fn fresh_list(&mut self) -> u32 {
         self.lists.push(Vec::new());
         (self.lists.len() - 1) as u32
     }
 
+    #[inline]
     fn copy_list(list: &[Comment]) -> Vec<Comment> {
         if list.is_empty() {
             Vec::new()
@@ -836,8 +917,6 @@ impl<'a> Tokenizer<'a> {
     pub fn materialize(&self, idx: usize) -> Tok {
         let t = &self.tokens[idx];
         Tok {
-            ty: t.ty.name(),
-            value: self.ast_string(&t.value),
             line: t.line,
             col: t.col,
             pos: t.pos,
@@ -846,7 +925,6 @@ impl<'a> Tokenizer<'a> {
             comments_id: t.comments_before + 1,
             comments_after: Self::copy_list(&self.lists[t.comments_after as usize]),
             comments_after_id: t.comments_after + 1,
-            quote: t.quote,
         }
     }
 
@@ -866,12 +944,19 @@ impl<'a> Tokenizer<'a> {
     pub fn tok_rc(&mut self, idx: usize) -> Rc<Tok> {
         let t = &self.tokens[idx];
         if let Some(snap) = &t.snap {
-            if self.snap_valid(t, snap) {
+            if t.snap_epoch == self.epoch {
                 return Rc::clone(snap);
+            }
+            if self.snap_valid(t, snap) {
+                let snap = Rc::clone(snap);
+                self.tokens[idx].snap_epoch = self.epoch;
+                return snap;
             }
         }
         let rc = Rc::new(self.materialize(idx));
-        if let Some(old) = self.tokens[idx].snap.replace(Rc::clone(&rc)) {
+        let t = &mut self.tokens[idx];
+        t.snap_epoch = self.epoch;
+        if let Some(old) = t.snap.replace(Rc::clone(&rc)) {
             self.stale.push((old, idx));
         }
         rc
@@ -1081,6 +1166,7 @@ impl<'a> Tokenizer<'a> {
 
     /// terser `token(type, value)` for a non-comment token. `regex_allowed` is what terser
     /// derives from the type and value; `dot` is `type == "punc" && (value == "." || value == "?.")`.
+    #[inline]
     fn push_token(&mut self, ty: TT, value: TokVal, regex_allowed: bool, dot: bool) -> usize {
         self.regex_allowed = regex_allowed;
         self.prev_was_dot = dot;
@@ -1102,6 +1188,7 @@ impl<'a> Tokenizer<'a> {
             template_end: false,
             quote: None,
             snap: None,
+            snap_epoch: 0,
         });
         if let Some(slot) = self.pos_index.get_mut(self.tokpos) {
             if *slot == 0 {
@@ -1117,6 +1204,7 @@ impl<'a> Tokenizer<'a> {
     fn push_comment(&mut self, ty: &'static str, value: String) {
         let nlb = self.newline_before;
         self.newline_before = false;
+        self.epoch += 1;
         self.lists[self.comments_before as usize].push(Comment { id: self.next_comment_id, ty, value, nlb });
         self.next_comment_id += 1;
     }
@@ -1460,50 +1548,22 @@ impl<'a> Tokenizer<'a> {
         let quote_unit = self.text[start_pos];
         // A string without escapes, line terminators or surrogates is a slice of the source.
         let body = &self.text[start_pos + 1..];
-        let mut len = None;
-        for (i, &u) in body.iter().enumerate() {
-            if u == quote_unit {
-                len = Some(i);
-                break;
-            }
-            if u >= 0x80 {
-                if (0xd800..=0xdfff).contains(&u) || u == 0x2028 || u == 0x2029 {
-                    break;
-                }
-            } else if u == b'\\' as u16 || u == 0x0a || u == 0x0d {
-                break;
-            }
-        }
-        if let Some(len) = len {
-            let value = self.src_val(start_pos + 1, start_pos + 1 + len);
-            self.pos += len + 2;
-            self.col += len as u32 + 2;
+        let first = plain_string_run(body, quote_unit);
+        if body.get(first) == Some(&quote_unit) {
+            let value = self.src_val(start_pos + 1, start_pos + 1 + first);
+            self.pos += first + 2;
+            self.col += first as u32 + 2;
             let idx = self.push_token(TT::Str, value, false, false);
             self.latest_raw = (start_pos, self.pos);
             self.tokens[idx].quote = Some(quote_unit as u8 as char);
             return Ok(idx);
         }
         self.bump_ascii();
-        // An upper bound of the cooked length: up to the closing quote.
-        let mut bound = 0;
-        let rest = &self.text[self.pos..];
-        while bound < rest.len() && rest[bound] != quote_unit && rest[bound] != 0x0a {
-            bound += if rest[bound] == b'\\' as u16 { 2 } else { 1 };
-        }
-        let mut ret: Vec<u16> = Vec::with_capacity(bound.min(rest.len()));
+        let mut ret: Vec<u16> = Vec::with_capacity(first * 2 + 16);
+        let mut run = first;
         loop {
             // The characters up to the next quote, escape, line terminator or surrogate.
             let from = self.pos;
-            let run = self.text[from..]
-                .iter()
-                .position(|&u| {
-                    if u < 0x80 {
-                        u == quote_unit || u == b'\\' as u16 || u == 0x0a || u == 0x0d
-                    } else {
-                        (0xd800..=0xdfff).contains(&u) || u == 0x2028 || u == 0x2029
-                    }
-                })
-                .unwrap_or(self.text.len() - from);
             ret.extend_from_slice(&self.text[from..from + run]);
             self.pos += run;
             self.col += run as u32;
@@ -1520,6 +1580,7 @@ impl<'a> Tokenizer<'a> {
             } else {
                 ret.extend_from_slice(&ch.slice()[..ch.len as usize]);
             }
+            run = plain_string_run(&self.text[self.pos.min(self.text.len())..], quote_unit);
         }
         let (val, units) = Self::finish_units(ret);
         let idx = self.push_token(TT::Str, val, false, false);
@@ -2010,15 +2071,18 @@ impl<'a> Tokenizer<'a> {
 
     /// Share `dst`'s comments_before list with `src`'s (JS array alias).
     pub fn alias_comments_before(&mut self, dst: usize, src: usize) {
+        self.epoch += 1;
         let list = self.tokens[src].comments_before;
         self.tokens[dst].comments_before = list;
     }
     pub fn alias_comments_after(&mut self, dst: usize, src: usize) {
+        self.epoch += 1;
         let list = self.tokens[src].comments_after;
         self.tokens[dst].comments_after = list;
     }
     /// `inner.comments_before.unshift(...paren.comments_before); paren.comments_before = inner.comments_before`
     pub fn merge_comments_before(&mut self, paren: usize, inner: usize) -> usize {
+        self.epoch += 1;
         let paren_list = self.tokens[paren].comments_before as usize;
         let inner_list = self.tokens[inner].comments_before as usize;
         let n = self.lists[paren_list].len();
@@ -2033,6 +2097,7 @@ impl<'a> Tokenizer<'a> {
 
     /// `inner.comments_after.push(...end.comments_after); end.comments_after = inner.comments_after`
     pub fn merge_comments_after(&mut self, end_tok: usize, inner_tok: usize) {
+        self.epoch += 1;
         let end_list = self.tokens[end_tok].comments_after as usize;
         let inner_list = self.tokens[inner_tok].comments_after as usize;
         if !self.lists[end_list].is_empty() {
@@ -2149,9 +2214,15 @@ impl<'a> Tokenizer<'a> {
             }
             _ => {}
         }
-        if let Some(old) = self.tokens[tok].snap.take() {
-            self.stale.push((old, tok));
-        }
+    }
+
+    /// The token `tok` is a copy of: the one at its position that made it, else the first.
+    pub fn index_of_tok(&self, tok: &Rc<Tok>) -> Option<usize> {
+        let first = self.index_of_pos(tok.pos)?;
+        let made = (first..self.tokens.len())
+            .take_while(|&i| self.tokens[i].pos == tok.pos)
+            .find(|&i| self.tokens[i].snap.as_ref().is_some_and(|s| Rc::ptr_eq(s, tok)));
+        Some(made.unwrap_or(first))
     }
 
     /// The first token that starts at `pos`.
@@ -2177,9 +2248,11 @@ impl<'a> Tokenizer<'a> {
         self.comments_before(tok).len()
     }
     pub fn set_nlb(&mut self, tok: usize, nlb: bool) {
+        self.epoch += 1;
         self.tokens[tok].nlb = nlb;
     }
     pub fn set_first_comment_nlb(&mut self, tok: usize, nlb: bool) {
+        self.epoch += 1;
         let list = self.tokens[tok].comments_before as usize;
         if let Some(c) = self.lists[list].first_mut() {
             c.nlb = nlb;

@@ -257,13 +257,11 @@ impl<'a> Parser<'a> {
         let val = self.tz.val_str(idx);
         self.at(format!("Unexpected token: {ty} ({val})"), idx)
     }
-    fn unexpected_tok(&self, tok: &ast::Tok) -> ParseError {
-        let val = if tok.ty == "eof" && tok.value.is_empty() {
-            "undefined".to_string()
-        } else {
-            tok.value.clone()
-        };
-        ParseError { message: format!("Unexpected token: {} ({val})", tok.ty), line: tok.line, col: tok.col }
+    fn unexpected_tok(&self, tok: &Rc<ast::Tok>) -> ParseError {
+        match self.tz.index_of_tok(tok) {
+            Some(idx) => self.unexpected(idx),
+            None => ParseError { message: "Unexpected token".into(), line: tok.line, col: tok.col },
+        }
     }
     fn expect(&mut self, ty: TT, val: &str) -> Result<(), ParseError> {
         if self.is(ty, Some(val)) {
@@ -1575,7 +1573,7 @@ impl<'a> Parser<'a> {
             if op == "**" {
                 if let Data::Unary { op: uop, prefix: true, .. } = &left.data {
                     if uop != "++" && uop != "--" {
-                        let is_paren = left.start.as_ref().map(|t| t.ty == "punc" && t.value == "(").unwrap_or(false);
+                        let is_paren = left.start.as_ref().and_then(|t| self.tz.index_of_tok(t)).is_some_and(|i| self.is_at(i, TT::Punc, Some("(")));
                         if !is_paren {
                             if let Some(t) = left.start.clone() {
                                 return Err(self.unexpected_tok(&t));
