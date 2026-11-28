@@ -1816,8 +1816,10 @@ impl<'a> Tokenizer<'a> {
         let start = self.pos;
         let text = &self.text;
         if start < text.len() && is_ascii_id_start(text[start]) {
-            let rest = &text[start + 1..];
-            let end = start + 1 + rest.iter().position(|&u| !is_ascii_id_char(u)).unwrap_or(rest.len());
+            let mut end = start + 1;
+            while end < text.len() && is_ascii_id_char(text[end]) {
+                end += 1;
+            }
             if end >= text.len() || (text[end] < 0x80 && text[end] != b'\\' as u16) {
                 self.pos = end;
                 self.col += (end - start) as u32;

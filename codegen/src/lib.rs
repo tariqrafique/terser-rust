@@ -3081,7 +3081,8 @@ fn inline_script_escape(ret: &str) -> String {
 fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut String) {
     let bytes = s.as_bytes();
     // Per byte: 1 a double quote, 2 a single quote, 4 a byte that may need an escape
-    // (U+2028 / U+2029 start with E2, U+FEFF with EF).
+    // (U+2028 / U+2029 start with E2, U+FEFF with EF), 8 an angle bracket (every text that
+    // `inline_script` rewrites has one).
     static CLASS: [u8; 256] = {
         let mut t = [0u8; 256];
         t[b'"' as usize] = 1;
@@ -3096,14 +3097,20 @@ fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut Stri
         }
         t[0xe2] = 4;
         t[0xef] = 4;
+        t[b'<' as usize] = 8;
+        t[b'>' as usize] = 8;
         t
     };
-    // Three passes without a table or a branch, which the compiler turns into vector code.
-    let dq = bytes.iter().filter(|&&b| b == b'"').count();
-    let sq = bytes.iter().filter(|&&b| b == b'\'').count();
-    // Whether a byte other than a quote may need an escape: class 4.
-    let special = bytes.iter().fold(false, |any, &b| any | (b == b'\\') | (b == b'`') | (b == 0) | (b.wrapping_sub(0x08) <= 0x05) | (b == 0xe2) | (b == 0xef));
-    debug_assert_eq!(special, bytes.iter().any(|&b| CLASS[b as usize] & 4 != 0));
+    let (mut dq, mut sq) = (0usize, 0usize);
+    let mut seen = 0u8;
+    for &b in bytes {
+        let c = CLASS[b as usize];
+        dq += (c & 1) as usize;
+        sq += ((c >> 1) & 1) as usize;
+        seen |= c;
+    }
+    // Whether a byte other than a quote may need an escape.
+    let special = seen & 4 != 0;
     let q = if quote == Some('`') {
         b'`'
     } else {
@@ -3139,7 +3146,7 @@ fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut Stri
     } else {
         let mut run = 0;
         for (i, &b) in bytes.iter().enumerate() {
-            if CLASS[b as usize] == 0 {
+            if CLASS[b as usize] & 7 == 0 {
                 continue;
             }
             let esc: &str = match b {
@@ -3193,7 +3200,7 @@ fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut Stri
         out.push_str(&s[run..]);
     }
     out.push(q as char);
-    if opts.inline_script && needs_inline_script_escape(s) {
+    if opts.inline_script && seen & 8 != 0 && needs_inline_script_escape(s) {
         let fixed = inline_script_escape(&out[begin..]);
         out.truncate(begin);
         out.push_str(&fixed);

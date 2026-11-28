@@ -636,12 +636,13 @@ impl Node {
 }
 
 pub fn is_basic_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '$' => {}
-        _ => return false,
+    // Only ASCII characters pass, so the bytes can be looked at one by one.
+    match name.as_bytes() {
+        [first, rest @ ..] => {
+            (first.is_ascii_alphabetic() || *first == b'_' || *first == b'$') && rest.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$')
+        }
+        [] => false,
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
 
 /// Marks the crate as linked into the minify pipeline.
