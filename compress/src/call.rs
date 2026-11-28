@@ -356,7 +356,9 @@ fn flatten_call_inner(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: b
             _ => None,
         };
         match pname {
-            Some(pn) if !inj.conflicts(&pn) => {
+            // `scope.conflicting_def(name.name)` also sees the `var` an earlier
+            // (later-positioned) parameter of the same name just appended.
+            Some(pn) if !inj.conflicts(&pn) && !declared.contains(&pn) => {
                 let value = value.or_else(|| inj.in_loop.then(|| void0(n)));
                 append_var(&mut decls, &mut exprs, &mut declared, &inj, p, &pn, value, n, cx);
             }
