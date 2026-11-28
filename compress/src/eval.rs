@@ -2089,6 +2089,9 @@ pub(crate) fn has_side(n: &N, cx: &Cx) -> bool {
         Data::Binary { op, left, right } if !is_assign(op) => has_side(left, cx) || has_side(right, cx),
         Data::Seq { exprs } => exprs.iter().any(|e| has_side(e, cx)),
         Data::Cond { cond, cons, alt } => has_side(cond, cx) || has_side(cons, cx) || has_side(alt, cx),
+        // `AST_Call`: a pure callee leaves its arguments' effects.
+        Data::Call { args, .. } if crate::call::is_callee_pure(n) => args.iter().any(|a| has_side(a, cx)),
+        Data::Spread { expr } => has_side(expr, cx),
         _ => true,
     }
 }

@@ -52,7 +52,7 @@ pub(crate) fn optimize(n: &N, cx: &Cx) -> Option<N> {
         }
     }
     // A pure call in statement position contributes only its arguments' side effects.
-    if ann.pure && cx.opts.side_effects && cx.parent_is_simple() {
+    if is_callee_pure(n) && cx.opts.side_effects && cx.parent_is_simple() {
         let effects: Vec<N> = args.iter().filter(|a| !eval::is_pure(a)).cloned().collect();
         return Some(finish_seq(n, effects, cx));
     }
@@ -221,12 +221,94 @@ fn call_ann(n: &N) -> Ann {
     }
 }
 
-/// Side effects of a `#__PURE__` / `@__PURE__` call, when the annotation is on the node.
+/// terser `Compressor` constructor `this.pure_funcs` (index.js 294): `null` gives
+/// `return_true` (no callee is pure), a list (or a string, through
+/// `String.prototype.includes`) holds the printed callees that are pure. A function
+/// option runs only when the harness mapped it to a port stand-in.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum PureFuncs {
+    #[default]
+    None,
+    List(Vec<String>),
+    Substring(String),
+    /// `function(node) { return !~node.args[0].print_to_string().indexOf(s); }`
+    FirstArgPrintLacks(String),
+}
+
+impl PureFuncs {
+    pub(crate) fn of(v: &serde_json::Value) -> Self {
+        use serde_json::Value;
+        match v {
+            Value::Array(items) => PureFuncs::List(items.iter().map(|i| match i {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            }).collect()),
+            Value::String(s) if !s.is_empty() => PureFuncs::Substring(s.clone()),
+            Value::Object(obj) if obj.get("__terser_type").and_then(Value::as_str) == Some("Function") => {
+                match obj.get("port").and_then(Value::as_str).and_then(|p| p.strip_prefix("first_arg_print_lacks:")) {
+                    Some(s) => PureFuncs::FirstArgPrintLacks(s.to_string()),
+                    None => PureFuncs::None,
+                }
+            }
+            _ => PureFuncs::None,
+        }
+    }
+
+    /// `!compressor.pure_funcs(node)`.
+    fn says_pure(&self, n: &N) -> bool {
+        let Data::Call { expr, args, .. } = &n.data else {
+            return false;
+        };
+        match self {
+            PureFuncs::None => false,
+            PureFuncs::List(names) => {
+                let printed = codegen::print_fragment(expr);
+                names.iter().any(|name| *name == printed)
+            }
+            PureFuncs::Substring(list) => list.contains(codegen::print_fragment(expr).as_str()),
+            // `node.args[0]` undefined throws in terser; no test reaches it.
+            PureFuncs::FirstArgPrintLacks(s) => args.first().is_some_and(|a| codegen::print_fragment(a).contains(s.as_str())),
+        }
+    }
+}
+
+/// The compressor options `is_callee_pure` reads, set once per `compress`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PureOptions {
+    pub(crate) side_effects: bool,
+    pub(crate) pure_funcs: PureFuncs,
+}
+
+thread_local! {
+    static PURE_OPTIONS: std::cell::RefCell<PureOptions> = std::cell::RefCell::new(PureOptions::default());
+}
+
+pub(crate) fn set_pure_options(opts: PureOptions) {
+    PURE_OPTIONS.with(|p| *p.borrow_mut() = opts);
+}
+
+/// terser `inference.js` `AST_Call.is_callee_pure` (an `AST_New` too): an annotated
+/// call under `side_effects`, or a callee `pure_funcs` names. The `unsafe` /
+/// `builtins_pure` natives and `pure_new` are not here.
+pub(crate) fn is_callee_pure(n: &N) -> bool {
+    if !matches!(n.data, Data::Call { .. }) {
+        return false;
+    }
+    PURE_OPTIONS.with(|p| {
+        let p = p.borrow();
+        if p.side_effects && n.has_annotation(ast::ANN_PURE) {
+            return true;
+        }
+        p.pure_funcs.says_pure(n)
+    })
+}
+
+/// Side effects of a call whose callee is pure (`is_callee_pure`).
 pub(crate) fn pure_effects(n: &N) -> Option<Vec<N>> {
     let Data::Call { args, .. } = &n.data else {
         return None;
     };
-    if !call_ann(n).pure {
+    if !is_callee_pure(n) {
         return None;
     }
     Some(args.iter().filter(|a| !eval::is_pure(a)).cloned().collect())
@@ -245,7 +327,7 @@ fn inline_into_call(n: &N, expr: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, d
     let Data::Func { kind, name, args: params, body, async_, generator } = &func.data else {
         return None;
     };
-    let callee_pure = ann.pure && cx.opts.side_effects;
+    let callee_pure = is_callee_pure(n);
     if *async_ || *generator || cx.opts.inline <= 0 || callee_pure {
         return None;
     }

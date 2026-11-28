@@ -532,6 +532,10 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
     };
     let passes = opts.passes.max(1);
     let expression = opts.expression;
+    call::set_pure_options(call::PureOptions {
+        side_effects: opts.side_effects,
+        pure_funcs: minify_opts.get("compress").and_then(|c| c.get("pure_funcs")).map(call::PureFuncs::of).unwrap_or_default(),
+    });
     // terser `toplevel.resolve_defines(this)`.
     let global_defs = minify_opts.get("compress").and_then(|c| c.get("global_defs"));
     let mut tree = global_defs::resolve_defines(root, global_defs, opts.module);
