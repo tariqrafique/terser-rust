@@ -999,6 +999,34 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
     (stmts, changed)
 }
 
+/// Whether `extract_candidates` could give a candidate for `n`: the same descent, with a
+/// candidate's own conditions (which need the scope's name sets) left out, so `false` means
+/// there is none whatever those sets hold. `body.rs` `tighten_body` skips the whole collapse
+/// set-up for a statement list without any.
+pub(crate) fn may_have_candidates(n: &N) -> bool {
+    let rec = may_have_candidates;
+    let stmt = |body: &N| !matches!(body.data, Data::Block { .. }) && rec(body);
+    match &n.data {
+        Data::Assign { logical, right, .. } => !*logical || rec(right),
+        Data::VarDef { name, value: Some(value) } => sym_name(name).is_some() || rec(value),
+        Data::Unary { op, .. } if op == "++" || op == "--" => true,
+        Data::Binary { left, right, .. } => rec(left) || rec(right),
+        Data::Call { expr, args, .. } => rec(expr) || args.iter().any(rec),
+        Data::Case { expr, .. } => rec(expr),
+        Data::Cond { cond, cons, alt } => rec(cond) || rec(cons) || rec(alt),
+        Data::Defs { defs, .. } => defs.iter().any(rec),
+        Data::While { cond, body } | Data::Do { body, cond } => rec(cond) || stmt(body),
+        Data::Return { value: Some(v) } | Data::Throw { value: v } => rec(v),
+        Data::For { init, cond, step, body } => init.as_ref().is_some_and(rec) || cond.as_ref().is_some_and(rec) || step.as_ref().is_some_and(rec) || stmt(body),
+        Data::ForIn { object, body, .. } | Data::ForOf { object, body, .. } => rec(object) || stmt(body),
+        Data::If { cond, body, alt } => rec(cond) || stmt(body) || alt.as_ref().is_some_and(stmt),
+        Data::Seq { exprs } => exprs.iter().any(rec),
+        Data::Simple { body } => rec(body),
+        Data::Switch { expr, body } => rec(expr) || body.iter().any(rec),
+        _ => false,
+    }
+}
+
 /// terser `tighten-body.js` `extract_candidates`.
 fn extract_candidates(n: &N, env: &Env<'_>, block_names: &HashSet<String>) -> Vec<Cand> {
     let mut out = Vec::new();

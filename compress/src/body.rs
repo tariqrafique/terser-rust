@@ -51,7 +51,11 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
         let idle_again = idle.as_ref().is_some_and(|(list, phantom): &(Vec<N>, _)| {
             list.len() == stmts.len() && list.iter().zip(&stmts).all(|(a, b)| Rc::ptr_eq(a, b)) && *phantom == st.phantom
         });
-        if cx.opts.collapse_vars && !idle_again && !defun_scope_pinned(cx) {
+        // No statement has anything `extract_candidates` could take and there is no IIFE
+        // parameter for `extract_args`: collapse would do nothing, so none of what it asks
+        // about the scope is made.
+        let candidates = || iife.as_ref().is_some_and(|i| !i.params.is_empty()) || stmts.iter().any(crate::tighten::may_have_candidates);
+        if cx.opts.collapse_vars && !idle_again && !defun_scope_pinned(cx) && candidates() {
             let _x = ast::prof::excl("x.collapse.setup");
             let _xx = ast::prof::excl("x.su.scope");
             // `scope_bindings` of this body, when `collapse_scope` took it: asked again below.
