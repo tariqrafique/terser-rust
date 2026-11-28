@@ -13,5 +13,11 @@ compress = { path = "../compress" }
 codegen = { path = "../codegen" }
 serde_json = "1"
 regex = "1"
+mimalloc = { version = "0.1", default-features = false, optional = true }
+
+[features]
+# The allocator of every binary that links this crate. The compressor rebuilds `Rc` nodes
+# and small maps constantly; glibc malloc was a quarter of the run time.
+default = ["mimalloc"]
 
 [dev-dependencies]

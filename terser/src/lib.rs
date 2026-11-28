@@ -4,6 +4,10 @@
 //! byte, with terser 5.51.4.
 
 use serde_json::Value;
+
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use scope::propmangle::{self, KeepQuoted, PropOptions};
 use std::collections::HashMap;
 
