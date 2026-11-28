@@ -502,8 +502,8 @@ pub(crate) fn may_side_effect(n: &N, cx: &Cx) -> bool {
             extends.as_ref().is_some_and(|e| may_side_effect(e, cx)) || props.iter().any(|p| prop_may_effect(p, cx))
         }
         Data::Spread { expr } | Data::Chain { expr } => may_side_effect(expr, cx),
-        // `AST_Call.has_side_effects`: a callee marked `@__PURE__` leaves the arguments.
-        Data::Call { args, .. } if n.has_annotation(ast::ANN_PURE) => args.iter().any(|a| may_side_effect(a, cx)),
+        // `AST_Call`: a pure callee leaves its arguments' effects.
+        Data::Call { args, .. } if crate::call::is_callee_pure(n) => args.iter().any(|a| may_side_effect(a, cx)),
         // `AST_DynamicImport`: `import.source(x)` only compiles the module (its arguments
         // are not looked at).
         Data::DynImport { phase, .. } => phase.as_deref() != Some("source"),
