@@ -278,6 +278,19 @@ pub fn inline_ref(n: &N, table: &SymTable, at: &At) -> Option<N> {
     None
 }
 
+/// terser `fn.clone(true)` + `figure_out_scope` of a lambda moved into another
+/// scope (`inline_into_call`'s `_INLINE` branch): a declaration becomes a function
+/// expression (`make_node(AST_Function, fn, fn)`), its own names get fresh
+/// definitions.
+pub(crate) fn lambda_copy(table: &SymTable, fixed: &N) -> N {
+    let copy = table.clone_deep(fixed);
+    count_clone_refs(table, fixed);
+    note_fresh_defs(table, fixed, &copy);
+    let out = expr_value(&copy);
+    table.copy_binding(&copy, &out);
+    out
+}
+
 /// Numeric value of a fixed constant expression. terser `evaluate.js` for `+`, `-`, and arithmetic.
 fn eval_num(n: &N) -> Option<f64> {
     match &n.data {

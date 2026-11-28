@@ -366,7 +366,19 @@ fn inline_into_call(n: &N, expr: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, d
         }
     }
     crate::trace::set_how("flatten");
-    flatten_call(n, func, args, cx, ann, direct)
+    if let Some(out) = flatten_call(n, func, args, cx, ann, direct) {
+        return Some(out);
+    }
+    // `if (can_inline && has_annotation(self, _INLINE))`: the call takes a copy of
+    // the function as its callee.
+    if ann.inline_ && !direct {
+        let table = cx.syms.as_ref()?;
+        let copy = crate::reduce_vars::lambda_copy(table, func);
+        crate::trace::set_how("inline_annotation");
+        let call = atom(n, Data::Call { expr: copy, args: args.to_vec(), optional: false, is_new: false });
+        return Some(polish(call, cx));
+    }
+    None
 }
 
 /// terser `inline.js` `inline_into_call`, the `flatten_fn` branch: arguments
