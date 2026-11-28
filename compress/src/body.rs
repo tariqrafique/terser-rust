@@ -153,6 +153,13 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                     crate::tighten::set_lexical_targets(Default::default());
                     crate::tighten::set_declared_refs(Default::default());
                 }
+                let mut pure = std::collections::HashMap::new();
+                if cx.opts.unsafe_opt || cx.opts.builtins_pure || cx.opts.pure_new {
+                    for st in stmts.iter().chain(iife.iter().flat_map(|i| i.args.iter())) {
+                        collect_pure_calls(st, cx, &mut pure);
+                    }
+                }
+                crate::tighten::set_pure_calls(pure);
                 crate::tighten::set_iife(iife.take());
                 let (next, changed) = crate::tighten::collapse_step(
                     stmts,
@@ -169,10 +176,13 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                 for id in crate::tighten::take_moved_writes() {
                     cx.write_only.borrow_mut().remove(&id);
                 }
-                for value in crate::tighten::take_value_defs() {
+                for (value, reads) in crate::tighten::take_value_defs() {
                     if let Some(table) = cx.syms.as_mut() {
                         if let Some(id) = table.def_of(&value) {
                             table.defs[id].single_use = crate::syms::SingleUse::No;
+                            // `value_def.replaced--` (`def.replaced` may go negative).
+                            let d = &table.defs[id];
+                            d.unreplaced.set(d.unreplaced.get() + reads as u32);
                         }
                     }
                 }
@@ -1462,6 +1472,19 @@ fn collect_safe_receivers(n: &N, cx: &Cx, out: &mut std::collections::HashSet<us
         }
     }
     ast::walk_children(n, &mut |c| collect_safe_receivers(c, cx, out));
+}
+
+/// The calls here that the `unsafe` / `builtins_pure` natives or `pure_new` make
+/// side-effect free, for collapse's `has_side_effects` / `may_throw`.
+fn collect_pure_calls(n: &N, cx: &Cx, out: &mut std::collections::HashMap<usize, crate::tighten::PureCall>) {
+    if let Data::Call { expr, .. } = &n.data {
+        if crate::natives::callee_pure_by_options(n, cx) {
+            out.insert(crate::syms::ptr(n), crate::tighten::PureCall::Callee);
+        } else if crate::natives::is_call_pure(expr, cx) {
+            out.insert(crate::syms::ptr(n), crate::tighten::PureCall::Method);
+        }
+    }
+    ast::walk_children(n, &mut |c| collect_pure_calls(c, cx, out));
 }
 
 /// terser `is_declared` of every reference here the symbol table knows.

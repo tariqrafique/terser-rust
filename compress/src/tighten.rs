@@ -53,8 +53,9 @@ fn child_env<'a>(env: &Env<'a>, in_loop: bool, in_try: bool) -> Env<'a> {
     }
 }
 
-/// The values of the `value_def` collapses since the last call (`VALUE_DEFS`).
-pub(crate) fn take_value_defs() -> Vec<N> {
+/// The values of the `value_def` collapses since the last call (`VALUE_DEFS`),
+/// with the number of reads each one replaced.
+pub(crate) fn take_value_defs() -> Vec<(N, usize)> {
     VALUE_DEFS.with(|m| std::mem::take(&mut *m.borrow_mut()))
 }
 
@@ -238,9 +239,10 @@ thread_local! {
     /// Assignments and prefix updates a collapse moved to their use (terser
     /// `clear_flag(candidate, WRITE_ONLY)`); the caller clears their flags.
     static MOVED_WRITES: std::cell::RefCell<Vec<ast::NodeId>> = Default::default();
-    /// The values of `value_def` collapses (terser `value_def.single_use = false`);
-    /// the caller clears their definitions' `single_use`.
-    static VALUE_DEFS: std::cell::RefCell<Vec<N>> = Default::default();
+    /// The values of `value_def` collapses (terser `value_def.single_use = false`)
+    /// and their replaced reads (`value_def.replaced--` each); the caller clears
+    /// their definitions' `single_use` and counts the reads as `unreplaced`.
+    static VALUE_DEFS: std::cell::RefCell<Vec<(N, usize)>> = Default::default();
     static PHANTOM: std::cell::RefCell<HashMap<String, usize>> = Default::default();
     /// `let` / `const` names of the enclosing function: terser `get_lhs`
     /// never takes an assignment to one.
@@ -277,6 +279,30 @@ thread_local! {
     static VISIBLE: std::cell::RefCell<Option<HashSet<String>>> = Default::default();
     /// See `set_declared_refs`.
     static DECLARED_REFS: std::cell::RefCell<HashMap<usize, bool>> = Default::default();
+    /// See `set_pure_calls`.
+    static PURE_CALLS: std::cell::RefCell<HashMap<usize, PureCall>> = Default::default();
+}
+
+/// How the compressor's options make a call side-effect free (terser
+/// `AST_Call.has_side_effects` / `may_throw`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PureCall {
+    /// `is_callee_pure` by the `unsafe` / `builtins_pure` natives or `pure_new`:
+    /// the arguments only.
+    Callee,
+    /// `this.expression.is_call_pure(compressor)`: a native method of a typed
+    /// receiver, so the receiver and the arguments.
+    Method,
+}
+
+/// The calls whose purity comes from the options (`natives::callee_pure_by_options`,
+/// `natives::is_call_pure`), by node; the scanner has no compressor to ask.
+pub(crate) fn set_pure_calls(map: HashMap<usize, PureCall>) {
+    PURE_CALLS.with(|d| *d.borrow_mut() = map);
+}
+
+fn pure_call(n: &N) -> Option<PureCall> {
+    PURE_CALLS.with(|d| d.borrow().get(&ptr(n)).copied())
 }
 
 /// terser `AST_SymbolRef.is_declared` for the references the symbol table
@@ -1322,9 +1348,10 @@ fn apply_candidate(
     if mode == Mode::Move && matches!(cand.kind, Kind::Assign | Kind::Pre) {
         MOVED_WRITES.with(|m| m.borrow_mut().push(cand.node.id()));
     }
-    // terser `value_def.single_use = false` after the multi-replacer.
+    // terser `value_def.single_use = false` after the multi-replacer, which did
+    // `value_def.replaced--` for each read it replaced.
     if mode == Mode::ValueAll {
-        VALUE_DEFS.with(|m| m.borrow_mut().push(Rc::clone(&cand.value)));
+        VALUE_DEFS.with(|m| m.borrow_mut().push((Rc::clone(&cand.value), rw.hit)));
     }
     // terser `remove_candidate` for a funarg: the argument becomes `0`, or the
     // rest parameter's arguments are dropped. A `value_def` collapse counts
@@ -2619,6 +2646,8 @@ fn bubbles(n: &N, parent: &N) -> bool {
     }
 }
 
+/// terser `is_modified`'s call clause: `parent.expression === node` and
+/// `!parent.is_callee_pure(compressor)`.
 fn is_callee(n: &N, parent: &N) -> bool {
     match &parent.data {
         Data::Call { expr, .. } if ptr(expr) == ptr(n) => !matches!(
@@ -2627,7 +2656,7 @@ fn is_callee(n: &N, parent: &N) -> bool {
                 kind: ast::FuncKind::Arrow,
                 ..
             }
-        ),
+        ) && !crate::call::is_callee_pure(parent) && pure_call(parent) != Some(PureCall::Callee),
         _ => false,
     }
 }
@@ -2670,8 +2699,10 @@ fn expr_effects(n: &N, locals: &HashSet<String>) -> bool {
         Data::Binary { left, right, .. } => {
             expr_effects(left, locals) || expr_effects(right, locals)
         }
-        // terser `AST_Call.has_side_effects`: a callee marked `@__PURE__` leaves the arguments.
-        Data::Call { args, .. } if crate::call::is_callee_pure(n) => args.iter().any(|a| expr_effects(a, locals)),
+        // terser `AST_Call.has_side_effects`: a callee marked `@__PURE__` (or pure by the
+        // options) leaves the arguments; a pure native method its receiver too.
+        Data::Call { args, .. } if crate::call::is_callee_pure(n) || pure_call(n) == Some(PureCall::Callee) => args.iter().any(|a| expr_effects(a, locals)),
+        Data::Call { expr, args, .. } if pure_call(n) == Some(PureCall::Method) && !expr_effects(expr, locals) => args.iter().any(|a| expr_effects(a, locals)),
         Data::Assign { .. }
         | Data::Call { .. }
         | Data::Await { .. }
@@ -2817,7 +2848,7 @@ fn expr_may_throw(n: &N, locals: &HashSet<String>) -> bool {
                 || expr_may_throw(prop, locals)
         }
         // terser `AST_Call.may_throw`: the arguments, then a pure callee does not throw.
-        Data::Call { args, .. } if crate::call::is_callee_pure(n) => args.iter().any(|a| expr_may_throw(a, locals)),
+        Data::Call { args, .. } if crate::call::is_callee_pure(n) || pure_call(n) == Some(PureCall::Callee) => args.iter().any(|a| expr_may_throw(a, locals)),
         // terser has no `may_throw` for `AST_TemplateString`: `AST_Node`'s `true`.
         Data::Call { .. } | Data::Template { .. } => true,
         _ => false,

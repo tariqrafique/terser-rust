@@ -90,6 +90,20 @@ Each task owns its files; a cross-file hook goes through the owner. The `compres
 
 Counts add to 562. Overlaps to expect: F2's remaining gates, once the early return is gone, may be in `eval.rs` (T4); F6 consumers may need small edits in `tighten.rs` / `drop_unused.rs` (T6). After T3's two changes, rerun this triage: many F12 and some F10 cases may change cluster.
 
+## The last seven (after T4, 2664/2671; now 2671/2671)
+
+See `PORT.md` "Fixture round, the last seven".
+
+| Case | Status | Root cause |
+| --- | --- | --- |
+| `collapse_vars/issue_2436_6` | **pass** | Wrong code (`(void 0).b`). A `value_def` collapse (`c=o` into `c.a`, `c.b`) does `value_def.replaced--` per rewritten read; the port kept `o`'s count at 1, so after flatten `get_lhs` took `var o={..}` as single-use and moved it into its first read. `body.rs` now adds the reads to `unreplaced`. |
+| `collapse_vars/unsafe_builtin` | **pass** | collapse's `has_side_effects` / `may_throw` / `is_modified` had no compressor, so `Math.abs(a)` (pure under `unsafe`) was a side effect and `Math` in `get_lvalues` was modified by its call. `body.rs` `collect_pure_calls` marks the calls `natives::callee_pure_by_options` / `is_call_pure` clear (`tighten.rs` `PURE_CALLS`); `expr_effects`, `expr_may_throw` and `is_callee` (`is_modified`'s `!parent.is_callee_pure(compressor)`, which also had no annotation test) read them. |
+| `collapse_vars/issue_2506` | **pass** | `inline_into_symbolref` returns a single-use `fixed.optimize(compressor)`. The IIFE argument `NaN` (the port's `NaN` number since pass 0) is read in the callee's body before the arguments are descended, so it is not optimized yet: at the reference, `def_optimize(AST_NaN)`'s `find_variable` sees the parameter `NaN` and gives `0/0`. `eval.rs` `inline_symbolref` runs `optimize_atom` (reference, `NaN`, `Infinity`) on such a value. |
+| `drop-unused/unused_null_conditional_chain_2` | **pass** | Not the chain: `scan_ref_scoped`'s `!is_ref_of(node.left, AST_SymbolBlockDeclaration)` reads `left`, which an update (`i++`) does not have, so a `WRITE_ONLY` `i++` of a `let` is not a use. The port kept every `let` write as a use; `drop_unused.rs` `assign_as_unused` now applies it to assignments only. The dropped `i++` leaves `null?.x`, which the next pass removes. |
+| `hoist_props/undefined_key` | **pass** | `get_simple_key` gives `undefined` for `void 0`, and `read_property` / `hoist_properties` compare `String(key)`: `o[void 0]` reads the `undefined` property. The port's key helpers took strings and integers only, so reduce_vars found no property, set `direct_access`, and nothing was hoisted. `hoist.rs` `sub_key` is now `String(get_simple_key(key))` for every constant (and `void` of one), and `reduce_vars.rs` `const_key` uses it. |
+| `ie8/reduce_vars` | **pass** | `Compressor.compress` binds each pass with `figure_out_scope({ ie8 })`, whose pass 3 moves a catch parameter and its references to the defun scope's variable (`var a` here); `AST_SymbolCatch`'s reduce_vars visitor then sets that variable's `fixed = false`. The compressor's binder had no pass 3, so `a` stayed fixed to `undefined` (`alert(void 0)`). `syms.rs` `rebind_catches`, on while `compress` runs with `ie8` (`set_ie8`). |
+| `blocks/issue_t1155_function_in_other_block` | **pass** | The mangler. terser's `mangle_names` puts a defun's function scope in `scopes_with_block_defuns` when `!(tw.parent() instanceof AST_Scope)`, and a block scope of such a function takes names from the function's counter. The `scope` crate tested "declared in a block scope", which misses the compressed `if(..)function a(){..}` (no braces), so the later block's `const` reused `a`. `scope/src/lib.rs` now tracks whether the walked node's parent is an `AST_Scope` (toplevel, lambda, class, static block): a label, a `case`, an `export` count too. |
+
 ## Reproducing
 
 - `./target/fast/harness board --case compress/<id> --set fixture` prints both outputs.

@@ -664,6 +664,7 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
     // Node flags of an earlier `minify` (ids start from zero again).
     unary::clear_undefined_flags();
     natives::set_raw_options(minify_opts);
+    let saved_ie8 = syms::set_ie8(opts.ie8);
     call::set_pure_options(call::PureOptions {
         side_effects: opts.side_effects,
         pure_funcs: minify_opts.get("compress").and_then(|c| c.get("pure_funcs")).map(call::PureFuncs::of).unwrap_or_default(),
@@ -714,6 +715,7 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
     if expression {
         tree = process_expression(&tree, false);
     }
+    syms::set_ie8(saved_ie8);
     tree
 }
 
