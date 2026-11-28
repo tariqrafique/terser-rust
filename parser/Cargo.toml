@@ -10,3 +10,6 @@ ast = { path = "../ast" }
 regex = "1"
 ryu = "1"
 
+
+[dev-dependencies]
+malloc = { path = "../malloc" }
