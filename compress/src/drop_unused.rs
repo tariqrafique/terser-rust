@@ -1496,9 +1496,16 @@ fn rewrite_node(n: &N, table: &SymTable, u: &Use, scope_id: Option<usize>, drop_
         // `scope = node; descend(node, this)`: a nested scope's statements are only
         // descended. A parameter default or a class part is an expression in it.
         Data::Func { .. } | Data::Class { .. } => {
+            // In a nested scope only a write of one of this scope's names is rewritten, and
+            // a sequence cut short: a function its bind shows to have neither stays.
+            let quiet = matches!(n.data, Data::Func { .. }) && syms::writes_nothing_outside(n);
+            if quiet && !cfg!(debug_assertions) {
+                return Some(Rc::clone(n));
+            }
             u.nested.set(u.nested.get() + 1);
             let out = ast::map_children_same(n, &mut |c| go(c, false));
             u.nested.set(u.nested.get() - 1);
+            debug_assert!(!quiet || Rc::ptr_eq(&out, n), "drop_unused: pass 3 changed a function that writes nothing outside");
             return Some(out);
         }
         _ => return Some(ast::map_children_same(n, &mut |c| go(c, false))),

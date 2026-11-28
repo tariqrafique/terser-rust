@@ -279,6 +279,8 @@ pub struct SymTable {
     /// no scope under the root declares), each with the reference that made it, in order.
     free: Vec<(u32, NodeId)>,
     record_free: bool,
+    /// `record_free` only: an assignment or update under the root writes a name of scope 0.
+    free_write: bool,
     /// A class declaration was defined where the walk met it, unless its name was bound
     /// already: the one place where a walk reads what an earlier walk of the same nodes
     /// (a subtree that is in the tree twice) left, so not a table to keep.
@@ -504,6 +506,13 @@ pub(crate) fn keep(root: &N, strict: bool, mut table: SymTable) {
     KEPT.with(|k| k.borrow_mut().insert(ptr(root), Rc::new(kept)));
 }
 
+/// Whether function `n` has a kept bind that shows it neither writes (by assignment or
+/// update) a name it does not declare, nor holds one of drop_unused's rewrite triggers:
+/// pass 3 of an enclosing scope then has nothing to rewrite in it.
+pub(crate) fn writes_nothing_outside(n: &N) -> bool {
+    KEPT.with(|k| k.borrow().get(&ptr(n)).is_some_and(|b| Rc::ptr_eq(&b.root, n) && !b.table.free_write && !b.table.rewrite_triggers))
+}
+
 /// The kept bind of function `n` for code of strictness `strict`.
 fn kept_of(n: &N, strict: bool) -> Option<Rc<Kept>> {
     KEPT.with(|k| k.borrow().get(&ptr(n)).filter(|b| b.strict == strict && Rc::ptr_eq(&b.root, n)).cloned())
@@ -675,7 +684,7 @@ fn same_tables(a: &SymTable, b: &SymTable) -> Result<(), String> {
         ("block_vars", a.block_vars == b.block_vars),
         ("class_scopes", a.class_scopes == b.class_scopes),
         ("flags", (a.has_var, a.rewrite_triggers, a.odd_callee, a.late_class) == (b.has_var, b.rewrite_triggers, b.odd_callee, b.late_class)),
-        ("names", (a.named_class, a.own_named_fn) == (b.named_class, b.own_named_fn)),
+        ("names", (a.named_class, a.own_named_fn, a.free_write) == (b.named_class, b.own_named_fn, b.free_write)),
         ("free", a.free == b.free),
         ("write_nodes", sorted(&a.write_nodes) == sorted(&b.write_nodes)),
         ("decl_nodes", sorted(&a.decl_nodes) == sorted(&b.decl_nodes)),
@@ -740,6 +749,7 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         decl_nodes: Vec::new(),
         free: Vec::new(),
         record_free: false,
+        free_write: false,
         late_class: false,
         named_class: false,
         own_named_fn: false,
@@ -767,6 +777,7 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         if let Some(d) = table.node_def.borrow().get(id).copied() {
             table.defs[d].write_sites += 1;
             table.defs[d].droppable = true;
+            table.free_write |= table.record_free && table.defs[d].scope == 0;
         }
     }
     for id in &decls {
