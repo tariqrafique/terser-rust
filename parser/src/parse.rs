@@ -77,7 +77,7 @@ pub fn parse_with(src: &str, opts: &ParseOptions) -> Result<N, ParseError> {
         return Ok(top);
     }
     let mut memo = HashMap::new();
-    Ok(p.refresh_tokens(&top, &mut memo))
+    Ok(p.refresh_tokens(&top, &mut memo, &mut HashMap::new()))
 }
 
 /// terser `parse(src, { expression: true })`: one expression (commas allowed); what
@@ -90,7 +90,7 @@ pub fn parse_expression(src: &str) -> Result<N, ParseError> {
         return Ok(expr);
     }
     let mut memo = HashMap::new();
-    Ok(p.refresh_tokens(&expr, &mut memo))
+    Ok(p.refresh_tokens(&expr, &mut memo, &mut HashMap::new()))
 }
 
 struct Parser {
@@ -288,7 +288,7 @@ impl Parser {
         let mut e = self.tz.snap(end);
         self.tz.freeze_tok(&mut s);
         self.tz.freeze_tok(&mut e);
-        Node::spanned(Some(s), Some(e), data)
+        Node::spanned(Some(Rc::new(s)), Some(Rc::new(e)), data)
     }
 
     fn can_asi(&self) -> bool {
@@ -332,7 +332,7 @@ impl Parser {
         if let Some(n) = Rc::get_mut(&mut node) {
             let mut s = self.tz.snap(start);
             self.tz.freeze_tok(&mut s);
-            n.start = Some(s);
+            n.start = Some(Rc::new(s));
         }
         node
     }
@@ -379,16 +379,18 @@ impl Parser {
 
     /// Every node's tokens as the token table holds them at the end of the parse:
     /// terser's nodes share mutable token objects, the port's copy them.
-    fn refresh_tokens(&self, n: &N, memo: &mut HashMap<usize, N>) -> N {
+    /// One materialized token per table index (`toks`), shared by the nodes that start or
+    /// end there.
+    fn refresh_tokens(&self, n: &N, memo: &mut HashMap<usize, N>, toks: &mut HashMap<usize, Rc<ast::Tok>>) -> N {
         let key = Rc::as_ptr(n) as usize;
         if let Some(done) = memo.get(&key) {
             return done.clone();
         }
-        let mut out = ast::map_children(n, &mut |c| self.refresh_tokens(c, memo));
+        let mut out = ast::map_children(n, &mut |c| self.refresh_tokens(c, memo, toks));
         if let Some(node) = Rc::get_mut(&mut out) {
             for tok in [node.start.as_mut(), node.end.as_mut()].into_iter().flatten() {
                 if let Some(idx) = self.tz.index_of_pos(tok.pos) {
-                    *tok = self.tz.materialize(idx);
+                    *tok = Rc::clone(toks.entry(idx).or_insert_with(|| Rc::new(self.tz.materialize(idx))));
                 }
             }
         }
@@ -403,8 +405,8 @@ impl Parser {
             let mut e = self.tz.snap(end);
             self.tz.freeze_tok(&mut s);
             self.tz.freeze_tok(&mut e);
-            n.start = Some(s);
-            n.end = Some(e);
+            n.start = Some(Rc::new(s));
+            n.end = Some(Rc::new(e));
         }
         node
     }
@@ -1604,7 +1606,7 @@ impl Parser {
                     let ex = if let Some(callee) = async_node {
                         // `new AST_Call({ expression: async, args })` has no tokens yet.
                         let ex = self.mk(Data::Call { expr: callee, args: exprs, optional: false, is_new: false }, start, end);
-                        self.annotate(&ex, ex.start.as_ref());
+                        self.annotate(&ex, ex.start.as_deref());
                         ex
                     } else if exprs.len() == 1 {
                         let ex = exprs.into_iter().next().unwrap();
@@ -1615,7 +1617,7 @@ impl Parser {
                         // `if (ex instanceof AST_Call) annotate(ex)`: the comments
                         // outside the parentheses.
                         if matches!(ex.data, Data::Call { .. }) {
-                            self.annotate(&ex, ex.start.as_ref());
+                            self.annotate(&ex, ex.start.as_deref());
                         }
                         ex
                     } else if exprs.is_empty() {
@@ -1726,7 +1728,7 @@ impl Parser {
         let node = self.mk(node, start, start);
         // terser `as_atom_node`: `annotate(ret)` for a string.
         if is_string {
-            self.annotate(&node, node.start.as_ref());
+            self.annotate(&node, node.start.as_deref());
         }
         Ok(node)
     }
@@ -1748,7 +1750,7 @@ impl Parser {
             Vec::new()
         };
         let node = self.mk(Data::Call { expr, args, optional: false, is_new: true }, start, self.prev.unwrap_or(start));
-        self.annotate(&node, node.start.as_ref());
+        self.annotate(&node, node.start.as_deref());
         self.subscripts(node, allow_calls)
     }
 
@@ -1817,7 +1819,7 @@ impl Parser {
     /// terser `subscripts`: every node of the chain gets `start = expr.start`,
     /// the chain's first token (`head`), and `annotate` reads that token. The
     /// port's nodes start at their own operator token.
-    fn subscripts_from(&mut self, expr: N, allow_calls: bool, is_chain: bool, head: Option<ast::Tok>) -> Result<N, ParseError> {
+    fn subscripts_from(&mut self, expr: N, allow_calls: bool, is_chain: bool, head: Option<Rc<ast::Tok>>) -> Result<N, ParseError> {
         let mut expr = expr;
         // terser `annotate(subscripts(new AST_Dot / AST_Sub ...))`: the last node of a
         // chain with a member access gets the head token's annotation.
@@ -1844,13 +1846,13 @@ impl Parser {
                     expr = self.optional_chain(expr, allow_calls, head.clone())?;
                     break;
                 }
-                expr = self.one_subscript(expr, allow_calls, head.as_ref())?;
+                expr = self.one_subscript(expr, allow_calls, head.as_deref())?;
             } else {
                 break;
             }
         }
         if member {
-            self.annotate(&expr, head.as_ref());
+            self.annotate(&expr, head.as_deref());
         }
         Ok(expr)
     }
@@ -1893,7 +1895,7 @@ impl Parser {
         Ok(expr)
     }
 
-    fn optional_chain(&mut self, expr: N, allow_calls: bool, ann_head: Option<ast::Tok>) -> Result<N, ParseError> {
+    fn optional_chain(&mut self, expr: N, allow_calls: bool, ann_head: Option<Rc<ast::Tok>>) -> Result<N, ParseError> {
         let head = expr.start.clone();
         let start = self.token;
         self.bump()?;
@@ -1905,7 +1907,7 @@ impl Parser {
             let args = self.call_args()?;
             let call = self.mk(Data::Call { expr, args, optional: true, is_new: false }, start, self.prev.unwrap_or(start));
             let call = self.with_start(call, head.clone());
-            self.annotate(&call, ann_head.as_ref());
+            self.annotate(&call, ann_head.as_deref());
             call
         } else if self.is("name", None) || self.is("privatename", None) {
             if self.is("privatename", None) && !self.in_class {
@@ -1933,7 +1935,7 @@ impl Parser {
         Ok(self.with_start(chain, head))
     }
 
-    fn with_start(&self, mut node: N, start: Option<ast::Tok>) -> N {
+    fn with_start(&self, mut node: N, start: Option<Rc<ast::Tok>>) -> N {
         if let Some(s) = start {
             if let Some(n) = Rc::get_mut(&mut node) {
                 n.start = Some(s);
@@ -2022,7 +2024,7 @@ impl Parser {
             if let Some(prop) = self.method_or_key(false)? {
                 if !std::mem::take(&mut self.ts_ellide) {
                     // terser `object_or_destructuring_`: `annotate(kv)` and the accessors' `annotate`.
-                    self.annotate(&prop, prop.start.as_ref());
+                    self.annotate(&prop, prop.start.as_deref());
                     props.push(prop);
                 }
                 continue;
@@ -2044,7 +2046,7 @@ impl Parser {
                 prop_start,
                 self.prev.unwrap_or(prop_start),
             );
-            self.annotate(&prop, prop.start.as_ref());
+            self.annotate(&prop, prop.start.as_deref());
             props.push(prop);
         }
         self.expect_punc("}")?;
@@ -2343,7 +2345,7 @@ impl Parser {
             if let Some(prop) = self.method_or_key(true)? {
                 if !std::mem::take(&mut self.ts_ellide) {
                     // terser `class_`: methods, accessors and class properties are annotated.
-                    self.annotate(&prop, prop.start.as_ref());
+                    self.annotate(&prop, prop.start.as_deref());
                     props.push(prop);
                 }
             } else {
