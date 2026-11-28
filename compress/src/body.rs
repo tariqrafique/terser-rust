@@ -1108,12 +1108,10 @@ fn property_key(prop: &N, cx: &Cx) -> Option<String> {
         let sorted: String = "dgimsuvy".chars().filter(|c| flags.contains(*c)).collect();
         return Some(format!("/{source}/{sorted}"));
     }
+    // `AST_Node.evaluate`: `if (!compressor.option("evaluate")) return this;`, a node, so
+    // the join stops (a literal key too).
     if !cx.opts.evaluate {
-        return match &prop.data {
-            Data::String { value, .. } => Some(value.clone()),
-            Data::Number { value, .. } => Some(crate::eval::js_num_tostring(*value)),
-            _ => None,
-        };
+        return None;
     }
     match crate::eval::eval_lit(prop, cx.syms.as_ref().filter(|_| cx.opts.reduce_vars), &cx.parents)? {
         Lit::Num(v) => Some(crate::eval::js_num_tostring(v)),
