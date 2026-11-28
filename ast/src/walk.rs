@@ -24,6 +24,7 @@ use std::rc::Rc;
 /// The children of `n` in terser's `_walk` order (what a `TreeWalker` visits). Same as
 /// [`transform_children`] except that a call (`AST_Call`, `AST_New`) visits its arguments before
 /// its callee.
+#[inline]
 pub fn walk_children(n: &N, f: &mut dyn FnMut(&N)) {
     if let Data::Call { expr, args, .. } = &n.data {
         for a in args {
@@ -58,12 +59,42 @@ pub fn walk(n: &N, f: &mut dyn FnMut(&N) -> bool) {
 /// into), read only. [`map_children`] rebuilds in the same order. Each arm names the terser
 /// node types the variant stands for. This is also NODE_IDS.md's `for_each_child`: it walks the
 /// children without allocating.
+#[inline]
 pub fn transform_children(n: &N, f: &mut dyn FnMut(&N)) {
     data_children(&n.data, f)
 }
 
 /// [`transform_children`] of a node's data, before it is a node.
+#[inline]
 pub fn data_children(data: &Data, f: &mut dyn FnMut(&N)) {
+    // About half the nodes of a program are leaves: they are answered without the call.
+    if matches!(
+        data,
+        Data::Symbol { .. }
+            | Data::String { .. }
+            | Data::Number { .. }
+            | Data::This
+            | Data::Null
+            | Data::True
+            | Data::False
+            | Data::Empty
+            | Data::Directive { .. }
+            | Data::Debugger
+            | Data::Super
+            | Data::NewTarget
+            | Data::Infinity
+            | Data::BigInt { .. }
+            | Data::RegExp { .. }
+            | Data::Hole
+            | Data::ImportMeta
+    ) {
+        return;
+    }
+    data_children_of(data, f)
+}
+
+#[inline(never)]
+fn data_children_of(data: &Data, f: &mut dyn FnMut(&N)) {
     let o =|x: &Option<N>, f: &mut dyn FnMut(&N)| {
         if let Some(v) = x {
             f(v)
