@@ -319,7 +319,8 @@ struct Use<'a> {
     orig_index: HashMap<usize, usize>,
     /// Scope ids of the loops and `switch`es in this scope body (terser block
     /// scopes that are not `AST_Scope`): their `let` / `const` belong to this pass.
-    loop_scopes: HashSet<usize>,
+    /// Debug builds only: the same from a walk of the body, to check `scope_loopish`.
+    loop_scopes: Option<HashSet<usize>>,
     /// terser `sym.eliminated`.
     eliminated: std::cell::RefCell<HashMap<usize, usize>>,
     /// terser `drop_funcs`: also for a function declaration in a block of this
@@ -346,7 +347,7 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
         var_defs: Default::default(),
         orig_index: HashMap::default(),
         eliminated: Default::default(),
-        loop_scopes: loop_scopes(original, table),
+        loop_scopes: cfg!(debug_assertions).then(|| loop_scopes(original, table)),
         drop_funcs,
     };
     {
@@ -514,7 +515,7 @@ fn scan_in_use(nodes: &[N], table: &SymTable) -> HashSet<usize> {
         var_defs: Default::default(),
         orig_index: HashMap::default(),
         eliminated: Default::default(),
-        loop_scopes: HashSet::default(),
+        loop_scopes: None,
         drop_funcs: false,
     };
     for n in nodes {
@@ -750,7 +751,18 @@ fn owned(table: &SymTable, u: &Use, n: &N, scope_id: Option<usize>) -> Option<us
     if let Some(s) = scope_id {
         // A loop's or a `switch`'s `let` is this scope's to drop.
         let mut sc = table.defs[id].scope;
-        while sc != s && u.loop_scopes.contains(&sc) {
+        #[cfg(debug_assertions)]
+        if let Some(set) = &u.loop_scopes {
+            let mut old = sc;
+            while old != s && set.contains(&old) {
+                match table.scope_parent.get(old).copied().flatten() {
+                    Some(p) => old = p,
+                    None => break,
+                }
+            }
+            assert_eq!(old == s, chain_reaches(table, sc, s), "drop_unused: scope_loopish disagrees with the loops under the body");
+        }
+        while sc != s && table.scope_loopish.get(sc).copied().unwrap_or(false) {
             match table.scope_parent.get(sc).copied().flatten() {
                 Some(p) => sc = p,
                 None => break,
@@ -761,6 +773,17 @@ fn owned(table: &SymTable, u: &Use, n: &N, scope_id: Option<usize>) -> Option<us
         }
     }
     Some(id)
+}
+
+/// Whether the scopes from `sc` up to `s` are all loop scopes (then `owned` climbs to `s`).
+fn chain_reaches(table: &SymTable, mut sc: usize, s: usize) -> bool {
+    while sc != s && table.scope_loopish.get(sc).copied().unwrap_or(false) {
+        match table.scope_parent.get(sc).copied().flatten() {
+            Some(p) => sc = p,
+            None => return false,
+        }
+    }
+    sc == s
 }
 
 /// Scope ids of the loops and `switch`es under `stmts`, outside nested functions and classes.

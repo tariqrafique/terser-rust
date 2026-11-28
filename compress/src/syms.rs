@@ -212,6 +212,9 @@ pub struct SymTable {
     pub fn_of: Vec<usize>,
     /// `scope.pinned()` for each scope id. Direct `eval` or `with` sets it.
     pub scope_pinned: Vec<bool>,
+    /// For each scope id: the scope of a loop, a `switch` or a `catch` (terser block scopes
+    /// that are not `AST_Scope`s).
+    pub scope_loopish: Vec<bool>,
     /// terser `AST_Lambda.uses_arguments` for each scope id: a reference named
     /// `arguments` resolves to a definition of that function (its own `arguments`,
     /// from it or an arrow inside, or a parameter or `var` of that name).
@@ -260,6 +263,8 @@ struct Scope {
     /// defines `arguments` on it.
     lambda: bool,
     pinned: bool,
+    /// A loop's, a `switch`'s or a `catch`'s scope.
+    loopish: bool,
     uses_arguments: bool,
     /// terser `tw.directives["use strict"]` inside this scope: a `"use strict"` directive,
     /// a class, or `module`. A function declaration in a block is then bound in the block
@@ -325,6 +330,7 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         func: true,
         lambda: false,
         pinned: false,
+        loopish: false,
         uses_arguments: false,
         strict,
         names: FxMap::default(),
@@ -338,6 +344,7 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         scope_parent: Vec::new(),
         fn_of: Vec::new(),
         scope_pinned: Vec::new(),
+        scope_loopish: Vec::new(),
         scope_uses_arguments: Vec::new(),
         fixed_of_node: ast::IdMap::default(),
         inlined_scopes: RefCell::new(HashSet::new()),
@@ -363,6 +370,7 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
     table.scope_parent = scopes.iter().map(|s| s.parent).collect();
     table.fn_of = scopes.iter().map(|s| s.fn_scope).collect();
     table.scope_pinned = scopes.iter().map(|s| s.pinned).collect();
+    table.scope_loopish = scopes.iter().map(|s| s.loopish).collect();
     table.scope_uses_arguments = scopes.iter().map(|s| s.uses_arguments).collect();
     table
 }
@@ -512,6 +520,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
         // in the head belongs to the loop, not to the enclosing scope.
         Data::For { .. } | Data::ForIn { .. } | Data::ForOf { .. } | Data::While { .. } | Data::Do { .. } => {
             let id = push_block(scope, scopes);
+            scopes[id].loopish = true;
             table.bind_scope(n, id);
             ast::walk_children(n, &mut |c| walk(c, id, scopes, table));
         }
@@ -520,6 +529,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
         Data::Switch { expr, body } => {
             walk(expr, scope, scopes, table);
             let id = push_block(scope, scopes);
+            scopes[id].loopish = true;
             table.bind_scope(n, id);
             for arm in body {
                 if let Data::Case { body, .. } | Data::Default { body } = &arm.data {
@@ -533,6 +543,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
         }
         Data::Catch { arg, body } => {
             let id = push_block(scope, scopes);
+            scopes[id].loopish = true;
             table.bind_scope(n, id);
             if let Some(arg) = arg {
                 if IE8.with(|f| f.get()) {
@@ -908,6 +919,7 @@ fn push_func(parent: usize, scopes: &mut Vec<Scope>) -> usize {
         func: true,
         lambda: false,
         pinned: false,
+        loopish: false,
         uses_arguments: false,
         strict: scopes[parent].strict,
         names: FxMap::default(),
@@ -924,6 +936,7 @@ fn push_block(parent: usize, scopes: &mut Vec<Scope>) -> usize {
         func: false,
         lambda: false,
         pinned: false,
+        loopish: false,
         uses_arguments: false,
         strict: scopes[parent].strict,
         names: FxMap::default(),
