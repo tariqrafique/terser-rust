@@ -25,8 +25,6 @@ struct Tw<'a> {
     safe: Vec<HashMap<usize, bool>>,
     in_loop: u32,
     in_try: u32,
-    /// `var` initialized here does not dominate later reads.
-    conditional_var: u32,
     loop_ids: HashMap<usize, u32>,
     /// terser `defs_to_safe_ids`: the `safe_ids` frame a `fixed === null` def was marked in.
     /// Frame index and the frame's generation (`gens`): a write to a popped frame is lost.
@@ -46,7 +44,6 @@ pub fn analyze(table: &mut SymTable, root: &N, env: &Env) {
         safe: vec![HashMap::new()],
         in_loop: 0,
         in_try: 0,
-        conditional_var: 0,
         loop_ids: HashMap::new(),
         null_safe: HashMap::new(),
         gens: vec![0],
@@ -344,15 +341,11 @@ fn walk(n: &N, tw: &mut Tw) {
         Data::If { cond, body, alt } => {
             walk(cond, tw);
             push(tw);
-            tw.conditional_var += 1;
             walk(body, tw);
-            tw.conditional_var -= 1;
             pop(tw);
             if let Some(alt) = alt {
                 push(tw);
-                tw.conditional_var += 1;
                 walk(alt, tw);
-                tw.conditional_var -= 1;
                 pop(tw);
             }
         }
@@ -478,63 +471,68 @@ fn walk(n: &N, tw: &mut Tw) {
             }
         }
         Data::Assign { op, left, right, logical } => {
-            // terser `reduce-vars.js` `AST_Assign`.
-            // The right-hand side of `&&=` / `||=` / `??=` runs only sometimes.
-            if *logical {
-                tw.conditional_var += 1;
-            }
-            let mut done = false;
             // terser `reduce-vars.js` `AST_Assign`: a destructuring target is suppressed.
             if matches!(left.data, Data::Destructuring { .. }) {
                 suppress(left, tw);
                 walk(right, tw);
-                done = true;
+                tw.parents.pop();
+                return;
             }
-            if done {
-            } else if let Some(id) = sym_ref(left).and_then(|()| def_of(tw, left)) {
-                // An assignment inside `&&` / `if` / a label that can break may not run,
-                // so it must not become the value later reads inline.
-                // `safe_to_assign` rejects `const` (its `orig` is `AST_SymbolConst`):
-                // `const n=1; return n=2, n` keeps the read as `n`.
-                let safe = !*logical
-                    && tw.conditional_var == 0
-                    && !tw.table.defs[id].is_const
-                    && safe_to_assign_value(tw, id, true);
+            let logical = *logical;
+            let eq = op == "=";
+            let handled = 'assign: {
+                let Some(id) = sym_ref(left).and_then(|()| def_of(tw, left)) else { break 'assign false };
+                let safe = safe_to_assign_value(tw, id, true);
                 tw.table.defs[id].assignments = tw.table.defs[id].assignments.saturating_add(1);
-                // `if (!fixed && node.operator != "=" && !node.logical) return finish_walk()`.
-                let prev = if op == "=" { None } else { tw.table.defs[id].fixed.clone() };
-                if safe && (op == "=" || prev.is_some()) {
-                    // A compound assignment's value is `old fixed <op> right`
-                    // (`make_node(AST_Binary, node, ...)`); it escapes as the assignment itself.
-                    if op != "=" {
-                        tw.table.defs[id].chained = true;
-                    }
-                    let (value, escaped) = match prev {
-                        None => (Rc::clone(right), Rc::clone(right)),
-                        Some(old) => (
-                            span_node(n, Data::Binary { op: op[..op.len() - 1].into(), left: old, right: Rc::clone(right) }),
-                            Rc::clone(n),
-                        ),
-                    };
-                    tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(value);
-                    tw.table.defs[id].references.push(left.id());
-                    mark(tw, id, false);
-                    walk(right, tw);
-                    mark(tw, id, true);
-                    // terser `reduce-vars.js` `AST_Assign`: the assignment expression can escape.
-                    mark_escaped(tw, id, n, Some(escaped), 0, 1, ref_scope(tw, 0));
-                    done = true;
-                } else {
-                    // The left-hand reference is modified, which clears `fixed`.
-                    tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                if !safe {
+                    break 'assign false;
                 }
-            }
-            if !done {
-                walk(left, tw);
+                let fixed = tw.table.defs[id].fixed.clone();
+                if fixed.is_none() && !eq && !logical {
+                    break 'assign false;
+                }
+                let value = if eq { Rc::clone(right) } else { Rc::clone(n) };
+                if is_modified(tw, n, Some(&value), 0, false) {
+                    break 'assign false;
+                }
+                tw.table.defs[id].references.push(left.id());
+                if logical {
+                    // The right-hand side runs only sometimes: `fixed` stays, and
+                    // the name is no longer safe to read.
+                    mark(tw, id, false);
+                    push(tw);
+                    walk(right, tw);
+                    pop(tw);
+                    break 'assign true;
+                }
+                // A compound assignment's value is `old fixed <op> right`
+                // (`make_node(AST_Binary, node, ...)`).
+                let new_fixed = match fixed {
+                    Some(old) if !eq => {
+                        tw.table.defs[id].chained = true;
+                        span_node(n, Data::Binary { op: op[..op.len() - 1].into(), left: old, right: Rc::clone(right) })
+                    }
+                    _ => Rc::clone(right),
+                };
+                tw.table.defs[id].fixed_null = false;
+                tw.table.defs[id].fixed = Some(new_fixed);
+                mark(tw, id, false);
                 walk(right, tw);
-            }
-            if *logical {
-                tw.conditional_var -= 1;
+                mark(tw, id, true);
+                mark_escaped(tw, id, n, Some(value), 0, 1, ref_scope(tw, 0));
+                true
+            };
+            if !handled {
+                // `finish_walk`: the right-hand side of `&&=` / `||=` / `??=` is a
+                // frame of its own.
+                walk(left, tw);
+                if logical {
+                    push(tw);
+                    walk(right, tw);
+                    pop(tw);
+                } else {
+                    walk(right, tw);
+                }
             }
         }
         Data::Unary { op, expr, .. } if matches!(op.as_str(), "++" | "--") => {
@@ -861,7 +859,8 @@ fn safe_to_assign_value(tw: &mut Tw, id: usize, value_node: bool) -> bool {
         let scope = d.scope;
         return declared_here && defun_scope(tw) == Some(scope);
     }
-    true
+    // `def.orig.every(sym => !(sym instanceof AST_SymbolConst || ...))`.
+    !d.is_const
 }
 
 /// terser `sym.scope` of a reference to a non-block declaration: the nearest
