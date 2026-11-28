@@ -194,6 +194,10 @@ fn reopt(n: N, cx: &Cx) -> N {
 
 /// terser `lib/compress/inference.js` `is_undefined`.
 fn is_undefined(n: &N, cx: &Cx) -> bool {
+    // `has_flag(node, UNDEFINED)`.
+    if crate::unary::has_undefined_flag(n) {
+        return true;
+    }
     match &n.data {
         Data::Unary { op, expr, prefix: true } if op == "void" && !unary::may_side_effect(expr, cx) => true,
         Data::Symbol { name, kind: ast::SymKind::Ref, .. } if name == "undefined" && !cx.declared_ref(n, name) => true,

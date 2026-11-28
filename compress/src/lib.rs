@@ -16,10 +16,12 @@ mod sequence;
 mod size;
 mod hoist;
 mod loops;
+mod natives;
 mod object;
 mod tighten;
 mod trace;
 mod reduce_vars;
+mod regexp;
 mod syms;
 mod unary;
 
@@ -94,6 +96,21 @@ struct Opts {
     module: bool,
     /// terser `arrows`: an object method that only returns becomes an arrow.
     arrows: bool,
+    /// terser `arguments`, `unsafe_arrows`, `unsafe_Function`, `unsafe_undefined`,
+    /// `unsafe_proto`, `unsafe_regexp`, `unsafe_symbols`, `builtins_pure`,
+    /// `keep_infinity`, `pure_new`: off unless set.
+    arguments: bool,
+    unsafe_arrows: bool,
+    unsafe_function: bool,
+    unsafe_undefined: bool,
+    unsafe_proto: bool,
+    unsafe_regexp: bool,
+    unsafe_symbols: bool,
+    builtins_pure: bool,
+    keep_infinity: bool,
+    pure_new: bool,
+    /// terser `builtins_ecma`, `5` unless set (read as given, not as `ecma`).
+    builtins_ecma: f64,
     /// terser `keep_fargs`, on by default (also with `defaults: false`).
     keep_fargs: bool,
     /// terser `keep_fnames` / `keep_classnames`: `false`, `true`, or a `RegExp`.
@@ -195,6 +212,17 @@ impl Opts {
             unsafe_methods: UnsafeMethods::Off,
             module: false,
             arrows: true,
+            arguments: false,
+            unsafe_arrows: false,
+            unsafe_function: false,
+            unsafe_undefined: false,
+            unsafe_proto: false,
+            unsafe_regexp: false,
+            unsafe_symbols: false,
+            builtins_pure: false,
+            keep_infinity: false,
+            pure_new: false,
+            builtins_ecma: 5.0,
             keep_fargs: true,
             keep_fnames: KeepName::Off,
             keep_classnames: KeepName::Off,
@@ -244,6 +272,17 @@ impl Opts {
             unsafe_methods: UnsafeMethods::Off,
             module: false,
             arrows: false,
+            arguments: false,
+            unsafe_arrows: false,
+            unsafe_function: false,
+            unsafe_undefined: false,
+            unsafe_proto: false,
+            unsafe_regexp: false,
+            unsafe_symbols: false,
+            builtins_pure: false,
+            keep_infinity: false,
+            pure_new: false,
+            builtins_ecma: 5.0,
             keep_fargs: true,
             keep_fnames: KeepName::Off,
             keep_classnames: KeepName::Off,
@@ -413,6 +452,32 @@ impl Opts {
         }
         if let Some(v) = bool_key(obj, "arrows") {
             opts.arrows = v;
+        }
+        for (key, slot) in [
+            ("arguments", &mut opts.arguments),
+            ("unsafe_arrows", &mut opts.unsafe_arrows),
+            ("unsafe_Function", &mut opts.unsafe_function),
+            ("unsafe_undefined", &mut opts.unsafe_undefined),
+            ("unsafe_proto", &mut opts.unsafe_proto),
+            ("unsafe_regexp", &mut opts.unsafe_regexp),
+            ("unsafe_symbols", &mut opts.unsafe_symbols),
+            ("builtins_pure", &mut opts.builtins_pure),
+            ("keep_infinity", &mut opts.keep_infinity),
+            ("pure_new", &mut opts.pure_new),
+        ] {
+            if let Some(v) = obj.get(key) {
+                *slot = truthy(v);
+            }
+        }
+        if let Some(v) = obj.get("builtins_ecma") {
+            // Compared with `>=`: a string is converted to a number.
+            opts.builtins_ecma = match v {
+                Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+                Value::String(t) => t.trim().parse::<f64>().unwrap_or(f64::NAN),
+                Value::Bool(b) => f64::from(u8::from(*b)),
+                Value::Null => 0.0,
+                _ => f64::NAN,
+            };
         }
         if opts.module {
             opts.toplevel_vars = true;
@@ -596,6 +661,9 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
     };
     let passes = opts.passes.max(1);
     let expression = opts.expression;
+    // Node flags of an earlier `minify` (ids start from zero again).
+    unary::clear_undefined_flags();
+    natives::set_raw_options(minify_opts);
     call::set_pure_options(call::PureOptions {
         side_effects: opts.side_effects,
         pure_funcs: minify_opts.get("compress").and_then(|c| c.get("pure_funcs")).map(call::PureFuncs::of).unwrap_or_default(),
@@ -719,6 +787,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
     let evaluate = opts.evaluate;
     let module = opts.module;
     drop_unused::set_options(opts.keep_assign, opts.top_retain.clone());
+    eval::set_options(opts.unsafe_opt, opts.unsafe_regexp, opts.typeofs, opts.builtins_ecma);
     drop_unused::set_keep(opts.keep_fargs, opts.keep_fnames.clone(), opts.keep_classnames.clone());
     let mut cx = Cx {
         opts,
@@ -922,7 +991,8 @@ impl Cx {
     /// terser `AST_SymbolRef.is_declared`: declared, or (with `unsafe`) one of
     /// `pure_access_globals` (`builtins_ecma` is 5, so not `globalThis`).
     fn is_declared(&self, n: &N, name: &str) -> bool {
-        self.declared_ref(n, name) || (self.opts.unsafe_opt && pure_access_global(name))
+        // `(unsafe || builtins_pure) && pure_access_globals(name)` (`builtins_ecma` for `globalThis`).
+        self.declared_ref(n, name) || natives::declared_global(name, self)
     }
 
     fn const_value(&self, name: &str) -> Option<&N> {
@@ -2095,7 +2165,12 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let (args, c2) = map_list(args, cx);
             expose(cx, n, c1 || c2, || func(&name, &args));
             let (body, c3) = map_list(body, cx);
-            finish(n, Data::Func { kind: *kind, name, args, body, async_: *async_, generator: *generator }, c1 || c2 || c3)
+            // `arguments[i]` past the parameters added `argument_<i>` (`OPT_ARGUMENTS`).
+            let added = unary::take_added_params(n);
+            let c4 = !added.is_empty();
+            let mut args = args;
+            args.extend(added);
+            finish(n, Data::Func { kind: *kind, name, args, body, async_: *async_, generator: *generator }, c1 || c2 || c3 || c4)
         }
         Data::Class { stmt, name, extends, props } => {
             let (name, c1) = map_opt(name, cx);

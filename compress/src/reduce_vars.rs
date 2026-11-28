@@ -257,6 +257,12 @@ pub fn inline_ref(n: &N, table: &SymTable, at: &At) -> Option<N> {
             Lit::Bool(b) => (span_node(&fixed, if b { Data::True } else { Data::False }), if b { 4 } else { 5 }),
             Lit::Null => (span_node(&fixed, Data::Null), 4),
             Lit::Undef => (void0(&fixed), 6),
+            // `compressor.option("unsafe_regexp") || !(ev instanceof RegExp)`.
+            Lit::RegExp(source, flags) if crate::eval::unsafe_regexp() => {
+                let node = span_node(&fixed, Data::RegExp { source, flags });
+                let len = size(&node);
+                (node, len)
+            }
             _ => return None,
         }
     };

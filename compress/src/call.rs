@@ -57,9 +57,18 @@ pub(crate) fn optimize(n: &N, cx: &Cx) -> Option<N> {
         return Some(finish_seq(n, effects, cx));
     }
     if cx.opts.unsafe_opt && !contains_optional(expr) {
+        // `RegExp`, `Symbol`, `.toString()`, `.join()`, `.charAt()` (natives.rs; the
+        // result is already optimized where terser optimizes it).
+        if let Some(rewritten) = crate::natives::unsafe_call(n, expr, &args, cx) {
+            return Some(rewritten);
+        }
         if let Some(rewritten) = unsafe_call(n, expr, &args, cx) {
             return Some(rewritten);
         }
+    }
+    // `unsafe_Function`: `Function(..)` with constant code (natives.rs).
+    if let Some(rewritten) = crate::natives::unsafe_function(n, expr, &args, cx) {
+        return Some(rewritten);
     }
     let loop_blocked = cx.in_loop() && !ann.inline_;
     if resolved.stop || loop_blocked || func.as_ref().is_some_and(fn_pinned) {

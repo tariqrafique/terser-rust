@@ -42,7 +42,7 @@ fn optimize_body(n: &N, cx: &Cx, active: &mut HashSet<usize>) -> N {
     if op == "void" {
         if let Data::Number { value, .. } = &expr.data {
             if *value == 0.0 {
-                return Rc::clone(n);
+                return unsafe_undefined_ref(n, cx).unwrap_or_else(|| Rc::clone(n));
             }
         }
     }
@@ -263,6 +263,9 @@ fn maintain_this_binding(val: N, cx: &Cx) -> N {
 }
 
 fn is_undefined(n: &N, cx: &Cx) -> bool {
+    if has_undefined_flag(n) {
+        return true;
+    }
     match &n.data {
         Data::Unary { op, expr, prefix: true } if op == "void" && !may_side_effect(expr, cx) => true,
         Data::Symbol { name, kind: SymKind::Ref, .. } if name == "undefined" && !cx.declared_ref(n, name) => true,
@@ -502,8 +505,13 @@ pub(crate) fn may_side_effect(n: &N, cx: &Cx) -> bool {
             extends.as_ref().is_some_and(|e| may_side_effect(e, cx)) || props.iter().any(|p| prop_may_effect(p, cx))
         }
         Data::Spread { expr } | Data::Chain { expr } => may_side_effect(expr, cx),
-        // `AST_Call`: a pure callee leaves its arguments' effects.
-        Data::Call { args, .. } if crate::call::is_callee_pure(n) => args.iter().any(|a| may_side_effect(a, cx)),
+        // `AST_Call`: a pure callee (annotation, `pure_funcs`, or by `unsafe` /
+        // `builtins_pure` / `pure_new`) or a pure native method leaves the arguments.
+        Data::Call { expr, args, .. }
+            if crate::call::is_callee_pure(n) || crate::natives::callee_pure_by_options(n, cx) || (crate::natives::is_call_pure(expr, cx) && !may_side_effect(expr, cx)) =>
+        {
+            args.iter().any(|a| may_side_effect(a, cx))
+        }
         // `AST_DynamicImport`: `import.source(x)` only compiles the module (its arguments
         // are not looked at).
         Data::DynImport { phase, .. } => phase.as_deref() != Some("source"),
@@ -557,6 +565,10 @@ fn symbol_read_is_pure(n: &N, cx: &Cx) -> bool {
     if cx.is_declared(n, name) || matches!(name.as_str(), "Number" | "String" | "Array" | "Object" | "Function" | "Promise") {
         return true;
     }
+    // `is_declared`: `(unsafe || builtins_pure) && pure_access_globals(name)`.
+    if crate::natives::declared_global(name, cx) {
+        return true;
+    }
     // terser `AST_Lambda.init_scope_vars` defines `arguments` in every function but an
     // arrow, so a read inside one is declared. The binder does not define it.
     name == "arguments" && cx.parents.iter().any(|p| matches!(p.data, Data::Func { kind: FuncKind::Decl | FuncKind::Expr | FuncKind::Accessor, .. }))
@@ -581,7 +593,7 @@ pub(crate) fn drop_side_effect_free(n: &N, cx: &Cx, first: bool) -> Option<N> {
         Data::Binary { op, left, right } => drop_binary(n, op, left, right, cx, first),
         Data::Assign { logical, left, right, .. } => drop_assign(n, *logical, left, right, cx, first),
         Data::Yield { .. } | Data::Await { .. } => Some(Rc::clone(n)),
-        Data::Call { expr, .. } => drop_call(n, expr, cx),
+        Data::Call { expr, .. } => drop_call(n, expr, cx, first),
         Data::Seq { exprs } => drop_sequence(n, exprs, cx),
         Data::Cond { cond, cons, alt } => drop_cond(n, cond, cons, alt, cx),
         Data::Symbol { .. } => if symbol_read_is_pure(n, cx) { None } else { Some(Rc::clone(n)) },
@@ -764,9 +776,29 @@ fn class_self_referential(name: Option<&N>, extends: Option<&N>, props: &[N], cx
 /// terser `drop_side_effect_free(AST_Call)`. A pure annotation keeps argument
 /// effects. An unreferenced function expression drops its completion value
 /// (`process_expression(false)`).
-fn drop_call(n: &N, expr: &N, cx: &Cx) -> Option<N> {
+fn drop_call(n: &N, expr: &N, cx: &Cx, first: bool) -> Option<N> {
+    // `is_nullish_shortcircuited(this)`: only the callee expression runs.
+    if crate::eval::is_nullish_shortcircuited(n, cx) {
+        return drop_side_effect_free(expr, cx, first);
+    }
     if let Some(effects) = crate::call::pure_effects(n) {
         return seq_from_parts(n, effects);
+    }
+    let Data::Call { args, .. } = &n.data else {
+        return Some(Rc::clone(n));
+    };
+    // `is_callee_pure` by `unsafe` / `builtins_pure` / `pure_new`: the arguments' effects.
+    if crate::natives::callee_pure_by_options(n, cx) {
+        return seq_from_parts(n, trim_list(args, cx, first));
+    }
+    // `this.expression.is_call_pure(compressor)`: the receiver and the arguments.
+    if crate::natives::is_call_pure(expr, cx) {
+        let Data::Dot { expr: recv, .. } = &expr.data else {
+            return Some(Rc::clone(n));
+        };
+        let mut exprs = vec![Rc::clone(recv)];
+        exprs.extend(args.iter().cloned());
+        return seq_from_parts(n, trim_list(&exprs, cx, first));
     }
     if func_expr_unreferenced(expr, cx) {
         // terser `this.clone()`: the call is a new node even when
@@ -810,6 +842,10 @@ fn func_expr_unreferenced(expr: &N, cx: &Cx) -> bool {
 
 /// terser `drop_side_effect_free(AST_Dot)` / `AST_Sub`.
 fn drop_access(n: &N, expr: &N, prop: Option<&N>, optional: bool, cx: &Cx, first: bool) -> Option<N> {
+    // `is_nullish_shortcircuited(this)`: only the receiver runs.
+    if crate::eval::is_nullish_shortcircuited(n, cx) {
+        return drop_side_effect_free(expr, cx, first);
+    }
     if !optional && crate::eval::may_throw_on_access(expr, cx) {
         return Some(Rc::clone(n));
     }
@@ -932,4 +968,146 @@ fn seq_from_parts(span: &N, parts: Vec<N>) -> Option<N> {
     } else {
         Some(sequence_node(span, parts))
     }
+}
+
+/// terser `def_optimize(AST_Sub)` `OPT_ARGUMENTS` (`arguments` option): `arguments[i]`
+/// in a function whose parameters are plain names is the `i`th parameter. Appending
+/// `argument_N` parameters (`keep_fargs: false`) is not ported: the function is not
+/// the node being optimized.
+pub(crate) fn opt_arguments(n: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
+    if !cx.opts.arguments {
+        return None;
+    }
+    let Data::Symbol { name, kind: SymKind::Ref, .. } = &expr.data else {
+        return None;
+    };
+    let Data::Number { value: index, .. } = &prop.data else {
+        return None;
+    };
+    if name != "arguments" {
+        return None;
+    }
+    // `expr.scope`: the nearest function or class (block scopes are skipped).
+    let func = cx.parents.iter().rev().find(|p| matches!(p.data, Data::Func { .. } | Data::Class { .. }))?;
+    let Data::Func { kind, args, body, .. } = &func.data else {
+        return None;
+    };
+    if *kind == FuncKind::Arrow {
+        return None;
+    }
+    let table = cx.syms.as_ref()?;
+    let def = &table.defs[table.def_of(expr)?];
+    // `expr.definition().orig.length == 1`: the function's own `arguments`, not a
+    // parameter, `var` or block declaration of that name.
+    let mut declared = HashSet::new();
+    for arg in args {
+        crate::collect_binding(arg, &mut declared);
+    }
+    crate::scan_hoisted(body, &mut declared);
+    if !def.funarg || def.undeclared || declared.contains("arguments") {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    for arg in args {
+        let Data::Symbol { name, .. } = &arg.data else {
+            return None;
+        };
+        if !seen.insert(name.as_str()) {
+            return None;
+        }
+    }
+    let added = PENDING_PARAMS.with(|p| p.borrow().get(&func.id()).cloned().unwrap_or_default());
+    let len = args.len() + added.len();
+    let whole = *index >= 0.0 && index.fract() == 0.0;
+    if !(whole && *index < args.len() as f64) {
+        // `argname` is `undefined`: with `keep_fargs: false` and `index < argnames.length + 5`
+        // the function gets `argument_<n>` parameters up to the index (`fn.create_symbol`).
+        if cx.opts.keep_fargs || !(*index < (len + 5) as f64) {
+            return None;
+        }
+        let mut names = added;
+        let i = *index as usize;
+        if !whole || *index < 0.0 {
+            return None;
+        }
+        if i < len {
+            let name = names[i - args.len()].clone();
+            return Some(atom(n, Data::Symbol { name, kind: SymKind::Ref, quote: None }));
+        }
+        let taken = |s: &str| declared.contains(s) || seen.contains(s);
+        while args.len() + names.len() <= i {
+            let base = format!("argument_{}", args.len() + names.len());
+            let mut name = base.clone();
+            let mut k = 0;
+            while taken(&name) || names.contains(&name) {
+                name = format!("{base}${k}");
+                k += 1;
+            }
+            names.push(name);
+        }
+        let name = names[i - args.len()].clone();
+        PENDING_PARAMS.with(|p| p.borrow_mut().insert(func.id(), names));
+        return Some(atom(n, Data::Symbol { name, kind: SymKind::Ref, quote: None }));
+    }
+    let param = &args[*index as usize];
+    if cx.lookup("use strict").is_some() {
+        let id = table.def_of(param)?;
+        let pdef = &table.defs[id];
+        if !cx.opts.reduce_vars || pdef.assignments > 0 || pdef.orig_count > 1 {
+            return None;
+        }
+    }
+    let Data::Symbol { name: pname, .. } = &param.data else {
+        return None;
+    };
+    // `make_node(AST_SymbolRef, self, argname)` and `sym.reference({})`.
+    let sym = atom(n, Data::Symbol { name: pname.clone(), kind: SymKind::Ref, quote: None });
+    if let Some(id) = table.def_of(param) {
+        table.copy_binding(param, &sym);
+        table.defs[id].clone_refs.set(table.defs[id].clone_refs.get() + 1);
+        let scope = table.ref_scope.borrow().get(&expr.id()).copied();
+        if let Some(scope) = scope {
+            table.ref_scope.borrow_mut().insert(sym.id(), scope);
+        }
+    }
+    Some(sym)
+}
+
+/// terser `index.js` `unsafe_undefined_ref`: with `unsafe_undefined`, a declared
+/// `undefined` in scope (`find_variable`) stands for `void 0`.
+pub(crate) fn unsafe_undefined_ref(n: &N, cx: &Cx) -> Option<N> {
+    if !cx.opts.unsafe_undefined || !cx.shadowed("undefined") {
+        return None;
+    }
+    let r = atom(n, Data::Symbol { name: "undefined".into(), kind: SymKind::Ref, quote: None });
+    // `set_flag(ref, UNDEFINED)`.
+    UNDEFINED_FLAG.with(|s| s.borrow_mut().insert(r.id()));
+    Some(r)
+}
+
+thread_local! {
+    /// terser's `UNDEFINED` flag: the references `unsafe_undefined_ref` made.
+    static UNDEFINED_FLAG: std::cell::RefCell<ast::IdSet> = std::cell::RefCell::new(ast::IdSet::default());
+}
+
+/// `has_flag(node, UNDEFINED)` (`inference.js` `is_undefined`).
+pub(crate) fn has_undefined_flag(n: &N) -> bool {
+    UNDEFINED_FLAG.with(|s| s.borrow().contains(&n.id()))
+}
+
+/// A new `minify` numbers its nodes from zero again.
+pub(crate) fn clear_undefined_flags() {
+    UNDEFINED_FLAG.with(|s| s.borrow_mut().clear());
+}
+
+thread_local! {
+    /// `argument_<n>` parameters `opt_arguments` added, by function id: the function is
+    /// rebuilt with them once its body is transformed (`fn.argnames.push(argname)`).
+    static PENDING_PARAMS: std::cell::RefCell<ast::IdMap<Vec<String>>> = std::cell::RefCell::new(ast::IdMap::default());
+}
+
+/// The parameters `opt_arguments` added to function `func`, taken.
+pub(crate) fn take_added_params(func: &N) -> Vec<N> {
+    let names = PENDING_PARAMS.with(|p| p.borrow_mut().remove(&func.id())).unwrap_or_default();
+    names.into_iter().map(|name| atom(func, Data::Symbol { name, kind: SymKind::Funarg, quote: None })).collect()
 }
