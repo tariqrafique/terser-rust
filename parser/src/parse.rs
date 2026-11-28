@@ -1562,7 +1562,11 @@ impl<'a> Parser<'a> {
             if !self.is(TT::Operator, None) {
                 break;
             }
-            let op = self.sval();
+            // The operator's spelling is only copied for a node.
+            let op: std::borrow::Cow<'static, str> = match self.tz.static_val(self.token) {
+                Some(op) => op.into(),
+                None => self.sval().into(),
+            };
             if op == "in" && no_in {
                 break;
             }
@@ -1592,7 +1596,7 @@ impl<'a> Parser<'a> {
             let _ = start;
             let end = self.prev.unwrap_or(self.token);
             let span_start = self.token_index_of(&left).unwrap_or(end);
-            left = self.mk(Data::Binary { op, left, right }, span_start, end);
+            left = self.mk(Data::Binary { op: op.into_owned(), left, right }, span_start, end);
         }
         Ok(left)
     }
@@ -2632,7 +2636,7 @@ impl<'a> Parser<'a> {
         let start = self.token;
         let mut segments = Vec::new();
         loop {
-            let raw = self.tz.template_raws.get(&self.token).cloned().unwrap_or_default();
+            let raw = self.tz.template_raws.remove(&self.token).unwrap_or_default();
             let value = self.sval();
             let end = self.tz.template_end(self.token);
             let units = self.tz.units_of(self.token);
