@@ -46,6 +46,7 @@ fn drop_unused_in(root: &N, toplevel_vars: bool, toplevel_funcs: bool, strict: b
     ROOT.with(|r| r.set(saved_root));
     BLOCK_DEFS.with(|b| *b.borrow_mut() = saved_defs);
     BLOCK_DIRTY.with(|d| d.set(saved_dirty));
+    syms::keep(root, strict, table);
     out
 }
 
@@ -136,6 +137,7 @@ fn mark_settled(n: &N) {
 /// Forget what the last pass's runs learned about its tree.
 pub(crate) fn clear_caches() {
     SETTLED.with(|s| s.borrow_mut().clear());
+    syms::clear_kept();
 }
 
 thread_local! {
