@@ -531,19 +531,48 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
     };
     let passes = opts.passes.max(1);
     let expression = opts.expression;
-    let mut tree = Rc::clone(root);
+    // terser `toplevel.resolve_defines(this)`: the `global_defs` hook (not ported yet;
+    // `global_defs.rs` will replace this).
+    let mut tree = resolve_defines(root, minify_opts);
     if expression {
         tree = process_expression(&tree, true);
     }
+    let mut min_count = usize::MAX;
+    let mut stopping = false;
     for pass in 0..passes {
         trace::trace!("pass", n = pass);
+        // terser `if (pass === 0 && this.option("drop_console"))` runs `drop_console` here,
+        // before reduce_vars (not ported yet).
         tree = compress_pass(&tree, opts.clone(), mangle);
+        // terser: with `passes > 1`, stop once a pass does not lower the node count twice
+        // in a row.
+        if passes > 1 {
+            let mut count = 0usize;
+            ast::walk(&tree, &mut |_| {
+                count += 1;
+                false
+            });
+            if count < min_count {
+                min_count = count;
+                stopping = false;
+            } else if stopping {
+                break;
+            } else {
+                stopping = true;
+            }
+        }
     }
     eval::set_mangled_symbols(ast::IdSet::default());
     if expression {
         tree = process_expression(&tree, false);
     }
     tree
+}
+
+/// terser `AST_Toplevel.resolve_defines` (`global-defs.js`), the `global_defs` option.
+/// Not ported yet: the tree is returned as it is.
+fn resolve_defines(root: &N, _minify_opts: &Value) -> N {
+    Rc::clone(root)
 }
 
 /// terser `index.js` `AST_Scope.process_expression`.
