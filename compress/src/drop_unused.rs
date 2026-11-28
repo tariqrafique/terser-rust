@@ -357,8 +357,13 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
         for p in params {
             collect_funargs(p, table, &mut by_id);
         }
-        for stmt in stmts {
-            collect_var_defs(stmt, table, cx, &mut by_id);
+        // No `var` under the root of this bind: nothing to collect.
+        if table.has_var || cfg!(debug_assertions) {
+            let funargs = by_id.len();
+            for stmt in stmts {
+                collect_var_defs(stmt, table, cx, &mut by_id);
+            }
+            debug_assert!(table.has_var || by_id.len() == funargs, "drop_unused: a `var` the bind did not see");
         }
         for (id, list) in &by_id {
             // `sym.orig.indexOf(def.name)`: a function name is `orig[0]` before the
@@ -1360,16 +1365,17 @@ fn binding_sensitive(v: &N) -> bool {
 /// terser `assign_as_unused` in pass 3: `=` of a symbol, or a `WRITE_ONLY`
 /// compound assignment or update (`drop_side_effect_free` flagged its value as unused).
 fn assign_as_unused_tt<'a>(n: &'a N, u: &Use) -> Option<&'a N> {
+    let write_only = || u.cx.is_some_and(|cx| cx.is_write_only(n));
+    let sym = match &n.data {
+        Data::Assign { op, left, logical: false, .. } if is_ref(left) && (op == "=" || write_only()) => left,
+        Data::Unary { op, expr, .. } if matches!(op.as_str(), "++" | "--") && is_ref(expr) && write_only() => expr,
+        _ => return None,
+    };
     // `r_keep_assign.test(compressor.option("unused")) ? return_false : ..`
     if keep_assign() {
         return None;
     }
-    let write_only = || u.cx.is_some_and(|cx| cx.is_write_only(n));
-    match &n.data {
-        Data::Assign { op, left, logical: false, .. } if is_ref(left) && (op == "=" || write_only()) => Some(left),
-        Data::Unary { op, expr, .. } if matches!(op.as_str(), "++" | "--") && is_ref(expr) && write_only() => Some(expr),
-        _ => None,
-    }
+    Some(sym)
 }
 
 /// `node.has_side_effects(compressor)`, or the port's estimate outside a compress pass.

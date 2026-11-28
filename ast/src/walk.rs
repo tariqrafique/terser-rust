@@ -295,29 +295,28 @@ pub fn map_children(n: &N, f: &mut dyn FnMut(&N) -> N) -> N {
 /// allocating: for a pass that mostly leaves the tree alone. The node is rebuilt only when a
 /// child changed.
 pub fn map_children_same(n: &N, f: &mut dyn FnMut(&N) -> N) -> N {
-    const INLINE: usize = 4;
-    let mut inline: [Option<N>; INLINE] = [None, None, None, None];
-    let mut spill: Vec<N> = Vec::new();
+    // The results from the first child that changed on; the ones before it are the children.
+    let mut first = usize::MAX;
+    let mut tail: Vec<N> = Vec::new();
     let mut count = 0usize;
-    let mut changed = false;
     transform_children(n, &mut |c| {
         let m = f(c);
-        changed |= !Rc::ptr_eq(&m, c);
-        if count < INLINE {
-            inline[count] = Some(m);
-        } else {
-            spill.push(m);
+        if first != usize::MAX {
+            tail.push(m);
+        } else if !Rc::ptr_eq(&m, c) {
+            first = count;
+            tail.push(m);
         }
         count += 1;
     });
-    if !changed {
+    if first == usize::MAX {
         return Rc::clone(n);
     }
     // `map_data` asks for the children in the order `transform_children` gave them.
     let mut at = 0usize;
-    let mut spill = spill.into_iter();
+    let mut tail = tail.into_iter();
     let data = map_data(n, &mut |c| {
-        let m = if at < INLINE { inline[at].take() } else { spill.next() };
+        let m = if at < first { None } else { tail.next() };
         at += 1;
         m.unwrap_or_else(|| Rc::clone(c))
     });

@@ -234,6 +234,8 @@ pub struct SymTable {
     /// `try` or `catch`): terser leaves their `sym.scope` on that block scope
     /// (`figure_out_scope` only moves references to the defun scope).
     pub block_vars: ast::IdSet,
+    /// A `var` statement was bound.
+    pub has_var: bool,
     /// A call whose callee is not a name, a property access or another call: the only calls
     /// that are, or can become by dropping an assignment, a call of a function expression.
     pub odd_callee: bool,
@@ -352,6 +354,7 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         injected_vars: RefCell::new(HashMap::new()),
         block_vars: ast::IdSet::default(),
         odd_callee: false,
+        has_var: false,
         class_scopes: HashSet::new(),
         copied_decls: RefCell::new(ast::IdSet::default()),
         fresh_refs: RefCell::new(ast::IdMap::default()),
@@ -563,6 +566,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
         }
         Data::Defs { kind, defs, .. } => {
             let fn_scope = scopes[scope].fn_scope;
+            table.has_var |= matches!(kind, DefKind::Var);
             let dest = if matches!(kind, DefKind::Var) { fn_scope } else { scope };
             for def in defs {
                 let Data::VarDef { name, value } = &def.data else { continue };
