@@ -1914,7 +1914,17 @@ fn reassoc_lazy(n: &N, cx: &Cx) -> Option<N> {
         cx.transformed(&made, &out);
         out
     };
-    let mut cur_left = new_left(Rc::clone(left), Rc::clone(rl));
+    // `self.left.transform(compressor)`: a left that no optimizer has seen yet (an
+    // optimizer's new binary, as `join` builds) is optimized first; a squeezed one is
+    // left alone (`Compressor.before`).
+    let transformed_left = if matches!(left.data, Data::Binary { .. }) && !cx.is_squeezed(left) && !cx.is_optimized(left) {
+        let out = fold(left, cx);
+        cx.transformed(left, &out);
+        out
+    } else {
+        Rc::clone(left)
+    };
+    let mut cur_left = new_left(transformed_left, Rc::clone(rl));
     let mut cur_right = Rc::clone(rr);
     while let Data::Binary { op: rop, left: rl, right: rr } = &cur_right.data {
         if rop != op || !lazy && !(is_string(rl) || (is_string(&cur_left) && is_string(rr))) {
@@ -2376,7 +2386,7 @@ fn is_bigint(n: &N) -> bool {
 }
 
 /// terser `inference.js` `is_string`.
-fn is_string(n: &N) -> bool {
+pub(crate) fn is_string(n: &N) -> bool {
     match &n.data {
         Data::String { .. } | Data::Template { .. } => true,
         Data::Unary { op, prefix: true, .. } => op == "typeof",
@@ -4314,7 +4324,7 @@ pub(crate) fn infinity(orig: &N, neg: bool) -> N {
     )
 }
 
-fn string(orig: &N, value: String) -> N {
+pub(crate) fn string(orig: &N, value: String) -> N {
     let quote = if value.contains('"') && !value.contains('\'') { '\'' } else { '"' };
     atom(orig, Data::String { value, quote, units: None })
 }

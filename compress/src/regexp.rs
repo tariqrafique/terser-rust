@@ -404,3 +404,81 @@ impl Regex {
         Some(out)
     }
 }
+
+/// `new RegExp(source, flags)` does not throw: groups and classes are closed and no
+/// escape ends the pattern; with `u` the escapes must be ones the unicode grammar has.
+/// The `v` flag's class syntax is not checked: such a pattern counts as invalid.
+pub(crate) fn valid_pattern(source: &str, flags: &str) -> bool {
+    if flags.contains('v') {
+        return false;
+    }
+    let unicode = flags.contains('u');
+    let chars: Vec<char> = source.chars().collect();
+    let groups = {
+        let mut n = 0;
+        let mut i = 0;
+        let mut in_class = false;
+        while i < chars.len() {
+            match chars[i] {
+                '\\' => i += 1,
+                '[' => in_class = true,
+                ']' => in_class = false,
+                '(' if !in_class => n += 1,
+                _ => {}
+            }
+            i += 1;
+        }
+        n
+    };
+    let mut depth = 0i32;
+    let mut in_class = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' => {
+                let Some(&e) = chars.get(i + 1) else { return false };
+                if unicode {
+                    let hex = |from: usize, n: usize| chars.get(from..from + n).is_some_and(|d| d.iter().all(|c| c.is_ascii_hexdigit()));
+                    let ok = match e {
+                        'd' | 'D' | 'w' | 'W' | 's' | 'S' | 'n' | 'r' | 't' | 'v' | 'f' | '/' | '\\' | '^' | '$' | '.' | '(' | ')' | '[' | ']' | '|' | '*'
+                        | '+' | '?' | '{' | '}' => true,
+                        'b' | 'B' => true,
+                        '0' => !chars.get(i + 2).is_some_and(|d| d.is_ascii_digit()),
+                        '1'..='9' => {
+                            let mut j = i + 1;
+                            let mut v = 0usize;
+                            while j < chars.len() && chars[j].is_ascii_digit() {
+                                v = v * 10 + chars[j] as usize - '0' as usize;
+                                j += 1;
+                            }
+                            !in_class && v <= groups
+                        }
+                        'c' => chars.get(i + 2).is_some_and(|l| l.is_ascii_alphabetic()),
+                        'x' => hex(i + 2, 2),
+                        'u' => hex(i + 2, 4),
+                        _ => false,
+                    };
+                    if !ok {
+                        return false;
+                    }
+                }
+                i += 2;
+                continue;
+            }
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            '(' if !in_class => depth += 1,
+            ')' if !in_class => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            ']' if unicode => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+    depth == 0 && !in_class
+}

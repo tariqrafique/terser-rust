@@ -1533,3 +1533,259 @@ pub(crate) fn expand_replacement(rep: &[u16], input: &[u16], start: usize, end: 
     }
     Some(out)
 }
+
+// ----- `unsafe` call rewrites (`def_optimize(AST_Call)`) -----
+
+/// `node.optimize(compressor)` on a node an optimizer made.
+fn optimized(n: N, cx: &Cx) -> N {
+    crate::eval::fold(&n, cx)
+}
+
+/// terser `def_optimize(AST_Call)` with `unsafe`, `is_undeclared_ref(exp)`: the `Symbol`
+/// and `RegExp` cases (the call site has the others).
+pub(crate) fn unsafe_global_call(n: &N, name: &str, args: &[N], cx: &Cx) -> Option<N> {
+    use crate::eval::atom;
+    match name {
+        // `self.args.length = 0`, then the rest of the optimizer.
+        "Symbol" => {
+            if args.len() == 1 && matches!(args[0].data, Data::String { .. }) && cx.opts.unsafe_symbols {
+                let Data::Call { expr, optional, is_new, .. } = &n.data else {
+                    return None;
+                };
+                return Some(crate::eval::edit(n, Data::Call { expr: Rc::clone(expr), args: Vec::new(), optional: *optional, is_new: *is_new }));
+            }
+            None
+        }
+        "RegExp" => {
+            if args.is_empty() || args.len() > 2 {
+                return None;
+            }
+            let mut params = Vec::new();
+            for arg in args {
+                params.push(crate::eval::evaluate(arg, cx)?);
+            }
+            let source = to_string(&params[0]);
+            if !crate::eval::regexp_is_safe(&source) {
+                return None;
+            }
+            // `regexp_source_fix(new RegExp(source).source)`.
+            let source = regexp_source_fix(&escape_regexp_source(&source));
+            let flags = match params.get(1) {
+                Some(f) => to_string(f),
+                None => String::new(),
+            };
+            // `rx._eval(compressor) !== rx`: a safe source that `new RegExp` accepts.
+            if !crate::eval::regexp_is_safe(&source) || !valid_flags(&flags) || !crate::regexp::valid_pattern(&source, &flags) {
+                return None;
+            }
+            Some(atom(n, Data::RegExp { source, flags }))
+        }
+        _ => None,
+    }
+}
+
+/// `RegExp.prototype.source` of `new RegExp(source)` (V8 `EscapeRegExpSource`): `/`
+/// outside a class is escaped, line terminators are written as escapes, and the empty
+/// pattern is `(?:)`.
+fn escape_regexp_source(source: &str) -> String {
+    if source.is_empty() {
+        return "(?:)".into();
+    }
+    let mut out = String::new();
+    let mut in_class = false;
+    let mut escaped = false;
+    for c in source.chars() {
+        if escaped {
+            escaped = false;
+            match c {
+                '\n' => out.push('n'),
+                '\r' => out.push('r'),
+                '\u{2028}' => out.push_str("u2028"),
+                '\u{2029}' => out.push_str("u2029"),
+                _ => out.push(c),
+            }
+            continue;
+        }
+        match c {
+            '\\' => {
+                escaped = true;
+                out.push(c);
+            }
+            '/' if !in_class => out.push_str("\\/"),
+            '[' => {
+                in_class = true;
+                out.push(c);
+            }
+            ']' => {
+                in_class = false;
+                out.push(c);
+            }
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// terser `utils/index.js` `regexp_source_fix`: a raw line terminator or NUL becomes an
+/// escape (`\0`, `\n`, ...), or only its letter after a lone backslash.
+pub(crate) fn regexp_source_fix(source: &str) -> String {
+    let chars: Vec<char> = source.chars().collect();
+    let mut out = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        let esc = match c {
+            '\0' => "0",
+            '\n' => "n",
+            '\r' => "r",
+            '\u{2028}' => "u2028",
+            '\u{2029}' => "u2029",
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        // `source[offset - 1] == "\\" && (source[offset - 2] != "\\" || an even run before)`.
+        let escaped = i >= 1 && chars[i - 1] == '\\' && (i < 2 || chars[i - 2] != '\\' || {
+            let run = chars[..i - 1].iter().rev().take_while(|c| **c == '\\').count();
+            run % 2 == 0
+        });
+        if !escaped {
+            out.push('\\');
+        }
+        out.push_str(esc);
+    }
+    out
+}
+
+/// `new RegExp(.., flags)` accepts the flags: known letters, each once, not `u` with `v`.
+fn valid_flags(flags: &str) -> bool {
+    let mut seen = String::new();
+    for c in flags.chars() {
+        if !"dgimsuvy".contains(c) || seen.contains(c) {
+            return false;
+        }
+        seen.push(c);
+    }
+    !(seen.contains('u') && seen.contains('v'))
+}
+
+/// terser `def_optimize(AST_Call)` with `unsafe` for `x.toString()`, `[..].join(..)` and
+/// `"..".charAt(..)` (`.apply` / `.call` are the call site's).
+pub(crate) fn unsafe_dot_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
+    use crate::eval::{atom, binary, evaluate, is_string, string};
+    let Data::Dot { expr: recv, prop, .. } = &expr.data else {
+        return None;
+    };
+    match prop.as_str() {
+        "toString" => {
+            if args.is_empty() && !crate::eval::may_throw_on_access(recv, cx) {
+                return Some(optimized(binary(n, "+", string(n, String::new()), Rc::clone(recv)), cx));
+            }
+            None
+        }
+        "join" => {
+            let Data::Array { elements: items } = &recv.data else {
+                return None;
+            };
+            let separator = match args.first() {
+                Some(arg) => Some(evaluate(arg, cx)?),
+                None => None,
+            };
+            let sep_text = match &separator {
+                None | Some(Lit::Undef) => ",".to_string(),
+                Some(v) => to_string(v),
+            };
+            let mut elements: Vec<N> = Vec::new();
+            let mut consts: Vec<Lit> = Vec::new();
+            for el in items {
+                if matches!(el.data, Data::Spread { .. }) {
+                    return None;
+                }
+                match evaluate(el, cx) {
+                    Some(v) => consts.push(v),
+                    None => {
+                        if !consts.is_empty() {
+                            elements.push(string(n, join(&consts, &sep_text)));
+                            consts.clear();
+                        }
+                        elements.push(Rc::clone(el));
+                    }
+                }
+            }
+            if !consts.is_empty() {
+                elements.push(string(n, join(&consts, &sep_text)));
+            }
+            if elements.is_empty() {
+                return Some(string(n, String::new()));
+            }
+            if elements.len() == 1 {
+                if is_string(&elements[0]) {
+                    return Some(Rc::clone(&elements[0]));
+                }
+                return Some(binary(&elements[0], "+", string(n, String::new()), Rc::clone(&elements[0])));
+            }
+            // `separator == ""`: loose equality.
+            let empty_sep = match &separator {
+                Some(Lit::Str(s)) => s.is_empty(),
+                Some(Lit::Num(x)) => *x == 0.0,
+                Some(Lit::Bool(b)) => !*b,
+                Some(Lit::BigInt(v)) => *v == 0,
+                _ => false,
+            };
+            if empty_sep {
+                let mut rest = elements.into_iter();
+                let first_two_string = {
+                    let v: Vec<N> = rest.clone().take(2).collect();
+                    is_string(&v[0]) || is_string(&v[1])
+                };
+                let first = if first_two_string { rest.next()? } else { string(n, String::new()) };
+                let joined = rest.fold(first, |prev, el| binary(&el, "+", prev, Rc::clone(&el)));
+                return Some(optimized(joined, cx));
+            }
+            // `best_of(compressor, self, node)` with a copy holding the new elements.
+            let Data::Call { args: call_args, optional, is_new, .. } = &n.data else {
+                return None;
+            };
+            let Data::Dot { prop, optional: dot_optional, quote, private, .. } = &expr.data else {
+                return None;
+            };
+            let array = ast::Node::copy(recv, Data::Array { elements });
+            let dot = ast::Node::copy(expr, Data::Dot { expr: array, prop: prop.clone(), optional: *dot_optional, quote: *quote, private: *private });
+            let node = ast::Node::copy(n, Data::Call { expr: dot, args: call_args.clone(), optional: *optional, is_new: *is_new });
+            let best = crate::size::best_of(crate::unary::first_in_statement(cx), n, &node);
+            if Rc::ptr_eq(&best, n) { None } else { Some(node) }
+        }
+        "charAt" => {
+            if !is_string(recv) {
+                return None;
+            }
+            let index = match args.first() {
+                Some(arg) => evaluate(arg, cx)?,
+                None => Lit::Num(0.0),
+            };
+            let index = crate::eval::to_int32(to_number(&index)?) as f64;
+            let span = args.first().unwrap_or(expr);
+            let key = crate::eval::lit_node(span, Lit::Num(index), cx);
+            let sub = atom(expr, Data::Sub { expr: Rc::clone(recv), prop: key, optional: false });
+            Some(optimized(sub, cx))
+        }
+        _ => None,
+    }
+}
+
+/// The `unsafe` rewrites of `def_optimize(AST_Call)` this module has: `RegExp(..)` and
+/// `Symbol("..")` of an undeclared global, `.toString()`, `[..].join(..)`, `"..".charAt(..)`.
+pub(crate) fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
+    match &expr.data {
+        Data::Symbol { name, kind: SymKind::Ref, .. } if !cx.declared_ref(expr, name) => {
+            let out = unsafe_global_call(n, name, args, cx)?;
+            // `Symbol`: the optimizer goes on with the trimmed call.
+            Some(if name == "Symbol" { crate::eval::fold(&out, cx) } else { out })
+        }
+        Data::Dot { .. } => unsafe_dot_call(n, expr, args, cx),
+        _ => None,
+    }
+}
