@@ -1,6 +1,7 @@
-//! `bench [--runs N] [--opts JSON] FILE...`: run `terser::minify` on each file N times
+//! `bench [--runs N] [--opts JSON] [--min] FILE...`: run `terser::minify` on each file N times
 //! in-process (after one warm-up run) and print the median wall time and the median of each
-//! phase (`ast::prof`). Options default to the lwc-rollup set. `tools/bench.mjs` does the same
+//! phase (`ast::prof`); `--min` prints the minimum instead, which a loaded machine distorts
+//! less. Options default to the lwc-rollup set. `tools/bench.mjs` does the same
 //! with the terser oracle; `tools/bench.sh` prints both side by side.
 //!
 //! Build with `cargo build --release -p terser --example bench`.
@@ -8,9 +9,14 @@ use std::time::Instant;
 
 const LWC_ROLLUP: &str = r#"{"compress":true,"mangle":true,"sourceMap":false,"format":{"wrap_func_args":false},"module":true}"#;
 
+static MIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn median(v: &mut [f64]) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let n = v.len();
+    if n > 0 && MIN.load(std::sync::atomic::Ordering::Relaxed) {
+        return v[0];
+    }
     if n == 0 {
         0.0
     } else if n % 2 == 1 {
@@ -31,6 +37,7 @@ fn main() {
             "--runs" | "-n" => runs = args.next().and_then(|s| s.parse().ok()).expect("--runs N"),
             "--opts" => opts = args.next().expect("--opts JSON"),
             "--json" => json = true,
+            "--min" => MIN.store(true, std::sync::atomic::Ordering::Relaxed),
             _ => files.push(a),
         }
     }

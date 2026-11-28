@@ -1,42 +1,44 @@
-//! A fast non-cryptographic hasher for the port's internal maps (the Firefox / rustc "Fx"
-//! hash): one rotate, xor and multiply per word. The maps are keyed by names, node addresses
-//! and small integers that the port itself makes, so SipHash's flooding resistance buys
-//! nothing; it was about a tenth of the compressor's instructions.
+//! A fast, non-cryptographic hasher for the port's internal tables (node pointers, small
+//! integers, identifier names): one multiply per word, after rustc's `FxHasher`.
+//!
+//! Iteration order of an [`FxMap`] / [`FxSet`] is deterministic for a given insertion
+//! history, but nothing may depend on it.
 
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
-const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+const K: u64 = 0xf135_7aea_2e62_a9c5;
 
 #[derive(Default, Clone, Copy)]
 pub struct FxHasher(u64);
 
 impl FxHasher {
     #[inline]
-    fn add(&mut self, word: u64) {
-        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(SEED);
+    fn add(&mut self, x: u64) {
+        self.0 = self.0.wrapping_add(x).wrapping_mul(K);
     }
 }
 
 impl Hasher for FxHasher {
     #[inline]
     fn finish(&self) -> u64 {
-        // hashbrown takes its 7-bit tags from the top bits and the bucket from the low ones;
-        // the last multiply leaves the low bits weak, so fold the top half down.
-        self.0 ^ (self.0 >> 32)
+        // hashbrown indexes with the low bits and tags with the top seven: the multiply
+        // leaves the low bits of an aligned pointer zero, so rotate the high bits down.
+        self.0.rotate_left(26)
     }
     #[inline]
-    fn write(&mut self, mut bytes: &[u8]) {
-        while bytes.len() >= 8 {
-            self.add(u64::from_le_bytes(bytes[..8].try_into().unwrap()));
-            bytes = &bytes[8..];
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            self.add(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
         }
-        if bytes.len() >= 4 {
-            self.add(u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64);
-            bytes = &bytes[4..];
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut buf = [0u8; 8];
+            buf[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(buf));
         }
-        for &b in bytes {
-            self.add(b as u64);
-        }
+        self.add(bytes.len() as u64);
     }
     #[inline]
     fn write_u8(&mut self, v: u8) {
@@ -61,5 +63,8 @@ impl Hasher for FxHasher {
 }
 
 pub type FxBuild = BuildHasherDefault<FxHasher>;
-pub type FxHashMap<K, V> = std::collections::HashMap<K, V, FxBuild>;
-pub type FxHashSet<K> = std::collections::HashSet<K, FxBuild>;
+pub type FxMap<K, V> = HashMap<K, V, FxBuild>;
+pub type FxSet<K> = HashSet<K, FxBuild>;
+/// The same types under the names the compressor imports them by.
+pub type FxHashMap<K, V> = FxMap<K, V>;
+pub type FxHashSet<K> = FxSet<K>;

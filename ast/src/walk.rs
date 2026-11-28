@@ -291,6 +291,40 @@ pub fn map_children(n: &N, f: &mut dyn FnMut(&N) -> N) -> N {
     n.rebuild(map_data(n, f))
 }
 
+/// [`map_children`] that returns `n` itself when `f` gave every child back (by pointer), without
+/// allocating: for a pass that mostly leaves the tree alone. The node is rebuilt only when a
+/// child changed.
+pub fn map_children_same(n: &N, f: &mut dyn FnMut(&N) -> N) -> N {
+    const INLINE: usize = 4;
+    let mut inline: [Option<N>; INLINE] = [None, None, None, None];
+    let mut spill: Vec<N> = Vec::new();
+    let mut count = 0usize;
+    let mut changed = false;
+    transform_children(n, &mut |c| {
+        let m = f(c);
+        changed |= !Rc::ptr_eq(&m, c);
+        if count < INLINE {
+            inline[count] = Some(m);
+        } else {
+            spill.push(m);
+        }
+        count += 1;
+    });
+    if !changed {
+        return Rc::clone(n);
+    }
+    // `map_data` asks for the children in the order `transform_children` gave them.
+    let mut at = 0usize;
+    let mut spill = spill.into_iter();
+    let data = map_data(n, &mut |c| {
+        let m = if at < INLINE { inline[at].take() } else { spill.next() };
+        at += 1;
+        m.unwrap_or_else(|| Rc::clone(c))
+    });
+    debug_assert_eq!(at, count, "map_children_same: transform_children and map_data disagree");
+    n.rebuild(data)
+}
+
 /// The data of [`map_children`], before it is a node.
 fn map_data(n: &N, f: &mut dyn FnMut(&N) -> N) -> Data {
     let o =|x: &Option<N>, f: &mut dyn FnMut(&N) -> N| x.as_ref().map(|v| f(v));

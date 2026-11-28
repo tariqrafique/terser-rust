@@ -48,7 +48,7 @@ pub struct ScopeFacts<'a> {
     /// Pointers of symbol references bound to an undeclared global.
     pub undeclared: &'a HashSet<usize>,
     /// The mangled name of each renamed symbol (to print `Object.defineProperty`).
-    pub mangled: &'a HashMap<usize, String>,
+    pub mangled: &'a codegen::Names,
     /// The mangler's `base54`.
     pub base54: &'a NameGen,
 }

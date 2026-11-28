@@ -6,6 +6,7 @@
 
 use ast::{Data, DefKind, N, Node, NodeId, SymKind};
 use std::cell::{Cell, RefCell};
+use ast::fx::FxMap;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -95,7 +96,7 @@ pub struct SymTable {
     /// terser `AST_SymbolRef.scope`: the scope a reference was bound in. It stays with the
     /// node (and its copies) when an optimizer moves it, until the next pass binds again.
     pub ref_scope: RefCell<ast::IdMap<usize>>,
-    pub scope_defs: HashMap<usize, Vec<usize>>,
+    pub scope_defs: FxMap<usize, Vec<usize>>,
     /// Parent scope id for each scope, indexed by scope id.
     pub scope_parent: Vec<Option<usize>>,
     /// Function scope that owns each scope id.
@@ -152,7 +153,32 @@ struct Scope {
     /// a class, or `module`. A function declaration in a block is then bound in the block
     /// (scope.js `AST_SymbolDefun`), not in the function scope.
     strict: bool,
-    names: HashMap<String, usize>,
+    /// The definitions of this scope by name key ([`name_key`]).
+    names: FxMap<u32, usize>,
+}
+
+thread_local! {
+    /// Identifier names as small integers, so the scope chain is searched without hashing
+    /// the string at every scope. Kept across binds (a compress pass binds once per scope).
+    static NAMES: RefCell<FxMap<Box<str>, u32>> = RefCell::new(FxMap::default());
+}
+
+/// The key of `name`, new if it has none.
+fn name_key(name: &str) -> u32 {
+    NAMES.with(|m| {
+        let mut m = m.borrow_mut();
+        if let Some(&k) = m.get(name) {
+            return k;
+        }
+        let k = m.len() as u32;
+        m.insert(name.into(), k);
+        k
+    })
+}
+
+/// The key of `name` if any scope ever defined it.
+fn known_key(name: &str) -> Option<u32> {
+    NAMES.with(|m| m.borrow().get(name).copied())
 }
 
 /// terser `lib/scope.js` `AST_Scope.figure_out_scope` / `def_variable`,
@@ -165,6 +191,12 @@ pub fn bind(root: &N) -> SymTable {
 /// around (or at the start of) the root. A class root is strict anyway.
 pub fn bind_strict(root: &N, strict: bool) -> SymTable {
     let strict = strict || matches!(&root.data, Data::Toplevel { body } if has_use_strict(body));
+    // No scope is alive between binds: the place to bound the name table.
+    NAMES.with(|m| {
+        if m.borrow().len() > 1 << 20 {
+            m.borrow_mut().clear();
+        }
+    });
     let mut scopes = vec![Scope {
         parent: None,
         fn_scope: 0,
@@ -173,14 +205,14 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         pinned: false,
         uses_arguments: false,
         strict,
-        names: HashMap::new(),
+        names: FxMap::default(),
     }];
     let mut table = SymTable {
         defs: Vec::new(),
         node_def: RefCell::new(ast::IdMap::default()),
         node_scope: RefCell::new(ast::IdMap::default()),
         ref_scope: RefCell::new(ast::IdMap::default()),
-        scope_defs: HashMap::new(),
+        scope_defs: FxMap::default(),
         scope_parent: Vec::new(),
         fn_of: Vec::new(),
         scope_pinned: Vec::new(),
@@ -241,8 +273,8 @@ fn rebind_catches(scopes: &mut [Scope], table: &mut SymTable) {
         let def = match resolve(scopes, defun, &name) {
             Some(def) => def,
             None => {
-                define(table, scopes, defun, name.clone(), &node, SymKind::Catch, None, false);
-                let Some(def) = scopes[defun].names.get(&name).copied() else { continue };
+                define(table, scopes, defun, &name, &node, SymKind::Catch, None, false);
+                let Some(def) = scopes[defun].names.get(&name_key(&name)).copied() else { continue };
                 // A definition of the function scope, not of a block.
                 table.defs[def].block_scoped = false;
                 // `define` counted `node` in `orig`; it is already bound to it.
@@ -414,7 +446,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
                     }
                     continue;
                 };
-                define(table, scopes, dest, sym_name.clone(), name, sk, value.clone(), false);
+                define(table, scopes, dest, sym_name, name, sk, value.clone(), false);
                 if dest != scope {
                     table.block_vars.insert(name.id());
                     // terser `scope.js`: a `var` declared in a block scope takes
@@ -422,7 +454,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
                     // function's definition only for a `catch` parameter of the same
                     // name: `catch (a) { var a }` declares `a` on the function, but the
                     // `var`'s name is the catch parameter's.
-                    if let Some(found) = resolve(scopes, scope, &sym_name) {
+                    if let Some(found) = resolve(scopes, scope, sym_name) {
                         let d = &table.defs[found];
                         if d.block_scoped && !d.lexical && found != table.def_of(name).unwrap_or(found) {
                             table.bind_def(name, found);
@@ -460,26 +492,27 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
                 .then(|| arguments_scope(scopes, scope))
                 .flatten()
                 .filter(|&lambda| resolve_upto(scopes, scope, name, lambda).is_none());
-            if let Some(lambda) = own_arguments {
+            let def = if let Some(lambda) = own_arguments {
                 // terser `AST_Lambda.init_scope_vars`: every non-arrow function
                 // defines `arguments` (an `AST_SymbolFunarg`), so a reference in
                 // it, or in an arrow inside it, is declared. Defined here on the
                 // first reference only.
-                define(table, scopes, lambda, name.clone(), n, SymKind::Funarg, None, false);
-            } else if resolve(scopes, scope, name).is_none() {
-                define(table, scopes, 0, name.clone(), n, SymKind::Ref, None, true);
+                define(table, scopes, lambda, name, n, SymKind::Funarg, None, false);
+                table.def_of(n)
             } else if let Some(id) = resolve(scopes, scope, name) {
                 table.bind_def(n, id);
-            }
-            // terser `node.reference()`: `def.references.push(this)`. `reduce_vars`
-            // (`reset_def`) clears and recounts them.
-            if let Some(id) = table.def_of(n) {
+                Some(id)
+            } else {
+                define(table, scopes, 0, name, n, SymKind::Ref, None, true);
+                table.def_of(n)
+            };
+            if let Some(id) = def {
+                // terser `node.reference()`: `def.references.push(this)`. `reduce_vars`
+                // (`reset_def`) clears and recounts them.
                 table.defs[id].references.push(n.id());
-            }
-            // scope.js: `sym.scope instanceof AST_Lambda && name == "arguments"` sets
-            // `uses_arguments` on that function.
-            if name == "arguments" {
-                if let Some(id) = table.def_of(n) {
+                // scope.js: `sym.scope instanceof AST_Lambda && name == "arguments"` sets
+                // `uses_arguments` on that function.
+                if name == "arguments" {
                     let s = table.defs[id].scope;
                     if s != 0 && scopes[s].func {
                         scopes[s].uses_arguments = true;
@@ -510,7 +543,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
                 for m in names {
                     let Data::NameMap { name, .. } = &m.data else { continue };
                     let Some(local) = sym(name) else { continue };
-                    if let Some(id) = resolve(scopes, scope, &local) {
+                    if let Some(id) = resolve(scopes, scope, local) {
                         table.bind_def(name, id);
                         table.defs[id].export_listed = true;
                     }
@@ -526,7 +559,7 @@ fn exported_names(n: &N, out: &mut Vec<String>) {
     match &n.data {
         Data::Func { name: Some(name), .. } | Data::Class { name: Some(name), .. } => {
             if let Some(s) = sym(name) {
-                out.push(s);
+                out.push(s.to_string());
             }
         }
         Data::Defs { defs, .. } => {
@@ -626,7 +659,7 @@ fn hoist_in(stmts: &[N], fn_scope: usize, scopes: &mut Vec<Scope>, table: &mut S
                 }
                 for local in locals {
                     if let Data::Symbol { name, kind: SymKind::Import, .. } = &local.data {
-                        define(table, scopes, fn_scope, name.clone(), &local, SymKind::Import, None, false);
+                        define(table, scopes, fn_scope, name, &local, SymKind::Import, None, false);
                     }
                 }
             }
@@ -744,7 +777,7 @@ fn push_func(parent: usize, scopes: &mut Vec<Scope>) -> usize {
         pinned: false,
         uses_arguments: false,
         strict: scopes[parent].strict,
-        names: HashMap::new(),
+        names: FxMap::default(),
     });
     id
 }
@@ -760,7 +793,7 @@ fn push_block(parent: usize, scopes: &mut Vec<Scope>) -> usize {
         pinned: false,
         uses_arguments: false,
         strict: scopes[parent].strict,
-        names: HashMap::new(),
+        names: FxMap::default(),
     });
     id
 }
@@ -769,13 +802,14 @@ fn define(
     table: &mut SymTable,
     scopes: &mut [Scope],
     scope: usize,
-    name: String,
+    name: &str,
     node: &N,
     kind: SymKind,
     init: Option<N>,
     undeclared: bool,
 ) {
-    if let Some(&id) = scopes[scope].names.get(&name) {
+    let key = name_key(name);
+    if let Some(&id) = scopes[scope].names.get(&key) {
         // `hoist` and the walk both define a `var` / `function` name: one `def.orig` entry.
         let again = table.def_of(node) == Some(id);
         table.bind_def(node, id);
@@ -808,7 +842,7 @@ fn define(
     let fn_scope = scopes[scope].fn_scope;
     let pinned = scopes[fn_scope].pinned;
     table.defs.push(SymbolDef {
-        name: name.clone(),
+        name: name.to_string(),
         global: scopes[scope].parent.is_none(),
         undeclared,
         funarg: kind == SymKind::Funarg,
@@ -840,7 +874,7 @@ fn define(
         eliminated: Cell::new(0),
         unreplaced: Cell::new(0),
     });
-    scopes[scope].names.insert(name, id);
+    scopes[scope].names.insert(key, id);
     table.bind_def(node, id);
     table.scope_defs.entry(scope).or_default().push(id);
 }
@@ -864,8 +898,9 @@ fn pin_fn(table: &mut SymTable, scopes: &mut [Scope], scope: usize) {
 
 /// `resolve` from `scope` up to and including `stop`.
 fn resolve_upto(scopes: &[Scope], mut scope: usize, name: &str, stop: usize) -> Option<usize> {
+    let key = known_key(name)?;
     loop {
-        if let Some(id) = scopes[scope].names.get(name) {
+        if let Some(id) = scopes[scope].names.get(&key) {
             return Some(*id);
         }
         if scope == stop {
@@ -876,17 +911,18 @@ fn resolve_upto(scopes: &[Scope], mut scope: usize, name: &str, stop: usize) -> 
 }
 
 fn resolve(scopes: &[Scope], mut scope: usize, name: &str) -> Option<usize> {
+    let key = known_key(name)?;
     loop {
-        if let Some(id) = scopes[scope].names.get(name) {
+        if let Some(id) = scopes[scope].names.get(&key) {
             return Some(*id);
         }
         scope = scopes[scope].parent?;
     }
 }
 
-fn sym(n: &N) -> Option<String> {
+fn sym(n: &N) -> Option<&str> {
     match &n.data {
-        Data::Symbol { name, .. } => Some(name.clone()),
+        Data::Symbol { name, .. } => Some(name),
         _ => None,
     }
 }
