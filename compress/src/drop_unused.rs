@@ -12,7 +12,7 @@
 
 use ast::{Data, DefKind, Key, N, Node, Seg, SymKind};
 use crate::syms::{self, SymTable};
-use std::collections::{HashMap, HashSet};
+use ast::fx::{FxMap as HashMap, FxSet as HashSet};
 use std::rc::Rc;
 
 /// `strict`: the root is in strict code (`module`, or an enclosing `"use strict"`).
@@ -23,7 +23,7 @@ pub fn drop_unused(root: &N, toplevel_vars: bool, toplevel_funcs: bool, strict: 
 /// `drop_unused` inside a compress pass: a dropped definition's value is
 /// `drop_side_effect_free(compressor)`'d as in drop-unused.js.
 pub(crate) fn drop_unused_cx(root: &N, toplevel_vars: bool, toplevel_funcs: bool, cx: &crate::Cx) -> N {
-    drop_unused_in(root, toplevel_vars, toplevel_funcs, cx.lookup("use strict").is_some(), Some(cx))
+    ast::prof::time("compress.transform.drop_unused", || drop_unused_in(root, toplevel_vars, toplevel_funcs, cx.lookup("use strict").is_some(), Some(cx)))
 }
 
 fn drop_unused_in(root: &N, toplevel_vars: bool, toplevel_funcs: bool, strict: bool, cx: Option<&crate::Cx>) -> N {
@@ -31,7 +31,7 @@ fn drop_unused_in(root: &N, toplevel_vars: bool, toplevel_funcs: bool, strict: b
     if pinned(root) {
         return Rc::clone(root);
     }
-    let table = syms::bind_strict(root, strict);
+    let table = ast::prof::time("compress.drop_unused.scope", || syms::bind_strict(root, strict));
     let saved = NESTED.with(|d| d.replace(0));
     let saved_root = ROOT.with(|r| r.replace(ptr(root)));
     let out = scope(root, &table, toplevel_vars, toplevel_funcs, cx);
@@ -58,7 +58,7 @@ thread_local! {
     /// The toplevel definitions `top_retain` keeps, for the toplevel's `passes`.
     static RETAINED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
     /// `in_use_ids` of the last `passes` run, for the root lambda's own parameters.
-    static LAST_IN_USE: std::cell::RefCell<HashSet<usize>> = std::cell::RefCell::new(HashSet::new());
+    static LAST_IN_USE: std::cell::RefCell<HashSet<usize>> = std::cell::RefCell::new(HashSet::default());
 }
 
 thread_local! {
@@ -106,7 +106,8 @@ fn nested() -> bool {
 fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<&crate::Cx>) -> N {
     match &n.data {
         Data::Toplevel { body: original } => {
-            let body: Vec<N> = original.iter().map(|s| scope(s, table, true, true, cx)).collect();
+            let body = map_same(original, |s| scope(s, table, true, true, cx));
+            let body: &[N] = body.as_deref().unwrap_or(original);
             let scope_id = table.scope_of(n).as_ref().copied();
             // `if (self instanceof AST_Toplevel && compressor.top_retain)`: the toplevel's
             // `variables` it retains are in use.
@@ -115,8 +116,11 @@ fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<
                 _ => Vec::new(),
             });
             RETAINED.with(|r| *r.borrow_mut() = retained);
-            let out = passes(&body, original, &[], table, scope_id, drop_vars, drop_funcs, true, cx);
+            let out = passes(body, original, &[], table, scope_id, drop_vars, drop_funcs, true, cx);
             RETAINED.with(|r| r.borrow_mut().clear());
+            if same_list(&out, original) {
+                return Rc::clone(n);
+            }
             renode(n, Data::Toplevel { body: out })
         }
         Data::Func { kind, name, args, body, async_, generator } => {
@@ -127,13 +131,13 @@ fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<
             if !is_root {
                 NESTED.with(|d| d.set(d.get() + 1));
             }
-            let body: Vec<N> = body.iter().map(|s| scope(s, table, true, true, cx)).collect();
+            let mapped = map_same(original, |s| scope(s, table, true, true, cx));
             if !is_root {
                 NESTED.with(|d| d.set(d.get() - 1));
             }
             // drop-unused.js: an `AST_Function` name nothing reads is removed
             // (`keep_fnames` off), when the function sits in this scope.
-            let name = match (kind, name) {
+            let name2 = match (kind, name) {
                 (ast::FuncKind::Expr, Some(nm)) if !outer_nested
                     && def_id(table, nm).is_some_and(|id| {
                         !keep_fname(&table.defs[id].name)
@@ -141,20 +145,35 @@ fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<
                     }) => None,
                 _ => name.clone(),
             };
-            let body = if is_root { passes(&body, original, args, table, table.scope_of(n).as_ref().copied(), true, true, true, cx) } else { body };
+            let body: Option<Vec<N>> = if is_root {
+                let stmts: &[N] = mapped.as_deref().unwrap_or(original);
+                let out = passes(stmts, original, args, table, table.scope_of(n).as_ref().copied(), true, true, true, cx);
+                (!same_list(&out, original)).then_some(out)
+            } else {
+                mapped
+            };
             // du 262: `!keep_fargs` trims the root lambda's own unused trailing
             // parameters too (not an accessor's: a method's function).
-            let mut args = args.clone();
-            let accessor = cx.is_some_and(|cx| cx.parent().is_some_and(|p| matches!(p.data, Data::Prop { method: Some(_), .. })));
-            if is_root && !accessor && !keep_fargs() {
-                let in_use = LAST_IN_USE.with(|l| std::mem::take(&mut *l.borrow_mut()));
-                pop_unused_params(&mut args, table, &in_use);
+            let mut args2: Option<Vec<N>> = None;
+            if is_root && !keep_fargs() {
+                let accessor = cx.is_some_and(|cx| cx.parent().is_some_and(|p| matches!(p.data, Data::Prop { method: Some(_), .. })));
+                if !accessor {
+                    let in_use = LAST_IN_USE.with(|l| std::mem::take(&mut *l.borrow_mut()));
+                    let mut trimmed = args.clone();
+                    pop_unused_params(&mut trimmed, table, &in_use);
+                    if trimmed.len() != args.len() {
+                        args2 = Some(trimmed);
+                    }
+                }
+            }
+            if body.is_none() && args2.is_none() && same_opt(&name2, name) {
+                return Rc::clone(n);
             }
             renode(n, Data::Func {
                 kind: *kind,
-                name,
-                args,
-                body,
+                name: name2,
+                args: args2.unwrap_or_else(|| args.clone()),
+                body: body.unwrap_or_else(|| original.clone()),
                 async_: *async_,
                 generator: *generator,
             })
@@ -166,25 +185,42 @@ fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<
             if !is_root {
                 NESTED.with(|d| d.set(d.get() + 1));
             }
-            let body: Vec<N> = original.iter().map(|s| scope(s, table, true, true, cx)).collect();
+            let mapped = map_same(original, |s| scope(s, table, true, true, cx));
             if !is_root {
                 NESTED.with(|d| d.set(d.get() - 1));
             }
-            let body = if is_root { passes(&body, original, &[], table, table.scope_of(n).as_ref().copied(), true, true, true, cx) } else { body };
-            renode(n, Data::StaticBlock { body })
+            let body: Option<Vec<N>> = if is_root {
+                let stmts: &[N] = mapped.as_deref().unwrap_or(original);
+                let out = passes(stmts, original, &[], table, table.scope_of(n).as_ref().copied(), true, true, true, cx);
+                (!same_list(&out, original)).then_some(out)
+            } else {
+                mapped
+            };
+            match body {
+                Some(body) => renode(n, Data::StaticBlock { body }),
+                None => Rc::clone(n),
+            }
         }
         Data::Block { body: original } => {
-            let body: Vec<N> = original.iter().map(|s| scope(s, table, drop_vars, drop_funcs, cx)).collect();
-            let body = if let (Some(&id), false) = (table.scope_of(n).as_ref(), nested()) {
-                let _ = id;
-                passes(&body, original, &[], table, table.scope_of(n).as_ref().copied(), true, drop_funcs, false, cx)
+            let mapped = map_same(original, |s| scope(s, table, drop_vars, drop_funcs, cx));
+            let body: Option<Vec<N>> = if let (Some(_), false) = (table.scope_of(n).as_ref(), nested()) {
+                let stmts: &[N] = mapped.as_deref().unwrap_or(original);
+                let out = passes(stmts, original, &[], table, table.scope_of(n).as_ref().copied(), true, drop_funcs, false, cx);
+                (!same_list(&out, original)).then_some(out)
             } else {
-                body
+                mapped
             };
-            renode(n, Data::Block { body })
+            match body {
+                Some(body) => renode(n, Data::Block { body }),
+                None => Rc::clone(n),
+            }
         }
         other => map_scope(n, other, table, drop_vars, drop_funcs, cx),
     }
+}
+
+fn same_list(a: &[N], b: &[N]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Rc::ptr_eq(x, y))
 }
 
 struct Use<'a> {
@@ -232,11 +268,11 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
         nested: Default::default(),
         cx,
         in_use: RETAINED.with(|r| r.borrow().iter().copied().collect()),
-        inits: HashMap::new(),
+        inits: HashMap::default(),
         fixed_ids: Default::default(),
         scope: scope_id,
         var_defs: Default::default(),
-        orig_index: HashMap::new(),
+        orig_index: HashMap::default(),
         eliminated: Default::default(),
         loop_scopes: loop_scopes(original, table),
         drop_funcs,
@@ -244,7 +280,7 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
     {
         // terser `var_defs_by_id`: the scope's parameters (`AST_SymbolFunarg`, walked
         // before the body), then its `var` definitions.
-        let mut by_id: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut by_id: HashMap<usize, Vec<usize>> = HashMap::default();
         for p in params {
             collect_funargs(p, table, &mut by_id);
         }
@@ -296,7 +332,7 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
     // Pass 2: walk initializers of names that are in use.
     // terser `in_use_ids.forEach` also visits ids added during the walk, so
     // this runs until no new name is marked.
-    let mut done: HashSet<usize> = HashSet::new();
+    let mut done: HashSet<usize> = HashSet::default();
     loop {
         let mut ready: Vec<usize> = u.in_use.iter().copied().filter(|id| !done.contains(id) && u.inits.contains_key(id)).collect();
         if ready.is_empty() {
@@ -349,15 +385,7 @@ fn trim_iifes(n: &N, table: &SymTable, in_use: &HashSet<usize>, keep_fargs: bool
             }
             renode(n, Data::Call { expr: callee, args, optional: *optional, is_new: *is_new })
         }
-        _ => {
-            let mut changed = false;
-            let out = ast::map_children(n, &mut |c| {
-                let m = trim_iifes(c, table, in_use, keep_fargs);
-                changed |= !Rc::ptr_eq(&m, c);
-                m
-            });
-            if changed { out } else { Rc::clone(n) }
-        }
+        _ => ast::map_children_same(n, &mut |c| trim_iifes(c, table, in_use, keep_fargs)),
     }
 }
 
@@ -399,20 +427,20 @@ fn scan_in_use(nodes: &[N], table: &SymTable) -> HashSet<usize> {
         strict: Default::default(),
         nested: Default::default(),
         cx: None,
-        in_use: HashSet::new(),
-        inits: HashMap::new(),
+        in_use: HashSet::default(),
+        inits: HashMap::default(),
         fixed_ids: Default::default(),
         scope: None,
         var_defs: Default::default(),
-        orig_index: HashMap::new(),
+        orig_index: HashMap::default(),
         eliminated: Default::default(),
-        loop_scopes: HashSet::new(),
+        loop_scopes: HashSet::default(),
         drop_funcs: false,
     };
     for n in nodes {
         scan_ref_scoped(n, table, &mut u, true);
     }
-    let mut done: HashSet<usize> = HashSet::new();
+    let mut done: HashSet<usize> = HashSet::default();
     loop {
         let mut ready: Vec<usize> = u.in_use.iter().copied().filter(|id| !done.contains(id) && u.inits.contains_key(id)).collect();
         if ready.is_empty() {
@@ -431,13 +459,7 @@ fn scan_in_use(nodes: &[N], table: &SymTable) -> HashSet<usize> {
 
 /// `trim_iifes` on the children of `n` (the scope itself is not a lambda in it).
 fn trim_iifes_in(n: &N, table: &SymTable, in_use: &HashSet<usize>) -> N {
-    let mut changed = false;
-    let out = ast::map_children(n, &mut |c| {
-        let m = trim_iifes(c, table, in_use, true);
-        changed |= !Rc::ptr_eq(&m, c);
-        m
-    });
-    if changed { out } else { Rc::clone(n) }
+    ast::map_children_same(n, &mut |c| trim_iifes(c, table, in_use, true))
 }
 
 /// The callee of an IIFE with its unused trailing parameters popped (`a.pop()`, in place).
@@ -675,7 +697,7 @@ fn loop_scopes(stmts: &[N], table: &SymTable) -> HashSet<usize> {
         }
         ast::walk_children(n, &mut |c| rec(c, table, out));
     }
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     for s in stmts {
         rec(s, table, &mut out);
     }
@@ -936,22 +958,43 @@ fn rewrite_expr(n: &N, table: &SymTable, u: &Use, scope_id: Option<usize>, drop_
     // A statement in a single slot (`in_list` false): several results become a block,
     // none an empty statement. Nested, statements are only descended.
     let slot = |c: &N| if nested { go(c, true) } else { one(c, table, u, scope_id, drop_vars) };
-    let list = |body: &[N]| -> Vec<N> {
+    // `None`: every statement came back as it was.
+    let list = |body: &[N]| -> Option<Vec<N>> {
         if nested {
-            return body.iter().map(|c| go(c, true)).collect();
+            return map_same(body, |c| go(c, true));
         }
         let mut stmts = Vec::new();
         for stmt in body {
             rewrite_stmt(stmt, table, u, scope_id, drop_vars, u.drop_funcs, &mut stmts);
         }
-        stmts
+        (!same_list(&stmts, body)).then_some(stmts)
     };
+    let same = |a: &N, b: &N| Rc::ptr_eq(a, b);
+    // Each arm gives the node itself when its children came back as they were.
     let data = match &n.data {
         // `is_used_in_expression`: a statement's expression is discarded. A single
         // slot that loses its expression holds `0` (`make_node(AST_Number, ...)`).
-        Data::Simple { body } => Data::Simple { body: go(body, true) },
-        Data::Return { value } => Data::Return { value: value.as_ref().map(|v| go(v, false)) },
-        Data::Throw { value } => Data::Throw { value: go(value, false) },
+        Data::Simple { body } => {
+            let b = go(body, true);
+            if same(&b, body) {
+                return Some(Rc::clone(n));
+            }
+            Data::Simple { body: b }
+        }
+        Data::Return { value } => {
+            let v = value.as_ref().map(|v| go(v, false));
+            if same_opt(&v, value) {
+                return Some(Rc::clone(n));
+            }
+            Data::Return { value: v }
+        }
+        Data::Throw { value } => {
+            let v = go(value, false);
+            if same(&v, value) {
+                return Some(Rc::clone(n));
+            }
+            Data::Throw { value: v }
+        }
         Data::Unary { op, expr, prefix } => {
             // `void` discards its operand; `typeof + - ! ~` pass the context on.
             let inner = match op.as_str() {
@@ -961,99 +1004,225 @@ fn rewrite_expr(n: &N, table: &SymTable, u: &Use, scope_id: Option<usize>, drop_
             };
             let operand = go(expr, inner);
             let operand = if op == "delete" { keep_this(expr, operand, true) } else { operand };
+            if same(&operand, expr) {
+                return Some(Rc::clone(n));
+            }
             Data::Unary { op: op.clone(), expr: operand, prefix: *prefix }
         }
-        Data::Binary { op, left, right } => Data::Binary { op: op.clone(), left: go(left, false), right: go(right, false) },
+        Data::Binary { op, left, right } => {
+            let (l, r) = (go(left, false), go(right, false));
+            if same(&l, left) && same(&r, right) {
+                return Some(Rc::clone(n));
+            }
+            Data::Binary { op: op.clone(), left: l, right: r }
+        }
         // `(d = x)[0] = 1`: the target's object is an expression too.
-        Data::Assign { op, left, right, logical } => Data::Assign {
-            op: op.clone(),
-            left: if matches!(left.data, Data::Dot { .. } | Data::Sub { .. }) { go(left, false) } else { Rc::clone(left) },
-            right: go(right, false),
-            logical: *logical,
-        },
+        Data::Assign { op, left, right, logical } => {
+            let l = if matches!(left.data, Data::Dot { .. } | Data::Sub { .. }) { go(left, false) } else { Rc::clone(left) };
+            let r = go(right, false);
+            if same(&l, left) && same(&r, right) {
+                return Some(Rc::clone(n));
+            }
+            Data::Assign { op: op.clone(), left: l, right: r, logical: *logical }
+        }
         Data::Seq { exprs } => return rewrite_seq(n, exprs, table, u, scope_id, drop_vars, discarded, false),
         Data::Call { expr, args, optional, is_new } => {
             let callee = match &expr.data {
                 Data::Seq { exprs } => rewrite_seq(expr, exprs, table, u, scope_id, drop_vars, false, true).unwrap_or_else(|| num0(expr)),
                 _ => go(expr, false),
             };
-            Data::Call {
-                expr: keep_this(expr, callee, false),
-                args: args.iter().map(|a| go(a, false)).collect(),
-                optional: *optional,
-                is_new: *is_new,
+            let callee = keep_this(expr, callee, false);
+            let a = map_same(args, |a| go(a, false));
+            if same(&callee, expr) && a.is_none() {
+                return Some(Rc::clone(n));
+            }
+            Data::Call { expr: callee, args: a.unwrap_or_else(|| args.clone()), optional: *optional, is_new: *is_new }
+        }
+        Data::Dot { expr, prop, optional, quote, private } => {
+            let e = go(expr, false);
+            if same(&e, expr) {
+                return Some(Rc::clone(n));
+            }
+            Data::Dot { expr: e, prop: prop.clone(), optional: *optional, quote: *quote, private: *private }
+        }
+        Data::Sub { expr, prop, optional } => {
+            let (e, p) = (go(expr, false), go(prop, false));
+            if same(&e, expr) && same(&p, prop) {
+                return Some(Rc::clone(n));
+            }
+            Data::Sub { expr: e, prop: p, optional: *optional }
+        }
+        Data::Object { props } => match map_same(props, |p| go(p, false)) {
+            Some(props) => Data::Object { props },
+            None => return Some(Rc::clone(n)),
+        },
+        Data::Prop { method, key, value, static_, private, generator, async_ } => {
+            let k = match key {
+                Key::Computed(e) => Some(go(e, false)),
+                _ => None,
+            };
+            let v = go(value, false);
+            let key_same = match (&k, key) {
+                (Some(m), Key::Computed(e)) => same(m, e),
+                _ => true,
+            };
+            if key_same && same(&v, value) {
+                return Some(Rc::clone(n));
+            }
+            Data::Prop {
+                method: *method,
+                key: match k {
+                    Some(m) => Key::Computed(m),
+                    None => key.clone(),
+                },
+                value: v,
+                static_: *static_,
+                private: *private,
+                generator: *generator,
+                async_: *async_,
             }
         }
-        Data::Dot { expr, prop, optional, quote, private } => Data::Dot {
-            expr: go(expr, false), prop: prop.clone(), optional: *optional, quote: *quote, private: *private,
+        Data::Array { elements } => match map_same(elements, |e| go(e, false)) {
+            Some(elements) => Data::Array { elements },
+            None => return Some(Rc::clone(n)),
         },
-        Data::Sub { expr, prop, optional } => Data::Sub { expr: go(expr, false), prop: go(prop, false), optional: *optional },
-        Data::Object { props } => Data::Object { props: props.iter().map(|p| go(p, false)).collect() },
-        Data::Prop { method, key, value, static_, private, generator, async_ } => Data::Prop {
-            method: *method,
-            key: match key {
-                Key::Computed(e) => Key::Computed(go(e, false)),
-                other => other.clone(),
-            },
-            value: go(value, false),
-            static_: *static_,
-            private: *private,
-            generator: *generator,
-            async_: *async_,
+        Data::Cond { cond, cons, alt } => {
+            let (c, t, a) = (go(cond, false), go(cons, false), go(alt, false));
+            if same(&c, cond) && same(&t, cons) && same(&a, alt) {
+                return Some(Rc::clone(n));
+            }
+            Data::Cond { cond: c, cons: t, alt: a }
+        }
+        Data::If { cond, body, alt } => {
+            let (c, b, a) = (go(cond, false), slot(body), alt.as_ref().map(|a| slot(a)));
+            if same(&c, cond) && same(&b, body) && same_opt(&a, alt) {
+                return Some(Rc::clone(n));
+            }
+            Data::If { cond: c, body: b, alt: a }
+        }
+        Data::Block { body } => match list(body) {
+            Some(body) => Data::Block { body },
+            None => return Some(Rc::clone(n)),
         },
-        Data::Array { elements } => Data::Array { elements: elements.iter().map(|e| go(e, false)).collect() },
-        Data::Cond { cond, cons, alt } => Data::Cond { cond: go(cond, false), cons: go(cons, false), alt: go(alt, false) },
-        Data::If { cond, body, alt } => Data::If { cond: go(cond, false), body: slot(body), alt: alt.as_ref().map(|a| slot(a)) },
-        Data::Block { body } => Data::Block { body: list(body) },
-        Data::Try { body, catch, finally } => Data::Try {
-            body: slot(body),
-            catch: catch.as_ref().map(|c| slot(c)),
-            finally: finally.as_ref().map(|f| slot(f)),
+        Data::Try { body, catch, finally } => {
+            let (b, c, f) = (slot(body), catch.as_ref().map(|c| slot(c)), finally.as_ref().map(|f| slot(f)));
+            if same(&b, body) && same_opt(&c, catch) && same_opt(&f, finally) {
+                return Some(Rc::clone(n));
+            }
+            Data::Try { body: b, catch: c, finally: f }
+        }
+        Data::Catch { arg, body } => {
+            let b = slot(body);
+            if same(&b, body) {
+                return Some(Rc::clone(n));
+            }
+            Data::Catch { arg: arg.clone(), body: b }
+        }
+        Data::Finally { body } => {
+            let b = slot(body);
+            if same(&b, body) {
+                return Some(Rc::clone(n));
+            }
+            Data::Finally { body: b }
+        }
+        Data::While { cond, body } => {
+            let (c, b) = (go(cond, false), slot(body));
+            if same(&c, cond) && same(&b, body) {
+                return Some(Rc::clone(n));
+            }
+            Data::While { cond: c, body: b }
+        }
+        Data::Do { body, cond } => {
+            let (b, c) = (slot(body), go(cond, false));
+            if same(&c, cond) && same(&b, body) {
+                return Some(Rc::clone(n));
+            }
+            Data::Do { body: b, cond: c }
+        }
+        Data::For { init, cond, step, body } => {
+            let i = init.as_ref().map(|i| if matches!(i.data, Data::Defs { .. }) && !nested { Rc::clone(i) } else { go(i, false) });
+            let c = cond.as_ref().map(|c| go(c, false));
+            let st = step.as_ref().map(|c| go(c, false));
+            let b = slot(body);
+            if same_opt(&i, init) && same_opt(&c, cond) && same_opt(&st, step) && same(&b, body) {
+                return Some(Rc::clone(n));
+            }
+            Data::For { init: i, cond: c, step: st, body: b }
+        }
+        Data::ForIn { init, object, body } => {
+            let (o, b) = (go(object, false), slot(body));
+            if same(&o, object) && same(&b, body) {
+                return Some(Rc::clone(n));
+            }
+            Data::ForIn { init: Rc::clone(init), object: o, body: b }
+        }
+        Data::ForOf { init, object, body, await_ } => {
+            let (o, b) = (go(object, false), slot(body));
+            if same(&o, object) && same(&b, body) {
+                return Some(Rc::clone(n));
+            }
+            Data::ForOf { init: Rc::clone(init), object: o, body: b, await_: *await_ }
+        }
+        Data::Labeled { label, body } => {
+            let b = slot(body);
+            if same(&b, body) {
+                return Some(Rc::clone(n));
+            }
+            Data::Labeled { label: Rc::clone(label), body: b }
+        }
+        Data::Switch { expr, body } => {
+            let e = go(expr, false);
+            let arms = map_same(body, |c| go(c, false));
+            if same(&e, expr) && arms.is_none() {
+                return Some(Rc::clone(n));
+            }
+            Data::Switch { expr: e, body: arms.unwrap_or_else(|| body.clone()) }
+        }
+        Data::Case { expr, body } => {
+            let e = go(expr, false);
+            let stmts = list(body);
+            if same(&e, expr) && stmts.is_none() {
+                return Some(Rc::clone(n));
+            }
+            Data::Case { expr: e, body: stmts.unwrap_or_else(|| body.clone()) }
+        }
+        Data::Default { body } => match list(body) {
+            Some(body) => Data::Default { body },
+            None => return Some(Rc::clone(n)),
         },
-        Data::Catch { arg, body } => Data::Catch { arg: arg.clone(), body: slot(body) },
-        Data::Finally { body } => Data::Finally { body: slot(body) },
-        Data::While { cond, body } => Data::While { cond: go(cond, false), body: slot(body) },
-        Data::Do { body, cond } => Data::Do { body: slot(body), cond: go(cond, false) },
-        Data::For { init, cond, step, body } => Data::For {
-            init: init.as_ref().map(|i| if matches!(i.data, Data::Defs { .. }) && !nested { Rc::clone(i) } else { go(i, false) }),
-            cond: cond.as_ref().map(|c| go(c, false)),
-            step: step.as_ref().map(|c| go(c, false)),
-            body: slot(body),
-        },
-        Data::ForIn { init, object, body } => Data::ForIn { init: Rc::clone(init), object: go(object, false), body: slot(body) },
-        Data::ForOf { init, object, body, await_ } => Data::ForOf { init: Rc::clone(init), object: go(object, false), body: slot(body), await_: *await_ },
-        Data::Labeled { label, body } => Data::Labeled { label: Rc::clone(label), body: slot(body) },
-        Data::Switch { expr, body } => Data::Switch { expr: go(expr, false), body: body.iter().map(|c| go(c, false)).collect() },
-        Data::Case { expr, body } => Data::Case { expr: go(expr, false), body: list(body) },
-        Data::Default { body } => Data::Default { body: list(body) },
-        Data::Template { segments } => Data::Template {
-            segments: segments.iter().map(|seg| match seg {
-                Seg::Expr(e) => Seg::Expr(go(e, false)),
-                other => other.clone(),
-            }).collect(),
-        },
+        Data::Template { segments } => {
+            let mut changed = false;
+            let mut mapped: Vec<N> = Vec::new();
+            for seg in segments {
+                if let Seg::Expr(e) = seg {
+                    let m = go(e, false);
+                    changed |= !same(&m, e);
+                    mapped.push(m);
+                }
+            }
+            if !changed {
+                return Some(Rc::clone(n));
+            }
+            let mut mapped = mapped.into_iter();
+            Data::Template {
+                segments: segments
+                    .iter()
+                    .map(|seg| match seg {
+                        Seg::Expr(e) => Seg::Expr(mapped.next().unwrap_or_else(|| Rc::clone(e))),
+                        other => other.clone(),
+                    })
+                    .collect(),
+            }
+        }
         // `scope = node; descend(node, this)`: a nested scope's statements are only
         // descended. A parameter default or a class part is an expression in it.
         Data::Func { .. } | Data::Class { .. } => {
             u.nested.set(u.nested.get() + 1);
-            let mut changed = false;
-            let out = ast::map_children(n, &mut |c| {
-                let m = go(c, false);
-                changed |= !Rc::ptr_eq(&m, c);
-                m
-            });
+            let out = ast::map_children_same(n, &mut |c| go(c, false));
             u.nested.set(u.nested.get() - 1);
-            return Some(if changed { out } else { Rc::clone(n) });
+            return Some(out);
         }
-        _ => {
-            let mut changed = false;
-            let out = ast::map_children(n, &mut |c| {
-                let m = go(c, false);
-                changed |= !Rc::ptr_eq(&m, c);
-                m
-            });
-            return Some(if changed { out } else { Rc::clone(n) });
-        }
+        _ => return Some(ast::map_children_same(n, &mut |c| go(c, false))),
     };
     Some(renode(n, data))
 }
@@ -1073,6 +1242,7 @@ fn rewrite_seq(n: &N, exprs: &[N], table: &SymTable, u: &Use, scope_id: Option<u
     match out.len() {
         0 => None,
         1 => out.into_iter().next(),
+        _ if same_list(&out, exprs) => Some(Rc::clone(n)),
         _ => Some(renode(n, Data::Seq { exprs: out })),
     }
 }
@@ -1429,48 +1599,135 @@ fn renode(orig: &N, data: Data) -> N {
     orig.rebuild(data)
 }
 
+/// `xs` with `f` applied to each; `None` when every result is the element it came from.
+fn map_same(xs: &[N], mut f: impl FnMut(&N) -> N) -> Option<Vec<N>> {
+    let mut out: Option<Vec<N>> = None;
+    for (i, x) in xs.iter().enumerate() {
+        let m = f(x);
+        match &mut out {
+            Some(v) => v.push(m),
+            None => {
+                if !Rc::ptr_eq(&m, x) {
+                    let mut v = Vec::with_capacity(xs.len());
+                    v.extend(xs[..i].iter().cloned());
+                    v.push(m);
+                    out = Some(v);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn same_opt(a: &Option<N>, b: &Option<N>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+/// The scope walk below a node that is no scope of its own. A node whose children all come
+/// back as they were is returned itself (the pass leaves most of the tree alone).
 fn map_scope(n: &N, data: &Data, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<&crate::Cx>) -> N {
     let go = |c: &N| scope(c, table, drop_vars, drop_funcs, cx);
+    let same = |a: &N, b: &N| Rc::ptr_eq(a, b);
     let rebuilt = match data {
-        Data::Simple { body } => Data::Simple { body: go(body) },
-        Data::Return { value } => Data::Return { value: value.as_ref().map(go) },
-        Data::Throw { value } => Data::Throw { value: go(value) },
-        Data::If { cond, body, alt } => Data::If { cond: go(cond), body: go(body), alt: alt.as_ref().map(go) },
-        Data::Binary { op, left, right } => Data::Binary { op: op.clone(), left: go(left), right: go(right) },
-        Data::Cond { cond, cons, alt } => Data::Cond { cond: go(cond), cons: go(cons), alt: go(alt) },
-        Data::Call { expr, args, optional, is_new } => Data::Call { expr: go(expr), args: args.iter().map(go).collect(), optional: *optional, is_new: *is_new },
-        Data::Unary { op, expr, prefix } => Data::Unary { op: op.clone(), expr: go(expr), prefix: *prefix },
-        Data::Seq { exprs } => Data::Seq { exprs: exprs.iter().map(go).collect() },
+        Data::Simple { body } => {
+            let b = go(body);
+            if same(&b, body) {
+                return Rc::clone(n);
+            }
+            Data::Simple { body: b }
+        }
+        Data::Return { value } => {
+            let v = value.as_ref().map(go);
+            if same_opt(&v, value) {
+                return Rc::clone(n);
+            }
+            Data::Return { value: v }
+        }
+        Data::Throw { value } => {
+            let v = go(value);
+            if same(&v, value) {
+                return Rc::clone(n);
+            }
+            Data::Throw { value: v }
+        }
+        Data::If { cond, body, alt } => {
+            let (c, b, a) = (go(cond), go(body), alt.as_ref().map(go));
+            if same(&c, cond) && same(&b, body) && same_opt(&a, alt) {
+                return Rc::clone(n);
+            }
+            Data::If { cond: c, body: b, alt: a }
+        }
+        Data::Binary { op, left, right } => {
+            let (l, r) = (go(left), go(right));
+            if same(&l, left) && same(&r, right) {
+                return Rc::clone(n);
+            }
+            Data::Binary { op: op.clone(), left: l, right: r }
+        }
+        Data::Cond { cond, cons, alt } => {
+            let (c, t, a) = (go(cond), go(cons), go(alt));
+            if same(&c, cond) && same(&t, cons) && same(&a, alt) {
+                return Rc::clone(n);
+            }
+            Data::Cond { cond: c, cons: t, alt: a }
+        }
+        Data::Call { expr, args, optional, is_new } => {
+            let e = go(expr);
+            let a = map_same(args, go);
+            if same(&e, expr) && a.is_none() {
+                return Rc::clone(n);
+            }
+            Data::Call { expr: e, args: a.unwrap_or_else(|| args.clone()), optional: *optional, is_new: *is_new }
+        }
+        Data::Unary { op, expr, prefix } => {
+            let e = go(expr);
+            if same(&e, expr) {
+                return Rc::clone(n);
+            }
+            Data::Unary { op: op.clone(), expr: e, prefix: *prefix }
+        }
+        Data::Seq { exprs } => match map_same(exprs, go) {
+            Some(exprs) => Data::Seq { exprs },
+            None => return Rc::clone(n),
+        },
         Data::Class { stmt, name, extends, props } => {
             // drop-unused.js: an `AST_ClassExpression` name nothing reads is
             // removed (`keep_classnames` off).
-            let name = match (stmt, name) {
+            let name2 = match (stmt, name) {
                 (false, Some(nm)) if def_id(table, nm).is_some_and(|id| {
                     !keep_classname(&table.defs[id].name) && !props.iter().chain(extends.iter()).any(|p| name_read(std::slice::from_ref(p), &[], table, id))
                 }) => None,
                 _ => name.clone(),
             };
-            Data::Class { stmt: *stmt, name, extends: extends.as_ref().map(go), props: props.iter().map(go).collect() }
+            let ext = extends.as_ref().map(go);
+            let ps = map_same(props, go);
+            if same_opt(&name2, name) && same_opt(&ext, extends) && ps.is_none() {
+                return Rc::clone(n);
+            }
+            Data::Class { stmt: *stmt, name: name2, extends: ext, props: ps.unwrap_or_else(|| props.clone()) }
         }
-        Data::Object { props } => Data::Object { props: props.iter().map(go).collect() },
-        Data::Prop { method, key, value, static_, private, generator, async_ } => Data::Prop {
-            method: *method,
-            key: key.clone(),
-            value: go(value),
-            static_: *static_, private: *private, generator: *generator, async_: *async_,
+        Data::Object { props } => match map_same(props, go) {
+            Some(props) => Data::Object { props },
+            None => return Rc::clone(n),
         },
-        // Every other node: descend so nested scopes and blocks are reached.
-        _ => {
-            let mut changed = false;
-            let out = ast::map_children(n, &mut |c| {
-                let m = go(c);
-                if !Rc::ptr_eq(&m, c) {
-                    changed = true;
-                }
-                m
-            });
-            return if changed { out } else { Rc::clone(n) };
+        Data::Prop { method, key, value, static_, private, generator, async_ } => {
+            let v = go(value);
+            if same(&v, value) {
+                return Rc::clone(n);
+            }
+            Data::Prop {
+                method: *method,
+                key: key.clone(),
+                value: v,
+                static_: *static_, private: *private, generator: *generator, async_: *async_,
+            }
         }
+        // Every other node: descend so nested scopes and blocks are reached.
+        _ => return ast::map_children_same(n, &mut |c| go(c)),
     };
     renode(n, rebuilt)
 }

@@ -163,7 +163,7 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
             }
             None => ast,
         };
-        ast::prof::time("print", || codegen::print_mangled_with(&ast, mangled.names, mangled.privates, &format))
+        ast::prof::time("print", || codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, &format))
     } else {
         ast::prof::time("print", || codegen::print_with(&ast, &format))
     };

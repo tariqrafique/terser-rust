@@ -1755,6 +1755,10 @@ impl<'a> Parser<'a> {
             if std::mem::take(&mut self.ts_ellide) {
                 return Err(self.typescript_croak());
             }
+            // terser `func.start = start; func.end = prev()`: the `function` (or `async`)
+            // token, whose `comments_before` a parenthesis around the function shares.
+            let end = self.prev.unwrap_or(start);
+            let func = self.restamp(func, start, end);
             return self.subscripts(func, true);
         }
         if let Some(node) = async_node {
