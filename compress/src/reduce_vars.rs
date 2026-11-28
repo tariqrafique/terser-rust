@@ -305,6 +305,7 @@ fn walk(n: &N, tw: &mut Tw) {
             for stmt in body {
                 walk(stmt, tw);
             }
+            handle_defined_after_hoist(n, tw);
         }
         Data::Func { args, body, .. } => {
             // terser `reduce-vars.js` `mark_lambda`: push a safe_ids frame, reset this function's variables, descend, pop.
@@ -327,10 +328,10 @@ fn walk(n: &N, tw: &mut Tw) {
             for stmt in body {
                 walk(stmt, tw);
             }
+            pop(tw);
             // terser `reduce-vars.js` `handle_defined_after_hoist`: a hoisted
             // function can run before a `var` initializer it reads.
-            clear_use_before_init(body, tw);
-            pop(tw);
+            handle_defined_after_hoist(n, tw);
         }
         Data::Block { body } | Data::StaticBlock { body } => {
             if let Some(&scope) = tw.table.scope_of(n).as_ref() {
@@ -1297,128 +1298,190 @@ fn suppress(n: &N, tw: &mut Tw) {
     }
 }
 
-/// A hoisted `function` can observe a `var` before its initializer runs.
-/// terser `reduce-vars.js` `handle_defined_after_hoist`.
-fn clear_use_before_init(stmts: &[N], tw: &mut Tw) {
-    let mut reads: HashMap<String, Vec<usize>> = HashMap::new();
-    for stmt in stmts {
-        if let Data::Func { kind: ast::FuncKind::Decl, name: Some(name), body, .. } = &stmt.data {
-            if let Some(fname) = sym_str(name) {
-                let mut ids = Vec::new();
-                collect_local_refs(body, tw, &mut ids);
-                reads.insert(fname, ids);
+/// terser `reduce-vars.js` `handle_defined_after_hoist`: a hoisted function can
+/// run before a `var` initializer it reads (directly or through other function
+/// declarations), so such a variable is not fixed.
+fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
+    let Some(parent_scope) = tw.table.scope_of(parent) else { return };
+    // `walk(parent, ...)`: function declarations, not inside other scopes or
+    // expression statements.
+    fn collect(n: &N, top: bool, out: &mut Vec<N>) {
+        if !top {
+            match &n.data {
+                Data::Func { kind: FuncKind::Decl, .. } => {
+                    out.push(Rc::clone(n));
+                    return;
+                }
+                Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. } | Data::Toplevel { .. } | Data::Simple { .. } => return,
+                _ => {}
             }
         }
+        ast::transform_children(n, &mut |c| collect(c, false, out));
     }
-    if reads.is_empty() {
-        return;
-    }
-    let mut init_at: HashMap<usize, usize> = HashMap::new();
-    let mut calls: Vec<(usize, String)> = Vec::new();
-    for (i, stmt) in stmts.iter().enumerate() {
-        if let Data::Defs { defs, .. } = &stmt.data {
-            for def in defs {
-                if let Data::VarDef { name, value: Some(_) } = &def.data {
-                    if let Some(id) = def_of(tw, name) {
-                        init_at.insert(id, i);
+    let mut defuns = Vec::new();
+    collect(parent, true, &mut defuns);
+    let mut defun_deps: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut deps: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut symbols_of_interest: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut defuns_of_interest: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for defun in &defuns {
+        let Data::Func { name: Some(fname), .. } = &defun.data else { continue };
+        let Some(fname_def) = tw.table.def_of(fname) else { continue };
+        // `defun.enclosed`: definitions read inside the function and declared
+        // outside it (in `parent`'s function scope, after the filter below).
+        let mut enclosed: Vec<usize> = Vec::new();
+        ast::walk(defun, &mut |c| {
+            if let Data::Symbol { kind: SymKind::Ref, .. } = &c.data {
+                if let Some(id) = tw.table.def_of(c) {
+                    if !enclosed.contains(&id) {
+                        enclosed.push(id);
                     }
                 }
             }
+            false
+        });
+        let mut enclosing_defs = Vec::new();
+        for id in enclosed {
+            let d = &tw.table.defs[id];
+            let fixed_false = d.fixed.is_none() && !d.fixed_null;
+            if fixed_false || id == fname_def || tw.table.fn_of.get(d.scope).copied() != Some(parent_scope) {
+                continue;
+            }
+            symbols_of_interest.insert(id);
+            // A reference to another function declaration.
+            if d.assignments == 0 && d.orig_count == 1 && d.is_defun {
+                defuns_of_interest.insert(id);
+                defuns_of_interest.insert(fname_def);
+                symbols_of_interest.insert(fname_def);
+                defun_deps.entry(fname_def).or_default().push(id);
+                continue;
+            }
+            enclosing_defs.push(id);
         }
-        collect_calls(stmt, &reads, i, &mut calls);
+        if !enclosing_defs.is_empty() {
+            match deps.iter_mut().find(|(k, _)| *k == fname_def) {
+                Some(entry) => entry.1 = enclosing_defs,
+                None => deps.push((fname_def, enclosing_defs)),
+            }
+            defuns_of_interest.insert(fname_def);
+            symbols_of_interest.insert(fname_def);
+        }
     }
-    for (at, fname) in calls {
-        if let Some(ids) = reads.get(&fname) {
-            for id in ids {
-                if init_at.get(id).is_some_and(|init| at < *init) {
-                    tw.table.defs[*id].fixed_null = false; tw.table.defs[*id].fixed = None;
+    if deps.is_empty() {
+        return;
+    }
+    // `walk_parent`: symbols in AST order, last writes of the symbols of
+    // interest and first (non-recursive) reads of the functions of interest.
+    struct Order<'a> {
+        table: &'a SymTable,
+        symbols: &'a std::collections::HashSet<usize>,
+        defuns: &'a std::collections::HashSet<usize>,
+        index: usize,
+        first_read: Vec<(usize, usize)>,
+        last_write: HashMap<usize, usize>,
+        stack: Vec<N>,
+    }
+    fn visit(n: &N, o: &mut Order) {
+        if let Data::Symbol { kind, .. } = &n.data {
+            if let Some(id) = o.table.def_of(n) {
+                o.index += 1;
+                if o.symbols.contains(&id) {
+                    let decl = matches!(
+                        kind,
+                        SymKind::Var
+                            | SymKind::Let
+                            | SymKind::Const
+                            | SymKind::Using
+                            | SymKind::Funarg
+                            | SymKind::Defun
+                            | SymKind::Lambda
+                            | SymKind::Class
+                            | SymKind::DefClass
+                            | SymKind::Catch
+                            | SymKind::Import
+                    );
+                    if decl || o.stack.last().is_some_and(|p| is_lhs(n, p)) {
+                        o.last_write.insert(id, o.index);
+                    }
                 }
+                if o.defuns.contains(&id)
+                    && !o.first_read.iter().any(|(k, _)| *k == id)
+                    && !o.stack.iter().any(|p| name_defines(o.table, p, id, &o.table.defs[id].name))
+                {
+                    o.first_read.push((id, o.index));
+                }
+            }
+        }
+        o.stack.push(Rc::clone(n));
+        ast::transform_children(n, &mut |c| visit(c, o));
+        o.stack.pop();
+    }
+    let mut order = Order {
+        table: tw.table,
+        symbols: &symbols_of_interest,
+        defuns: &defuns_of_interest,
+        index: 1,
+        first_read: Vec::new(),
+        last_write: HashMap::new(),
+        stack: Vec::new(),
+    };
+    visit(parent, &mut order);
+    let Order { mut first_read, last_write, .. } = order;
+    // Move each function's first read as early as the reads of the functions
+    // that call it (a `Map` iterated while it grows).
+    let mut i = 0;
+    while i < first_read.len() {
+        let (defun, defun_first_read) = first_read[i];
+        let mut queue: Vec<usize> = Vec::new();
+        for &d in defun_deps.get(&defun).into_iter().flatten() {
+            if !queue.contains(&d) {
+                queue.push(d);
+            }
+        }
+        let mut q = 0;
+        while q < queue.len() {
+            let enclosed_defun = queue[q];
+            q += 1;
+            let pos = first_read.iter().position(|(k, _)| *k == enclosed_defun);
+            if let Some(p) = pos {
+                if first_read[p].1 < defun_first_read {
+                    continue;
+                }
+                first_read[p].1 = defun_first_read;
+            } else {
+                first_read.push((enclosed_defun, defun_first_read));
+            }
+            for &d in defun_deps.get(&enclosed_defun).into_iter().flatten() {
+                if !queue.contains(&d) {
+                    queue.push(d);
+                }
+            }
+        }
+        i += 1;
+    }
+    for (defun, defs) in deps {
+        let Some(&(_, defun_first_read)) = first_read.iter().find(|(k, _)| *k == defun) else { continue };
+        for id in defs {
+            let d = &mut tw.table.defs[id];
+            if d.fixed.is_none() && !d.fixed_null {
+                continue;
+            }
+            let last_write = last_write.get(&id).copied().unwrap_or(0);
+            if defun_first_read < last_write {
+                d.fixed_null = false;
+                d.fixed = None;
             }
         }
     }
 }
 
-fn collect_local_refs(stmts: &[N], tw: &Tw, ids: &mut Vec<usize>) {
-    fn walk(n: &N, tw: &Tw, ids: &mut Vec<usize>) {
-        match &n.data {
-            Data::Symbol { kind: SymKind::Ref, .. } => {
-                if let Some(id) = def_of(tw, n) {
-                    ids.push(id);
-                }
-            }
-            Data::Func { body, .. } => {
-                for s in body {
-                    walk(s, tw, ids);
-                }
-            }
-            Data::Block { body } | Data::Default { body } => {
-                for s in body {
-                    walk(s, tw, ids);
-                }
-            }
-            Data::Return { value: Some(v) } | Data::Simple { body: v } | Data::Unary { expr: v, .. } => walk(v, tw, ids),
-            Data::Binary { left, right, .. } | Data::Assign { left, right, .. } => {
-                walk(left, tw, ids);
-                walk(right, tw, ids);
-            }
-            Data::Call { expr, args, .. } => {
-                walk(expr, tw, ids);
-                for a in args {
-                    walk(a, tw, ids);
-                }
-            }
-            _ => {}
-        }
-    }
-    for s in stmts {
-        walk(s, tw, ids);
-    }
-}
-
-fn collect_calls(n: &N, funs: &HashMap<String, Vec<usize>>, at: usize, calls: &mut Vec<(usize, String)>) {
-    match &n.data {
-        Data::Call { expr, args, .. } => {
-            if let Data::Symbol { name, kind: SymKind::Ref, .. } = &expr.data {
-                if funs.contains_key(name) {
-                    calls.push((at, name.clone()));
-                }
-            }
-            collect_calls(expr, funs, at, calls);
-            for a in args {
-                collect_calls(a, funs, at, calls);
-            }
-        }
-        Data::Func { .. } => {}
-        Data::Block { body } | Data::Default { body } => {
-            for s in body {
-                collect_calls(s, funs, at, calls);
-            }
-        }
-        Data::Simple { body } | Data::Return { value: Some(body) } | Data::Unary { expr: body, .. } => {
-            collect_calls(body, funs, at, calls);
-        }
-        Data::Binary { left, right, .. } | Data::Assign { left, right, .. } => {
-            collect_calls(left, funs, at, calls);
-            collect_calls(right, funs, at, calls);
-        }
-        Data::If { cond, body, alt } => {
-            collect_calls(cond, funs, at, calls);
-            collect_calls(body, funs, at, calls);
-            if let Some(alt) = alt {
-                collect_calls(alt, funs, at, calls);
-            }
-        }
-        Data::VarDef { value, .. } => {
-            if let Some(value) = value {
-                collect_calls(value, funs, at, calls);
-            }
-        }
-        Data::Defs { defs, .. } => {
-            for d in defs {
-                collect_calls(d, funs, at, calls);
-            }
-        }
-        _ => {}
+/// terser `inference.js` `is_lhs`.
+fn is_lhs(node: &N, parent: &N) -> bool {
+    match &parent.data {
+        Data::Unary { op, .. } => matches!(op.as_str(), "delete" | "++" | "--"),
+        Data::Assign { left, .. } => Rc::ptr_eq(left, node),
+        Data::ForIn { init, .. } | Data::ForOf { init, .. } => Rc::ptr_eq(init, node),
+        _ => false,
     }
 }
 
