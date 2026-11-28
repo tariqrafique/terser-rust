@@ -1652,3 +1652,151 @@ fn seq_node(span: &N, exprs: Vec<N>) -> N {
     }
     atom(span, Data::Seq { exprs })
 }
+
+/// terser `Compressor` option `drop_console`: `true`, or a list of method names.
+#[derive(Clone, Debug)]
+pub(crate) enum DropConsole {
+    All,
+    Methods(Vec<String>),
+}
+
+impl DropConsole {
+    /// `this.option("drop_console")` when it is truthy.
+    pub(crate) fn of(v: &serde_json::Value) -> Option<Self> {
+        use serde_json::Value;
+        match v {
+            Value::Array(items) => Some(DropConsole::Methods(items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())),
+            Value::Null | Value::Bool(false) => None,
+            Value::Number(n) if n.as_f64().is_none_or(|f| f == 0.0 || f.is_nan()) => None,
+            Value::String(s) if s.is_empty() => None,
+            _ => Some(DropConsole::All),
+        }
+    }
+}
+
+/// terser `index.js` `AST_Toplevel.drop_console`, run before the first pass. A
+/// `console` call becomes `void 0`; a used `console.log.bind(..)` keeps the call with
+/// an empty function (`SQUEEZED`, added to `squeezed`) and no arguments.
+pub(crate) fn drop_console(root: &N, opts: &DropConsole, strict: bool, squeezed: &mut ast::IdSet) -> N {
+    let table = crate::syms::bind_strict(root, strict);
+    let mut parents: Vec<N> = Vec::new();
+    drop_console_in(root, opts, &table, &mut parents, squeezed)
+}
+
+fn drop_console_in(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, parents: &mut Vec<N>, squeezed: &mut ast::IdSet) -> N {
+    let mut n = Rc::clone(n);
+    let mut edited = false;
+    match drop_console_call(&n, opts, table, parents, squeezed) {
+        Some(Ok(replacement)) => return replacement,
+        Some(Err(call)) => {
+            n = call;
+            edited = true;
+        }
+        None => {}
+    }
+    let mut changed = false;
+    parents.push(Rc::clone(&n));
+    let out = ast::map_children(&n, &mut |c| {
+        let r = drop_console_in(c, opts, table, parents, squeezed);
+        changed |= !Rc::ptr_eq(&r, c);
+        r
+    });
+    parents.pop();
+    if changed || edited { out } else { n }
+}
+
+/// The `TreeTransformer` callback: `Ok` replaces the call, `Err` is the call edited in
+/// place (the transformer then descends into it).
+fn drop_console_call(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, parents: &[N], squeezed: &mut ast::IdSet) -> Option<Result<N, N>> {
+    // `self.TYPE !== "Call"`: not `new`.
+    let Data::Call { expr: exp, optional, is_new: false, .. } = &n.data else {
+        return None;
+    };
+    let (exp_obj, exp_prop) = match &exp.data {
+        Data::Dot { expr, prop, .. } => (expr, Some(prop.as_str())),
+        Data::Sub { expr, .. } => (expr, None),
+        _ => return None,
+    };
+    let mut name = exp_obj;
+    let mut property = exp_prop;
+    let mut depth = 2;
+    // `while (name.expression)`: every node with an `expression` field.
+    loop {
+        let (inner, prop) = match &name.data {
+            Data::Dot { expr, prop, .. } => (expr, Some(prop.as_str())),
+            Data::Sub { expr, .. } | Data::Call { expr, .. } | Data::Chain { expr } | Data::Unary { expr, .. } | Data::Await { expr } => (expr, None),
+            Data::Yield { expr: Some(expr), .. } => (expr, None),
+            _ => break,
+        };
+        property = prop;
+        name = inner;
+        depth += 1;
+    }
+    if let DropConsole::Methods(methods) = opts {
+        if !property.is_some_and(|p| methods.iter().any(|m| m == p)) {
+            return None;
+        }
+    }
+    // `is_undeclared_ref(name) && name.name == "console"`.
+    let Data::Symbol { name: sym, kind: SymKind::Ref, .. } = &name.data else {
+        return None;
+    };
+    if sym != "console" || !table.def_of(name).is_some_and(|id| table.defs[id].undeclared) {
+        return None;
+    }
+    if depth == 3 && !exp_prop.is_some_and(|p| p == "call" || p == "apply") && is_used_in_expression(n, parents) {
+        // `exp.expression = make_empty_function(self); self.args = []`.
+        let empty = atom(n, Data::Func { kind: FuncKind::Expr, name: None, args: Vec::new(), body: Vec::new(), async_: false, generator: false });
+        squeezed.insert(empty.id());
+        let new_exp = match &exp.data {
+            Data::Dot { prop, optional, quote, private, .. } => {
+                edit(exp, Data::Dot { expr: empty, prop: prop.clone(), optional: *optional, quote: *quote, private: *private })
+            }
+            Data::Sub { prop, optional, .. } => edit(exp, Data::Sub { expr: empty, prop: Rc::clone(prop), optional: *optional }),
+            _ => return None,
+        };
+        return Some(Err(edit(n, Data::Call { expr: new_exp, args: Vec::new(), optional: *optional, is_new: false })));
+    }
+    Some(Ok(void0(n)))
+}
+
+/// terser `inference.js` `is_used_in_expression(tw)`; `parents` ends at the call's parent.
+fn is_used_in_expression(n: &N, parents: &[N]) -> bool {
+    let mut node = n;
+    for (i, parent) in parents.iter().enumerate().rev() {
+        match &parent.data {
+            Data::Seq { exprs } => {
+                let nth = exprs.iter().position(|e| Rc::ptr_eq(e, node));
+                if nth != Some(exprs.len() - 1) {
+                    // Detect `(0, x.noThis)()`.
+                    let grandparent = i.checked_sub(1).map(|g| &parents[g]);
+                    let binding = match (grandparent, exprs.get(1)) {
+                        (Some(gp), Some(val)) => requires_sequence_to_maintain_binding(gp, parent, val),
+                        _ => false,
+                    };
+                    return !(exprs.len() > 2 || exprs.len() == 1 || !binding);
+                }
+            }
+            Data::Unary { op, prefix: true, .. } if op == "void" => return false,
+            Data::Unary { op, prefix: true, .. } if matches!(op.as_str(), "typeof" | "+" | "-" | "!" | "~") => {}
+            Data::Simple { .. } | Data::Labeled { .. } => return false,
+            _ if parent.is_scope() => return false,
+            _ => return true,
+        }
+        node = parent;
+    }
+    true
+}
+
+/// terser `common.js` `requires_sequence_to_maintain_binding`.
+fn requires_sequence_to_maintain_binding(parent: &N, orig: &N, val: &N) -> bool {
+    match &parent.data {
+        Data::Unary { op, prefix: true, .. } if op == "delete" => true,
+        Data::Call { expr, .. } if Rc::ptr_eq(expr, orig) => match &val.data {
+            Data::Chain { .. } | Data::Dot { .. } | Data::Sub { .. } => true,
+            Data::Symbol { name, kind: SymKind::Ref, .. } => name == "eval",
+            _ => false,
+        },
+        _ => false,
+    }
+}

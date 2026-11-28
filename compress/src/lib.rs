@@ -536,6 +536,7 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
         side_effects: opts.side_effects,
         pure_funcs: minify_opts.get("compress").and_then(|c| c.get("pure_funcs")).map(call::PureFuncs::of).unwrap_or_default(),
     });
+    let drop_console = minify_opts.get("compress").and_then(|c| c.get("drop_console")).and_then(call::DropConsole::of);
     // terser `toplevel.resolve_defines(this)`.
     let global_defs = minify_opts.get("compress").and_then(|c| c.get("global_defs"));
     let mut tree = global_defs::resolve_defines(root, global_defs, opts.module);
@@ -546,9 +547,19 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
     let mut stopping = false;
     for pass in 0..passes {
         trace::trace!("pass", n = pass);
-        // terser `if (pass === 0 && this.option("drop_console"))` runs `drop_console` here,
-        // before reduce_vars (not ported yet).
-        tree = compress_pass(&tree, opts.clone(), mangle);
+        // terser `if (pass === 0 && this.option("drop_console"))`: before reduce_vars.
+        // `reset_opt_flags` (with `reduce_vars`, or after the first pass) clears the
+        // empty functions' `SQUEEZED`.
+        let mut squeezed = ast::IdSet::default();
+        if pass == 0 {
+            if let Some(dc) = &drop_console {
+                tree = call::drop_console(&tree, dc, opts.module, &mut squeezed);
+                if opts.reduce_vars {
+                    squeezed.clear();
+                }
+            }
+        }
+        tree = compress_pass(&tree, opts.clone(), mangle, squeezed);
         // terser: with `passes > 1`, stop once a pass does not lower the node count twice
         // in a row.
         if passes > 1 {
@@ -635,7 +646,7 @@ fn rewrite_completion(n: &N, body: &[N], insert: bool, wrap: impl Fn(Vec<N>) -> 
     eval::edit(n, wrap(next))
 }
 
-fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>) -> N {
+fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSet) -> N {
     let collapse_vars = opts.collapse_vars;
     let reduce_vars_on = opts.reduce_vars;
     let unused = opts.unused;
@@ -656,7 +667,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>) -> N {
         locals: vec![HashSet::new()],
         consts: vec![HashMap::new()],
         syms: None,
-        squeezed: RefCell::new(ast::IdSet::default()),
+        squeezed: RefCell::new(squeezed),
         optimized: RefCell::new(ast::IdSet::default()),
         truthy_falsy: RefCell::new(ast::IdMap::default()),
         write_only: RefCell::new(ast::IdSet::default()),
