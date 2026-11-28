@@ -80,6 +80,14 @@ pub fn parse_with(src: &str, opts: &ParseOptions) -> Result<N, ParseError> {
     Ok(p.refresh_tokens(&top, &mut memo))
 }
 
+/// terser `parse(src, { expression: true })`: one expression (commas allowed); what
+/// follows it is not read.
+pub fn parse_expression(src: &str) -> Result<N, ParseError> {
+    let mut p = Parser::new(src, &ParseOptions::default());
+    p.bump()?;
+    p.expression(true, false)
+}
+
 struct Parser {
     tz: Tokenizer,
     token: usize,

@@ -3,7 +3,7 @@
 //! Inlining follows `lib/compress/inline.js` `inline_into_call`. A call is inlined
 //! only on a path that function takes: a constant return, an identity function,
 //! or a direct single-statement body that does not need a new binding.
-//! `drop_console` is not implemented here.
+//! Also `is_callee_pure` (`pure_funcs`) and `AST_Toplevel.drop_console`.
 
 use ast::{Data, FuncKind, Key, N, Node, SymKind};
 use std::cell::Cell;
@@ -52,13 +52,13 @@ pub(crate) fn optimize(n: &N, cx: &Cx) -> Option<N> {
         }
     }
     // A pure call in statement position contributes only its arguments' side effects.
-    if ann.pure && cx.opts.side_effects && cx.parent_is_simple() {
+    if is_callee_pure(n) && cx.opts.side_effects && cx.parent_is_simple() {
         let effects: Vec<N> = args.iter().filter(|a| !eval::is_pure(a)).cloned().collect();
         return Some(finish_seq(n, effects, cx));
     }
     if cx.opts.unsafe_opt && !contains_optional(expr) {
         if let Some(rewritten) = unsafe_call(n, expr, &args, cx) {
-            return Some(polish(rewritten, cx));
+            return Some(rewritten);
         }
     }
     let loop_blocked = cx.in_loop() && !ann.inline_;
@@ -221,12 +221,94 @@ fn call_ann(n: &N) -> Ann {
     }
 }
 
-/// Side effects of a `#__PURE__` / `@__PURE__` call, when the annotation is on the node.
+/// terser `Compressor` constructor `this.pure_funcs` (index.js 294): `null` gives
+/// `return_true` (no callee is pure), a list (or a string, through
+/// `String.prototype.includes`) holds the printed callees that are pure. A function
+/// option runs only when the harness mapped it to a port stand-in.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum PureFuncs {
+    #[default]
+    None,
+    List(Vec<String>),
+    Substring(String),
+    /// `function(node) { return !~node.args[0].print_to_string().indexOf(s); }`
+    FirstArgPrintLacks(String),
+}
+
+impl PureFuncs {
+    pub(crate) fn of(v: &serde_json::Value) -> Self {
+        use serde_json::Value;
+        match v {
+            Value::Array(items) => PureFuncs::List(items.iter().map(|i| match i {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            }).collect()),
+            Value::String(s) if !s.is_empty() => PureFuncs::Substring(s.clone()),
+            Value::Object(obj) if obj.get("__terser_type").and_then(Value::as_str) == Some("Function") => {
+                match obj.get("port").and_then(Value::as_str).and_then(|p| p.strip_prefix("first_arg_print_lacks:")) {
+                    Some(s) => PureFuncs::FirstArgPrintLacks(s.to_string()),
+                    None => PureFuncs::None,
+                }
+            }
+            _ => PureFuncs::None,
+        }
+    }
+
+    /// `!compressor.pure_funcs(node)`.
+    fn says_pure(&self, n: &N) -> bool {
+        let Data::Call { expr, args, .. } = &n.data else {
+            return false;
+        };
+        match self {
+            PureFuncs::None => false,
+            PureFuncs::List(names) => {
+                let printed = codegen::print_fragment(expr);
+                names.iter().any(|name| *name == printed)
+            }
+            PureFuncs::Substring(list) => list.contains(codegen::print_fragment(expr).as_str()),
+            // `node.args[0]` undefined throws in terser; no test reaches it.
+            PureFuncs::FirstArgPrintLacks(s) => args.first().is_some_and(|a| codegen::print_fragment(a).contains(s.as_str())),
+        }
+    }
+}
+
+/// The compressor options `is_callee_pure` reads, set once per `compress`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PureOptions {
+    pub(crate) side_effects: bool,
+    pub(crate) pure_funcs: PureFuncs,
+}
+
+thread_local! {
+    static PURE_OPTIONS: std::cell::RefCell<PureOptions> = std::cell::RefCell::new(PureOptions::default());
+}
+
+pub(crate) fn set_pure_options(opts: PureOptions) {
+    PURE_OPTIONS.with(|p| *p.borrow_mut() = opts);
+}
+
+/// terser `inference.js` `AST_Call.is_callee_pure` (an `AST_New` too): an annotated
+/// call under `side_effects`, or a callee `pure_funcs` names. The `unsafe` /
+/// `builtins_pure` natives and `pure_new` are not here.
+pub(crate) fn is_callee_pure(n: &N) -> bool {
+    if !matches!(n.data, Data::Call { .. }) {
+        return false;
+    }
+    PURE_OPTIONS.with(|p| {
+        let p = p.borrow();
+        if p.side_effects && n.has_annotation(ast::ANN_PURE) {
+            return true;
+        }
+        p.pure_funcs.says_pure(n)
+    })
+}
+
+/// Side effects of a call whose callee is pure (`is_callee_pure`).
 pub(crate) fn pure_effects(n: &N) -> Option<Vec<N>> {
     let Data::Call { args, .. } = &n.data else {
         return None;
     };
-    if !call_ann(n).pure {
+    if !is_callee_pure(n) {
         return None;
     }
     Some(args.iter().filter(|a| !eval::is_pure(a)).cloned().collect())
@@ -245,7 +327,7 @@ fn inline_into_call(n: &N, expr: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, d
     let Data::Func { kind, name, args: params, body, async_, generator } = &func.data else {
         return None;
     };
-    let callee_pure = ann.pure && cx.opts.side_effects;
+    let callee_pure = is_callee_pure(n);
     if *async_ || *generator || cx.opts.inline <= 0 || callee_pure {
         return None;
     }
@@ -355,8 +437,10 @@ fn flatten_call_inner(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: b
             Data::Symbol { name, .. } if !param_unused(p, body) => Some(name.clone()),
             _ => None,
         };
+        // `scope.conflicting_def(name.name)`: `scope.variables` holds what `append_var`
+        // added, so a duplicate parameter after the last one only passes its value.
         match pname {
-            Some(pn) if !inj.conflicts(&pn) => {
+            Some(pn) if !inj.conflicts(&pn) && !declared.contains(&pn) => {
                 let value = value.or_else(|| inj.in_loop.then(|| void0(n)));
                 append_var(&mut decls, &mut exprs, &mut declared, &inj, p, &pn, value, n, cx);
             }
@@ -959,10 +1043,10 @@ fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
     if let Data::Dot { expr: recv, prop, optional, .. } = &expr.data {
         if !*optional && prop == "from" && args.len() == 1 && sym_str(recv) == Some("Array") && !cx.declared_ref(recv, "Array") {
             if let Data::Array { elements } = &args[0].data {
-                return Some(atom(n, Data::Array { elements: elements.clone() }));
+                return Some(polish(atom(n, Data::Array { elements: elements.clone() }), cx));
             }
         }
-        return None;
+        return unsafe_method_call(n, expr, recv, prop, args, cx);
     }
     let Data::Symbol { name, kind: SymKind::Ref, .. } = &expr.data else {
         return None;
@@ -970,8 +1054,9 @@ fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
     if !undeclared(expr, cx, &[name.as_str()]) {
         return None;
     }
+    // Each rewrite is optimized where terser calls `.optimize(compressor)` on it.
     match name.as_str() {
-        "Array" if args.len() != 1 => Some(atom(n, Data::Array { elements: args.to_vec() })),
+        "Array" if args.len() != 1 => Some(polish(atom(n, Data::Array { elements: args.to_vec() }), cx)),
         "Array" => match &args[0].data {
             Data::Number { value, .. } if *value <= 11.0 => {
                 let count = if *value > 0.0 { value.ceil() as usize } else { 0 };
@@ -982,11 +1067,51 @@ fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
         },
         "Object" if args.is_empty() => Some(atom(n, Data::Object { props: Vec::new() })),
         "String" if args.is_empty() => Some(string(n, String::new())),
-        "String" if args.len() == 1 => Some(binary(n, "+", Rc::clone(&args[0]), string(n, String::new()))),
+        "String" if args.len() == 1 => Some(polish(binary(n, "+", Rc::clone(&args[0]), string(n, String::new())), cx)),
         "Number" if args.is_empty() => Some(num(n, 0.0)),
-        "Number" if args.len() == 1 && cx.opts.unsafe_math => Some(unary(n, "+", Rc::clone(&args[0]))),
+        "Number" if args.len() == 1 && cx.opts.unsafe_math => Some(polish(unary(n, "+", Rc::clone(&args[0])), cx)),
         "Boolean" if args.is_empty() => Some(atom(n, Data::False)),
-        "Boolean" if args.len() == 1 => Some(unary(n, "!", unary(n, "!", Rc::clone(&args[0])))),
+        "Boolean" if args.len() == 1 => Some(polish(unary(n, "!", unary(n, "!", Rc::clone(&args[0]))), cx)),
+        _ => None,
+    }
+}
+
+/// The `exp instanceof AST_Dot` switch of `def_optimize(AST_Call)` under `unsafe`.
+fn unsafe_method_call(n: &N, expr: &N, recv: &N, prop: &str, args: &[N], cx: &Cx) -> Option<N> {
+    match prop {
+        // `f.apply(x, [a, b])` is `f.call(x, a, b)`.
+        "apply" => {
+            let [this_arg, list] = args else {
+                return None;
+            };
+            let Data::Array { elements } = &list.data else {
+                return None;
+            };
+            let mut call_args = vec![Rc::clone(this_arg)];
+            call_args.extend(elements.iter().cloned());
+            let callee = atom(expr, Data::Dot { expr: Rc::clone(recv), prop: "call".into(), optional: false, quote: None, private: false });
+            Some(polish(atom(n, Data::Call { expr: callee, args: call_args, optional: false, is_new: false }), cx))
+        }
+        // `fn.call(x, a)` is `(x, fn(a))` when `fn` does not use `this`.
+        "call" => {
+            let func = if matches!(recv.data, Data::Symbol { kind: SymKind::Ref, .. }) {
+                if !cx.opts.reduce_vars {
+                    return None;
+                }
+                fixed_lambda(recv, cx)?
+            } else {
+                Rc::clone(recv)
+            };
+            if !matches!(func.data, Data::Func { .. }) || eval::contains_this(&func) {
+                return None;
+            }
+            let call = atom(n, Data::Call { expr: Rc::clone(recv), args: args.iter().skip(1).cloned().collect(), optional: false, is_new: false });
+            match args.first() {
+                // `make_sequence(..).optimize(compressor)` does not optimize the call.
+                Some(first) => Some(crate::sequence::make_and_optimize(n, vec![Rc::clone(first), call], cx)),
+                None => Some(polish(call, cx)),
+            }
+        }
         _ => None,
     }
 }
@@ -1569,4 +1694,152 @@ fn seq_node(span: &N, exprs: Vec<N>) -> N {
         return exprs.into_iter().next().unwrap();
     }
     atom(span, Data::Seq { exprs })
+}
+
+/// terser `Compressor` option `drop_console`: `true`, or a list of method names.
+#[derive(Clone, Debug)]
+pub(crate) enum DropConsole {
+    All,
+    Methods(Vec<String>),
+}
+
+impl DropConsole {
+    /// `this.option("drop_console")` when it is truthy.
+    pub(crate) fn of(v: &serde_json::Value) -> Option<Self> {
+        use serde_json::Value;
+        match v {
+            Value::Array(items) => Some(DropConsole::Methods(items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())),
+            Value::Null | Value::Bool(false) => None,
+            Value::Number(n) if n.as_f64().is_none_or(|f| f == 0.0 || f.is_nan()) => None,
+            Value::String(s) if s.is_empty() => None,
+            _ => Some(DropConsole::All),
+        }
+    }
+}
+
+/// terser `index.js` `AST_Toplevel.drop_console`, run before the first pass. A
+/// `console` call becomes `void 0`; a used `console.log.bind(..)` keeps the call with
+/// an empty function (`SQUEEZED`, added to `squeezed`) and no arguments.
+pub(crate) fn drop_console(root: &N, opts: &DropConsole, strict: bool, squeezed: &mut ast::IdSet) -> N {
+    let table = crate::syms::bind_strict(root, strict);
+    let mut parents: Vec<N> = Vec::new();
+    drop_console_in(root, opts, &table, &mut parents, squeezed)
+}
+
+fn drop_console_in(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, parents: &mut Vec<N>, squeezed: &mut ast::IdSet) -> N {
+    let mut n = Rc::clone(n);
+    let mut edited = false;
+    match drop_console_call(&n, opts, table, parents, squeezed) {
+        Some(Ok(replacement)) => return replacement,
+        Some(Err(call)) => {
+            n = call;
+            edited = true;
+        }
+        None => {}
+    }
+    let mut changed = false;
+    parents.push(Rc::clone(&n));
+    let out = ast::map_children(&n, &mut |c| {
+        let r = drop_console_in(c, opts, table, parents, squeezed);
+        changed |= !Rc::ptr_eq(&r, c);
+        r
+    });
+    parents.pop();
+    if changed || edited { out } else { n }
+}
+
+/// The `TreeTransformer` callback: `Ok` replaces the call, `Err` is the call edited in
+/// place (the transformer then descends into it).
+fn drop_console_call(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, parents: &[N], squeezed: &mut ast::IdSet) -> Option<Result<N, N>> {
+    // `self.TYPE !== "Call"`: not `new`.
+    let Data::Call { expr: exp, optional, is_new: false, .. } = &n.data else {
+        return None;
+    };
+    let (exp_obj, exp_prop) = match &exp.data {
+        Data::Dot { expr, prop, .. } => (expr, Some(prop.as_str())),
+        Data::Sub { expr, .. } => (expr, None),
+        _ => return None,
+    };
+    let mut name = exp_obj;
+    let mut property = exp_prop;
+    let mut depth = 2;
+    // `while (name.expression)`: every node with an `expression` field.
+    loop {
+        let (inner, prop) = match &name.data {
+            Data::Dot { expr, prop, .. } => (expr, Some(prop.as_str())),
+            Data::Sub { expr, .. } | Data::Call { expr, .. } | Data::Chain { expr } | Data::Unary { expr, .. } | Data::Await { expr } => (expr, None),
+            Data::Yield { expr: Some(expr), .. } => (expr, None),
+            _ => break,
+        };
+        property = prop;
+        name = inner;
+        depth += 1;
+    }
+    if let DropConsole::Methods(methods) = opts {
+        if !property.is_some_and(|p| methods.iter().any(|m| m == p)) {
+            return None;
+        }
+    }
+    // `is_undeclared_ref(name) && name.name == "console"`.
+    let Data::Symbol { name: sym, kind: SymKind::Ref, .. } = &name.data else {
+        return None;
+    };
+    if sym != "console" || !table.def_of(name).is_some_and(|id| table.defs[id].undeclared) {
+        return None;
+    }
+    if depth == 3 && !exp_prop.is_some_and(|p| p == "call" || p == "apply") && is_used_in_expression(n, parents) {
+        // `exp.expression = make_empty_function(self); self.args = []`.
+        let empty = atom(n, Data::Func { kind: FuncKind::Expr, name: None, args: Vec::new(), body: Vec::new(), async_: false, generator: false });
+        squeezed.insert(empty.id());
+        let new_exp = match &exp.data {
+            Data::Dot { prop, optional, quote, private, .. } => {
+                edit(exp, Data::Dot { expr: empty, prop: prop.clone(), optional: *optional, quote: *quote, private: *private })
+            }
+            Data::Sub { prop, optional, .. } => edit(exp, Data::Sub { expr: empty, prop: Rc::clone(prop), optional: *optional }),
+            _ => return None,
+        };
+        return Some(Err(edit(n, Data::Call { expr: new_exp, args: Vec::new(), optional: *optional, is_new: false })));
+    }
+    Some(Ok(void0(n)))
+}
+
+/// terser `inference.js` `is_used_in_expression(tw)`; `parents` ends at the call's parent.
+fn is_used_in_expression(n: &N, parents: &[N]) -> bool {
+    let mut node = n;
+    for (i, parent) in parents.iter().enumerate().rev() {
+        match &parent.data {
+            Data::Seq { exprs } => {
+                let nth = exprs.iter().position(|e| Rc::ptr_eq(e, node));
+                if nth != Some(exprs.len() - 1) {
+                    // Detect `(0, x.noThis)()`.
+                    let grandparent = i.checked_sub(1).map(|g| &parents[g]);
+                    let binding = match (grandparent, exprs.get(1)) {
+                        (Some(gp), Some(val)) => requires_sequence_to_maintain_binding(gp, parent, val),
+                        _ => false,
+                    };
+                    return !(exprs.len() > 2 || exprs.len() == 1 || !binding);
+                }
+            }
+            Data::Unary { op, prefix: true, .. } if op == "void" => return false,
+            Data::Unary { op, prefix: true, .. } if matches!(op.as_str(), "typeof" | "+" | "-" | "!" | "~") => {}
+            Data::Simple { .. } | Data::Labeled { .. } => return false,
+            _ if parent.is_scope() => return false,
+            _ => return true,
+        }
+        node = parent;
+    }
+    true
+}
+
+/// terser `common.js` `requires_sequence_to_maintain_binding`.
+fn requires_sequence_to_maintain_binding(parent: &N, orig: &N, val: &N) -> bool {
+    match &parent.data {
+        Data::Unary { op, prefix: true, .. } if op == "delete" => true,
+        Data::Call { expr, .. } if Rc::ptr_eq(expr, orig) => match &val.data {
+            Data::Chain { .. } | Data::Dot { .. } | Data::Sub { .. } => true,
+            Data::Symbol { name, kind: SymKind::Ref, .. } => name == "eval",
+            _ => false,
+        },
+        _ => false,
+    }
 }
