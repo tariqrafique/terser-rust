@@ -902,7 +902,7 @@ fn on_ref(tw: &mut Tw, id: usize, node: &N) {
         } else if tw.env.unused && !exposed(&tw.table.defs[id], tw.env) && ref_once(tw, id) {
             // A read of a block declaration keeps its block scope; any other read's
             // scope is the defun scope (`scope.js` `figure_out_scope`).
-            let same = ref_scope(tw, 0) == Some(tw.table.defs[id].scope)
+            let same = symbol_scope(tw.table, &tw.parents, id) == Some(tw.table.defs[id].scope)
                 && !(tw.table.defs[id].block_scoped && in_unbound_block_scope(tw, 0, id));
             let yes = (is_lambda(&fixed) && !func_scope_pinned(tw.table, &fixed))
                 || matches!(fixed.data, Data::Class { .. })
