@@ -3,6 +3,7 @@ name = "malloc"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "The global allocator of the port's binaries: mimalloc, called without the aligned entry points."
 
 [dependencies]

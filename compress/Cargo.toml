@@ -3,6 +3,7 @@ name = "compress"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 ast = { path = "../ast" }

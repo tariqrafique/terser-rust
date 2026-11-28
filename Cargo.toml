@@ -15,6 +15,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "BSD-2-Clause"
 
 # Line tables only: full debuginfo dominates incremental rebuilds of the parser.
 # Dependencies are optimized so JSON parsing and rayon stay cheap; workspace
