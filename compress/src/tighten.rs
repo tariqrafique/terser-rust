@@ -433,54 +433,9 @@ fn rewritten(n: &N) -> bool {
     })
 }
 
-thread_local! {
-    /// `Counts::of_stmt` `func_counts` by function node (held weakly: a live node's
-    /// address is its own).
-    static FUNC_COUNTS: std::cell::RefCell<HashMap<usize, (std::rc::Weak<Node>, Rc<HashMap<String, usize>>)>> = Default::default();
-    /// `escaped_names` `func_free` by function node.
-    static FUNC_ESCAPED: std::cell::RefCell<HashMap<usize, (std::rc::Weak<Node>, Rc<HashSet<String>>)>> = Default::default();
-}
-
-thread_local! {
-    /// `collect_locals` of a function's body, by function node.
-    static FUNC_LOCALS: std::cell::RefCell<HashMap<usize, (std::rc::Weak<Node>, Rc<HashSet<String>>)>> = Default::default();
-}
-
-/// `collect_locals(body)` of function `n`, kept per node: both summaries of a function
-/// (`func_counts`, `func_free`) start from it.
-fn func_locals(n: &N) -> Rc<HashSet<String>> {
-    let key = ptr(n);
-    if let Some(hit) = FUNC_LOCALS.with(|c| c.borrow().get(&key).filter(|(w, _)| w.strong_count() > 0).map(|(_, s)| Rc::clone(s))) {
-        return hit;
-    }
-    let Data::Func { body, .. } = &n.data else { unreachable!() };
-    let mut names = HashSet::default();
-    collect_locals(body, &mut names);
-    let names = Rc::new(names);
-    FUNC_LOCALS.with(|c| c.borrow_mut().insert(key, (Rc::downgrade(n), Rc::clone(&names))));
-    names
-}
-
-/// One scope's names on a binding stack: a set made for it, or a shared one.
-enum Layer {
-    Own(HashSet<String>),
-    Shared(Rc<HashSet<String>>),
-}
-
-impl Layer {
-    fn contains(&self, name: &str) -> bool {
-        match self {
-            Layer::Own(s) => s.contains(name),
-            Layer::Shared(s) => s.contains(name),
-        }
-    }
-}
-
 /// Drop the per-node summaries (`compress` calls it when a pass ends).
 pub(crate) fn clear_summaries() {
-    FUNC_LOCALS.with(|c| c.borrow_mut().clear());
-    FUNC_COUNTS.with(|c| c.borrow_mut().clear());
-    FUNC_ESCAPED.with(|c| c.borrow_mut().clear());
+    crate::summary::clear();
 }
 
 /// How the compressor's options make a call side-effect free (terser
@@ -961,7 +916,7 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
     // The escaped names and the reference counts are for `apply_candidate`: they are taken
     // when the first candidate turns up (the statements are still the ones given), so a
     // list with no candidate does not walk its subtree for them.
-    let mut lazy: Option<(HashSet<String>, CountsCache)> = None;
+    let mut lazy: Option<(HashSet<u32>, crate::summary::CountsCache)> = None;
     let mut changed = false;
     let mut guard = 0;
     let mut index = stmts.len();
@@ -979,7 +934,7 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
     // A rewrite also takes later statements' property targets and option-pure calls out of
     // their sets (`REWRITTEN`). Losing a target only removes a candidate; a call that stops
     // being pure could change what a candidate does, so nothing is skipped when there are any.
-    let mut failed: Vec<Vec<String>> = Vec::new();
+    let mut failed: Vec<Vec<u32>> = Vec::new();
     let memo = PURE_CALLS.with(|d| d.borrow().is_empty());
     while index > 0 && guard < 400 {
         index -= 1;
@@ -1004,10 +959,10 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
         }
         if lazy.is_none() && !candidates.is_empty() {
             let _x = ast::prof::excl("x.cs.counts");
-            lazy = Some((escaped_names(&stmts), CountsCache::new(&stmts)));
+            lazy = Some((crate::summary::escaped_names(&stmts), PHANTOM.with(|p| crate::summary::CountsCache::new(&stmts, &candidate_names(&stmts), &p.borrow()))));
         }
         let mut restarted = false;
-        let names: Vec<String> = if index != 0 && dist == failed.len() { candidates.iter().map(|c| c.name.clone()).collect() } else { Vec::new() };
+        let names: Vec<u32> = if index != 0 && dist == failed.len() { candidates.iter().map(|c| crate::summary::atom(&c.name)).collect() } else { Vec::new() };
         while let Some(cand) = candidates.pop() {
             let mut info = CandTrace::default();
             let _x = ast::prof::excl("x.cs.apply");
@@ -1356,8 +1311,8 @@ fn apply_candidate(
     index: usize,
     cand: &Cand,
     env: &Env<'_>,
-    escaped: &HashSet<String>,
-    counts: &Counts,
+    escaped: &HashSet<u32>,
+    counts: &crate::summary::Counts,
     info: &mut CandTrace,
 ) -> Option<Vec<N>> {
     // In a nested block: the block's own `let` / `const`, or an assignment
@@ -1374,12 +1329,12 @@ fn apply_candidate(
         && !BLOCK_CANDS.with(|b| b.borrow().contains(&cand.name))
         && !BLOCK_LETS.with(|b| b.borrow().contains(&cand.name));
     // terser `get_lhs`: no references, nothing to fold.
-    let (reads, writes, hidden) = counts.refs.get(&cand.name).copied().unwrap_or((0, 0, 0));
+    let (reads, writes, hidden) = counts.refs_of(&cand.name);
     let total = reads + writes + hidden;
     // terser `get_lhs`: `declared = def.orig.length - def.eliminated`. The
     // symbol table's `orig` counts parameters and function names too; a
     // declaration `drop_unused` eliminated is gone from the tree.
-    let tree_declared = counts.decls.get(&cand.name).copied().unwrap_or(0);
+    let tree_declared = counts.decls_of(&cand.name);
     let declared = match &cand.node.data {
         Data::VarDef { name, .. } if cand.kind == Kind::Var => orig_of(name).unwrap_or(tree_declared),
         _ => tree_declared,
@@ -1704,7 +1659,7 @@ struct Scan<'a> {
     lvalues: &'a HashMap<String, bool>,
     locals: &'a Names,
     declared: &'a Names,
-    escaped: &'a HashSet<String>,
+    escaped: &'a HashSet<u32>,
     may_throw: bool,
     in_try: bool,
     reads_left: usize,
@@ -1930,7 +1885,7 @@ fn may_modify(name: &str, st: &Scan<'_>) -> bool {
     }
     // A var `flatten_fn` injected keeps the definition (and scope) of the
     // parameter or var it came from: `def.scope` is another function.
-    !st.locals.contains(name) || st.escaped.contains(name) || table_escaped(name) || INJECTED.with(|i| i.borrow().contains_key(name))
+    !st.locals.contains(name) || crate::summary::has_name(st.escaped, name) || table_escaped(name) || INJECTED.with(|i| i.borrow().contains_key(name))
 }
 
 fn scan_switch(expr: &N, body: &[N], st: &mut Scan<'_>) {
@@ -2712,192 +2667,6 @@ fn is_mangleable(value: &N, cand_name: &str, env: &Env<'_>) -> bool {
     name != "arguments" && name != cand_name && is_declared(value, name, env.declared)
 }
 
-/// `(reads, writes, hidden)`. Writes are `a = …` / `a++` / `delete a`. Hidden refs sit in nested functions.
-/// `count_refs` and `count_decls` for every name, computed once per version
-/// of the statement list.
-struct Counts {
-    refs: HashMap<String, (usize, usize, usize)>,
-    decls: HashMap<String, usize>,
-}
-
-impl Counts {
-    /// Add the counts of one statement (`refs_rec` and `decls_rec` on it alone) to `self`.
-    /// With `wanted`, only those names are counted.
-    fn count_stmt(&mut self, s: &N, wanted: Option<&HashSet<String>>) {
-        fn refs_rec(n: &N, parent: Option<&N>, hidden: bool, out: &mut HashMap<String, (usize, usize, usize)>, own: &mut Vec<Layer>, wanted: Option<&HashSet<String>>) {
-            if let Data::Func { .. } = &n.data {
-                // Every reference in a nested function is hidden; the function's summary
-                // (`func_counts`) has them by name, less the names it binds itself.
-                let summary = func_counts(n);
-                let mut add = |name: &String, k: usize| {
-                    if own.iter().any(|b| b.contains(name)) {
-                        return;
-                    }
-                    match out.get_mut(name) {
-                        Some(e) => e.2 += k,
-                        None => {
-                            out.insert(name.clone(), (0, 0, k));
-                        }
-                    }
-                };
-                match wanted {
-                    Some(w) if w.len() < summary.len() => {
-                        for name in w {
-                            if let Some(&k) = summary.get(name) {
-                                add(name, k);
-                            }
-                        }
-                    }
-                    Some(w) => {
-                        for (name, k) in summary.iter() {
-                            if w.contains(name) {
-                                add(name, *k);
-                            }
-                        }
-                    }
-                    None => {
-                        for (name, k) in summary.iter() {
-                            add(name, *k);
-                        }
-                    }
-                }
-                return;
-            }
-            // A nested block scope's own `let` / `const` (and a catch parameter) is
-            // another definition: its references are not this name's.
-            let lexical: HashSet<String> = match &n.data {
-                Data::Block { body } => block_lexicals(body),
-                Data::Switch { body, .. } => body
-                    .iter()
-                    .flat_map(|c| match &c.data {
-                        Data::Case { body, .. } | Data::Default { body } => block_lexicals(body),
-                        _ => HashSet::default(),
-                    })
-                    .collect(),
-                Data::For { init: Some(init), .. } => block_lexicals(std::slice::from_ref(init)),
-                Data::ForIn { init, .. } | Data::ForOf { init, .. } => block_lexicals(std::slice::from_ref(init)),
-                Data::Catch { arg: Some(arg), .. } => scope_bindings(std::slice::from_ref(arg), &[]),
-                _ => HashSet::default(),
-            };
-            if !lexical.is_empty() {
-                own.push(Layer::Own(lexical));
-                ast::walk_children(n, &mut |c| refs_rec(c, Some(n), hidden, out, own, wanted));
-                own.pop();
-                return;
-            }
-            if let Some(name) = ref_name(n) {
-                if wanted.is_some_and(|w| !w.contains(name)) || own.iter().any(|b| b.contains(name)) {
-                    ast::walk_children(n, &mut |c| refs_rec(c, Some(n), hidden, out, own, wanted));
-                    return;
-                }
-                let e = out.entry(name.to_string()).or_insert((0, 0, 0));
-                if hidden {
-                    e.2 += 1;
-                } else if is_write(n, parent) {
-                    e.1 += 1;
-                } else {
-                    e.0 += 1;
-                }
-            }
-            ast::walk_children(n, &mut |c| refs_rec(c, Some(n), hidden, out, own, wanted));
-        }
-        fn decls_rec(n: &N, out: &mut HashMap<String, usize>, wanted: Option<&HashSet<String>>) {
-            match &n.data {
-                Data::Func { .. } | Data::Class { .. } => {}
-                Data::VarDef { name: sym, .. } if sym_name(sym).is_some() => {
-                    let name = sym_name(sym).unwrap();
-                    if wanted.is_none_or(|w| w.contains(name)) {
-                        match out.get_mut(name) {
-                            Some(k) => *k += 1,
-                            None => {
-                                out.insert(name.to_string(), 1);
-                            }
-                        }
-                    }
-                    ast::walk_children(n, &mut |c| decls_rec(c, out, wanted));
-                }
-                _ => ast::walk_children(n, &mut |c| decls_rec(c, out, wanted)),
-            }
-        }
-        /// The references in a function's body to names it does not bind, by name: what
-        /// the function adds to the hidden counts of any statement list it is nested in.
-        /// A pure function of the node, so it is kept per node (`FUNC_COUNTS`): the lists
-        /// of every enclosing block and every collapse round count the function again.
-        fn func_counts(n: &N) -> Rc<HashMap<String, usize>> {
-            let key = ptr(n);
-            if let Some(hit) = FUNC_COUNTS.with(|c| c.borrow().get(&key).filter(|(w, _)| w.strong_count() > 0).map(|(_, s)| Rc::clone(s))) {
-                return hit;
-            }
-            let Data::Func { body, args, name, .. } = &n.data else { unreachable!() };
-            // A name the nested function binds itself is not this scope's
-            // (`scope_bindings(args, body)` and its own name).
-            let mut b = scope_bindings(args, &[]);
-            if let Some(nm) = name.as_ref().and_then(sym_name) {
-                b.insert(nm.to_string());
-            }
-            let mut own = vec![Layer::Own(b), Layer::Shared(func_locals(n))];
-            let mut out = HashMap::default();
-            for s in body {
-                refs_rec(s, None, true, &mut out, &mut own, None);
-            }
-            let summary: Rc<HashMap<String, usize>> = Rc::new(out.into_iter().map(|(name, (_, _, h))| (name, h)).collect());
-            FUNC_COUNTS.with(|c| c.borrow_mut().insert(key, (Rc::downgrade(n), Rc::clone(&summary))));
-            summary
-        }
-        refs_rec(s, None, false, &mut self.refs, &mut Vec::new(), wanted);
-        decls_rec(s, &mut self.decls, wanted);
-    }
-
-    fn add(&mut self, other: &Counts) {
-        for (name, &(r, w, h)) in &other.refs {
-            match self.refs.get_mut(name) {
-                Some(e) => {
-                    e.0 += r;
-                    e.1 += w;
-                    e.2 += h;
-                }
-                None => {
-                    self.refs.insert(name.clone(), (r, w, h));
-                }
-            }
-        }
-        for (name, &k) in &other.decls {
-            match self.decls.get_mut(name) {
-                Some(e) => *e += k,
-                None => {
-                    self.decls.insert(name.clone(), k);
-                }
-            }
-        }
-    }
-
-    /// Undo `add(other)`. An entry left at zero reads the same as a missing one.
-    fn sub(&mut self, other: &Counts) {
-        for (name, &(r, w, h)) in &other.refs {
-            if let Some(e) = self.refs.get_mut(name) {
-                e.0 -= r;
-                e.1 -= w;
-                e.2 -= h;
-            }
-        }
-        for (name, &k) in &other.decls {
-            if let Some(e) = self.decls.get_mut(name) {
-                *e -= k;
-            }
-        }
-    }
-}
-
-/// `Counts` of a statement list (the sum over the statements, plus `PHANTOM`), kept up to
-/// date as `collapse` replaces statements. Only the names a candidate can have are counted
-/// (`wanted`): `apply_candidate` reads the counts of `cand.name` and nothing else, and most
-/// names in a list are never a candidate's.
-struct CountsCache {
-    total: Counts,
-    /// `None`: every name is counted (a candidate had a name `candidate_names` missed).
-    wanted: Option<HashSet<String>>,
-}
-
 /// The names a candidate of these statements can have: the target of an assignment or
 /// `++` / `--` (the root of a property access), the name of a definition, an IIFE's
 /// parameters. A collapse moves these nodes about; it makes no new target.
@@ -2936,184 +2705,6 @@ fn candidate_names(stmts: &[N]) -> HashSet<String> {
             }
         }
     });
-    out
-}
-
-impl CountsCache {
-    fn new(stmts: &[N]) -> Self {
-        Self::with(stmts, Some(candidate_names(stmts)))
-    }
-
-    fn with(stmts: &[N], wanted: Option<HashSet<String>>) -> Self {
-        let mut total = Counts { refs: HashMap::default(), decls: HashMap::default() };
-        for s in stmts {
-            total.count_stmt(s, wanted.as_ref());
-        }
-        PHANTOM.with(|p| {
-            for (name, k) in p.borrow().iter() {
-                total.refs.entry(name.clone()).or_insert((0, 0, 0)).1 += *k;
-            }
-        });
-        CountsCache { total, wanted }
-    }
-
-    /// The counts of `name` are kept. When they are not, every name is counted from now on.
-    fn ensure(&mut self, name: &str, stmts: &[N]) {
-        if self.wanted.as_ref().is_some_and(|w| !w.contains(name)) {
-            *self = Self::with(stmts, None);
-        }
-    }
-
-    /// Move from `old` to `new`. Returns the length of the suffix the lists share and the
-    /// names whose counts changed.
-    fn update(&mut self, old: &[N], new: &[N]) -> (usize, HashSet<String>) {
-        // A collapse touches a few statements: the lists share a prefix and a suffix, whose
-        // statements cancel out, so only the window between them is counted again.
-        let pre = old.iter().zip(new).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
-        let suf = old[pre..].iter().rev().zip(new[pre..].iter().rev()).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
-        let (old, new) = (&old[pre..old.len() - suf], &new[pre..new.len() - suf]);
-        let mut before = Counts { refs: HashMap::default(), decls: HashMap::default() };
-        let mut after = Counts { refs: HashMap::default(), decls: HashMap::default() };
-        for s in old {
-            before.count_stmt(s, self.wanted.as_ref());
-        }
-        for s in new {
-            after.count_stmt(s, self.wanted.as_ref());
-        }
-        let mut renamed = HashSet::default();
-        for (name, v) in &before.refs {
-            if after.refs.get(name).copied().unwrap_or((0, 0, 0)) != *v {
-                renamed.insert(name.clone());
-            }
-        }
-        for (name, v) in &after.refs {
-            if before.refs.get(name).copied().unwrap_or((0, 0, 0)) != *v {
-                renamed.insert(name.clone());
-            }
-        }
-        for (name, v) in &before.decls {
-            if after.decls.get(name).copied().unwrap_or(0) != *v {
-                renamed.insert(name.clone());
-            }
-        }
-        for (name, v) in &after.decls {
-            if before.decls.get(name).copied().unwrap_or(0) != *v {
-                renamed.insert(name.clone());
-            }
-        }
-        // Additions first, so no count dips below zero on the way.
-        self.total.add(&after);
-        self.total.sub(&before);
-        (suf, renamed)
-    }
-}
-
-#[allow(dead_code)]
-fn count_refs(stmts: &[N], name: &str) -> (usize, usize, usize) {
-    fn rec(
-        n: &N,
-        parent: Option<&N>,
-        name: &str,
-        hidden: bool,
-        reads: &mut usize,
-        writes: &mut usize,
-        hid: &mut usize,
-    ) {
-        if let Data::Func { body, .. } = &n.data {
-            for s in body {
-                rec(s, None, name, true, reads, writes, hid);
-            }
-            return;
-        }
-        if ref_name(n) == Some(name) {
-            if hidden {
-                *hid += 1;
-            } else if is_write(n, parent) {
-                *writes += 1;
-            } else {
-                *reads += 1;
-            }
-        }
-        ast::walk_children(n, &mut |c| {
-            rec(c, Some(n), name, hidden, reads, writes, hid)
-        });
-    }
-    let (mut reads, mut writes, mut hid) = (0, 0, 0);
-    for s in stmts {
-        rec(s, None, name, false, &mut reads, &mut writes, &mut hid);
-    }
-    (reads, writes, hid)
-}
-
-#[allow(dead_code)]
-fn count_decls(stmts: &[N], name: &str) -> usize {
-    fn rec(n: &N, name: &str) -> usize {
-        match &n.data {
-            Data::Func { .. } | Data::Class { .. } => 0,
-            Data::VarDef { name: sym, .. } if sym_name(sym) == Some(name) => 1,
-            _ => {
-                let mut k = 0;
-                ast::walk_children(n, &mut |c| k += rec(c, name));
-                k
-            }
-        }
-    }
-    stmts.iter().map(|s| rec(s, name)).sum()
-}
-
-/// terser `may_modify`: names with a reference from a nested function
-/// (`ref.scope.get_defun_scope() !== scope`). A name the nested function
-/// binds itself is another definition.
-fn escaped_names(stmts: &[N]) -> HashSet<String> {
-    let mut out = HashSet::default();
-    /// The names a function references and does not bind: a pure function of the node,
-    /// kept per node (`FUNC_ESCAPED`) for the lists of every enclosing block and round.
-    fn func_free(n: &N) -> Rc<HashSet<String>> {
-        let key = ptr(n);
-        if let Some(hit) = FUNC_ESCAPED.with(|c| c.borrow().get(&key).filter(|(w, _)| w.strong_count() > 0).map(|(_, s)| Rc::clone(s))) {
-            return hit;
-        }
-        let Data::Func { kind, name, args, body, .. } = &n.data else { unreachable!() };
-        let mut own = HashSet::default();
-        if !matches!(kind, ast::FuncKind::Decl) {
-            if let Some(nm) = name.as_ref().and_then(sym_name) {
-                own.insert(nm.to_string());
-            }
-        }
-        collect_locals(args, &mut own);
-        let mut bound = vec![Layer::Own(own), Layer::Shared(func_locals(n))];
-        let mut out = HashSet::default();
-        for a in args {
-            rec(a, &mut bound, &mut out);
-        }
-        for s in body {
-            rec(s, &mut bound, &mut out);
-        }
-        let out = Rc::new(out);
-        FUNC_ESCAPED.with(|c| c.borrow_mut().insert(key, (Rc::downgrade(n), Rc::clone(&out))));
-        out
-    }
-    fn rec(n: &N, bound: &mut Vec<Layer>, out: &mut HashSet<String>) {
-        if let Data::Func { .. } = &n.data {
-            for name in func_free(n).iter() {
-                if !bound.iter().any(|b| b.contains(name)) && !out.contains(name) {
-                    out.insert(name.clone());
-                }
-            }
-            return;
-        }
-        if !bound.is_empty() {
-            if let Some(name) = ref_name(n) {
-                if !bound.iter().any(|b| b.contains(name)) {
-                    out.insert(name.to_string());
-                }
-            }
-        }
-        ast::walk_children(n, &mut |c| rec(c, bound, out));
-    }
-    for s in stmts {
-        rec(s, &mut Vec::new(), &mut out);
-    }
     out
 }
 
@@ -3228,7 +2819,7 @@ fn is_callee(n: &N, parent: &N) -> bool {
     }
 }
 
-fn is_write(n: &N, parent: Option<&N>) -> bool {
+pub(crate) fn is_write(n: &N, parent: Option<&N>) -> bool {
     let Some(parent) = parent else { return false };
     match &parent.data {
         Data::Unary { op, expr, .. }
@@ -3509,7 +3100,7 @@ fn has_side_effects(n: &N) -> bool {
     }
 }
 
-fn collect_locals(stmts: &[N], names: &mut HashSet<String>) {
+pub(crate) fn collect_locals(stmts: &[N], names: &mut HashSet<String>) {
     fn rec(n: &N, names: &mut HashSet<String>) {
         match &n.data {
             Data::Func { name, .. } => {
@@ -3587,7 +3178,7 @@ fn block_scoped_names(stmts: &[N]) -> HashSet<String> {
     names
 }
 
-fn ref_name(n: &N) -> Option<&str> {
+pub(crate) fn ref_name(n: &N) -> Option<&str> {
     match &n.data {
         Data::Symbol {
             name,
@@ -3598,7 +3189,7 @@ fn ref_name(n: &N) -> Option<&str> {
     }
 }
 
-fn sym_name(n: &N) -> Option<&str> {
+pub(crate) fn sym_name(n: &N) -> Option<&str> {
     match &n.data {
         Data::Symbol { name, .. } => Some(name),
         _ => None,

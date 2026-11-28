@@ -19,6 +19,7 @@ mod loops;
 mod names;
 mod natives;
 mod object;
+mod summary;
 mod tighten;
 mod trace;
 mod reduce_vars;
