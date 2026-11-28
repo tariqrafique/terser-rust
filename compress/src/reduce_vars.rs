@@ -1248,10 +1248,16 @@ fn has_side_effects(n: &N) -> bool {
         Data::Symbol { kind: SymKind::Ref, .. } => false,
         Data::Hole => false,
         Data::Array { elements } => elements.iter().any(|e| matches!(e.data, Data::Spread { .. }) || has_side_effects(e)),
+        // `AST_ObjectKeyVal`: the computed key and the value; a method or accessor:
+        // the computed key only.
         Data::Object { props } => props.iter().any(|p| match &p.data {
-            Data::Prop { key: Key::Static { .. }, value, method: None, .. } => has_side_effects(value),
+            Data::Prop { key, value, method, .. } => {
+                matches!(key, Key::Computed(k) if has_side_effects(k)) || (method.is_none() && has_side_effects(value))
+            }
             _ => true,
         }),
+        // `AST_Lambda`.
+        Data::Func { .. } => false,
         _ => true,
     }
 }
@@ -1261,9 +1267,12 @@ fn may_throw(n: &N) -> bool {
     match &n.data {
         Data::Array { elements } => elements.iter().any(|e| matches!(e.data, Data::Spread { .. }) || may_throw(e)),
         Data::Object { props } => props.iter().any(|p| match &p.data {
-            Data::Prop { key: Key::Static { .. }, value, method: None, .. } => may_throw(value),
+            Data::Prop { key, value, method, .. } => {
+                matches!(key, Key::Computed(k) if may_throw(k)) || (method.is_none() && may_throw(value))
+            }
             _ => true,
         }),
+        Data::Func { .. } => false,
         Data::Hole | Data::BigInt { .. } | Data::RegExp { .. } | Data::Infinity => false,
         _ => !is_literal(n) && !matches!(n.data, Data::Unary { .. } | Data::Binary { .. }),
     }
