@@ -285,8 +285,8 @@ pub struct SymTable {
     /// already: the one place where a walk reads what an earlier walk of the same nodes
     /// (a subtree that is in the tree twice) left, so not a table to keep.
     late_class: bool,
-    /// `bind_defs` only: a class expression with a name, anywhere under the root; a
-    /// function expression with a name in the root function's own scope (not in a function
+    /// `bind_defs` only: a class expression with a name, anywhere under the root; under a
+    /// root function, a function expression with a name in its own scope (not in a function
     /// below it). drop_unused drops such a name when nothing reads it.
     pub named_class: bool,
     pub own_named_fn: bool,
@@ -590,6 +590,8 @@ fn copy_kept(b: &Kept, n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut
     table.block_vars.extend(t.block_vars.iter().copied());
     table.has_var |= t.has_var;
     table.named_class |= t.named_class;
+    // The root itself, kept by an earlier bind of it.
+    table.own_named_fn |= table.record_free && scope == 0 && t.own_named_fn;
     table.rewrite_triggers |= t.rewrite_triggers;
     table.odd_callee |= t.odd_callee;
     // Counted at the end of this bind, by the definitions the nodes then have.
@@ -942,8 +944,8 @@ fn walk_node(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable)
     if LITE.with(|l| l.get()) {
         note_for_drop_unused(n, table);
         match &n.data {
-            // Scope 1 is the root function's (scope 0 the toplevel's, when that is the root).
-            Data::Func { kind: ast::FuncKind::Expr, name: Some(_), .. } => table.own_named_fn |= scopes[scope].fn_scope == 1,
+            // Scope 1 is the root function's.
+            Data::Func { kind: ast::FuncKind::Expr, name: Some(_), .. } => table.own_named_fn |= table.record_free && scopes[scope].fn_scope == 1,
             Data::Class { stmt: false, name: Some(_), .. } => table.named_class = true,
             _ => {}
         }
