@@ -1205,6 +1205,7 @@ impl<'a> Tokenizer<'a> {
         let nlb = self.newline_before;
         self.newline_before = false;
         self.epoch += 1;
+        ast::note_comment(ty, &value);
         self.lists[self.comments_before as usize].push(Comment { id: self.next_comment_id, ty, value, nlb });
         self.next_comment_id += 1;
     }

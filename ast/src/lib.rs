@@ -79,6 +79,46 @@ pub fn ids_minted() -> usize {
     NEXT_ID.with(|c| c.get() as usize)
 }
 
+thread_local! {
+    static COMMENTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// The tokenizer made a comment on this thread.
+pub fn note_comment(ty: &str, value: &str) {
+    let some = is_some_comment(ty, value) as u64;
+    COMMENTS.with(|c| {
+        let (all, kept) = c.get();
+        c.set((all + 1, kept + some));
+    });
+}
+
+/// The number of comments tokenized on this thread so far, and how many of them
+/// [`is_some_comment`] keeps. Both only grow: the tokens made on this thread between two
+/// readings hold no more comments than the difference.
+pub fn comments_noted() -> (u64, u64) {
+    COMMENTS.with(|c| c.get())
+}
+
+/// terser `is_some_comments` (`lib/output.js`), the default `comments: "some"` filter:
+/// `/@preserve|@copyright|@lic|@cc_on|^\**!/i` on a `//` or `/* */` comment.
+pub fn is_some_comment(ty: &str, value: &str) -> bool {
+    if ty != "comment1" && ty != "comment2" {
+        return false;
+    }
+    let b = value.as_bytes();
+    if b.contains(&b'@') {
+        let lower = value.to_ascii_lowercase();
+        if lower.contains("@preserve") || lower.contains("@copyright") || lower.contains("@lic") || lower.contains("@cc_on") {
+            return true;
+        }
+    }
+    let mut i = 0;
+    while i < b.len() && b[i] == b'*' {
+        i += 1;
+    }
+    i < b.len() && b[i] == b'!'
+}
+
 /// Hashes a [`NodeId`] by one multiply: ids are small, dense and unique, so SipHash buys nothing.
 #[derive(Default, Clone, Copy)]
 pub struct IdHasher(u64);
