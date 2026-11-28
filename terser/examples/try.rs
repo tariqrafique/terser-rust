@@ -19,4 +19,10 @@ fn main() {
         Ok(out) => println!("{}", out.code),
         Err(e) => println!("ERROR {e:?}"),
     }
+    // `TERSER_PROF=1`: the phase times (`ast::prof`) on stderr.
+    if ast::prof::enabled() {
+        for (name, d, calls) in ast::prof::take() {
+            eprintln!("{name:24} {:9.1} ms {calls:6}x", d.as_secs_f64() * 1e3);
+        }
+    }
 }

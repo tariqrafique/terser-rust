@@ -825,7 +825,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
     }
     // terser `size.js`: a mangleable symbol is one character when mangle options exist.
     if let Some(mangle_toplevel) = mangle {
-        let table = syms::bind_strict(root, module);
+        let table = ast::prof::time("compress.scope_mangled", || syms::bind_strict(root, module));
         let mut set = ast::IdSet::default();
         for (nid, id) in table.node_def.borrow().iter() {
             let d = &table.defs[*id];
@@ -843,24 +843,28 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
     // terser `Compressor.compress`: `figure_out_scope` every pass gives the definitions
     // and their `references`; `reset_opt_flags` adds the reduce_vars facts (`fixed`,
     // `single_use`, `assignments`, `escaped`) only with the option.
-    let mut table = syms::bind_strict(root, module);
+    let mut table = ast::prof::time("compress.scope", || syms::bind_strict(root, module));
     if reduce_vars_on {
-        reduce_vars::analyze(
-            &mut table,
-            root,
-            &reduce_vars::Env { unused, evaluate, toplevel_vars, toplevel_funcs },
-        );
+        ast::prof::time("compress.reduce_vars", || {
+            reduce_vars::analyze(&mut table, root, &reduce_vars::Env { unused, evaluate, toplevel_vars, toplevel_funcs })
+        });
     }
     cx.syms = Some(table);
-    let out = transform(root, &mut cx);
+    let out = ast::prof::time("compress.transform", || transform(root, &mut cx));
     let out = if let Some(table) = &cx.syms {
-        syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars, cx.opts.top_retain.as_ref())
+        ast::prof::time("compress.drop_replaced", || {
+            syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars, cx.opts.top_retain.as_ref())
+        })
     } else {
         out
     };
     let _ = collapse_vars;
     check_ids("transform", &out);
-    let out = if unused { drop_unused::drop_unused(&out, toplevel_vars, toplevel_funcs, module) } else { out };
+    let out = if unused {
+        ast::prof::time("compress.drop_unused", || drop_unused::drop_unused(&out, toplevel_vars, toplevel_funcs, module))
+    } else {
+        out
+    };
     check_ids("drop_unused", &out);
     out
 }

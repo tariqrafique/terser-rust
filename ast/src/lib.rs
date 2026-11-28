@@ -11,6 +11,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+pub mod prof;
 mod walk;
 pub use walk::{
     check_ids, children_backwards, data_children, deep_clone, deep_clone_with, map_children, terser_type, transform_children, walk,

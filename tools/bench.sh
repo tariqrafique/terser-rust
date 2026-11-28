@@ -1,0 +1,39 @@
+#!/bin/bash
+# tools/bench.sh [--runs N] [--opts JSON] [FILE...] : the port (release `bench` example) and the
+# terser oracle (`tools/bench.mjs`) on each file, in-process, median of N runs after a warm-up;
+# one row per file with both times, the ratio and the phase medians. No files: the PERF.md set.
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+ARGS=()
+FILES=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --runs|-n|--opts) ARGS+=("$1" "$2"); shift 2 ;;
+    *) FILES+=("$1"); shift ;;
+  esac
+done
+if [ ${#FILES[@]} -eq 0 ]; then
+  I=harness/corpus/lwc-rollup/inputs
+  FILES=(
+    $I/lbc/lightning/card/iconSvgTemplatesDoctype-v5YL0J07.js
+    $I/lbc-recipes/c/viewSource/viewSource.js
+    $I/lbc/lightning/primitiveInputCheckbox/primitiveInputCheckbox-Z4b06_R7.js
+    $I/lbc/lightning/inputAddress/inputAddress-BtCRHZvB.js
+  )
+fi
+cargo build --release -p terser --example bench 2>&1 | grep -E "^error" -A8
+OUT=tools/.out
+mkdir -p $OUT
+./target/release/examples/bench --json "${ARGS[@]}" "${FILES[@]}" > $OUT/bench-port.jsonl || exit 1
+node tools/bench.mjs --json "${ARGS[@]}" "${FILES[@]}" > $OUT/bench-terser.jsonl || exit 1
+python3 - $OUT/bench-port.jsonl $OUT/bench-terser.jsonl <<'EOF'
+import json, sys, os
+port = [json.loads(l) for l in open(sys.argv[1])]
+ters = [json.loads(l) for l in open(sys.argv[2])]
+print(f"{'bytes':>9} {'port ms':>9} {'terser ms':>9} {'ratio':>6}  file")
+for p, t in zip(port, ters):
+    same = "" if p["out"] == t["out"] else f"  (output {p['out']} vs {t['out']} B)"
+    print(f"{p['bytes']:>9} {p['ms']:>9.1f} {t['ms']:>9.1f} {p['ms']/t['ms']:>6.2f}  {os.path.basename(p['file'])}{same}")
+    print("          port:   " + " ".join(f"{k}={v:.1f}" for k, v in p["phases"].items()))
+    print("          terser: " + " ".join(f"{k}={v:.1f}" for k, v in t["phases"].items()))
+EOF
