@@ -1,7 +1,12 @@
 #![forbid(unsafe_code)]
 
-//! Printer for the terser 5.51.4 roundtrip option set.
-//! beautify is off, semicolons are on, ecma is 5, comments are "some".
+//! Printer: terser 5.51.4 `lib/output.js` (`OutputStream` and the `DEFPRINT` generators).
+//! [`OutputOptions`] holds the `format` options; [`print`] uses `OutputStream`'s defaults.
+
+mod options;
+mod unicode_narrow;
+
+pub use options::{Comments, OutputOptions};
 
 use ast::{is_basic_identifier, Comment, Data, DefKind, FuncKind, Key, MethodKind, N, SymKind};
 use std::cell::RefCell;
@@ -13,41 +18,52 @@ thread_local! {
     static PRIVATES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
 }
 
+/// `print_to_string(options)` with `OutputStream`'s default options.
 pub fn print(root: &N) -> String {
-    print_with(root, true)
+    print_impl(root, &OutputOptions::default(), false)
+}
+
+/// `print_to_string(options)` with the given format options.
+pub fn print_with(root: &N, opts: &OutputOptions) -> String {
+    print_impl(root, opts, false)
 }
 
 /// The string terser feeds to character frequency: `print_to_string()` with no
-/// options, which skips comments and shebangs.
+/// options (a read-only stream), which skips comments and shebangs.
 pub fn print_without_comments(root: &N) -> String {
-    print_with(root, false)
+    print_impl(root, &OutputOptions::default(), true)
 }
 
 /// terser `node.print_to_string()` on any node: as `print_without_comments`, but a
 /// statement's trailing `;` stays pending (only `AST_Toplevel` flushes it).
 pub fn print_fragment(root: &N) -> String {
     if matches!(root.data, Data::Toplevel { .. }) {
-        return print_with(root, false);
+        return print_impl(root, &OutputOptions::default(), true);
     }
-    let mut out = Out::new();
-    out.comments = false;
+    let mut out = Out::new(OutputOptions::default(), true);
     out.print_node(root, false);
-    out.buf
+    out.get()
 }
 
-fn print_with(root: &N, comments: bool) -> String {
-    let mut out = Out::new();
-    out.comments = comments;
+fn print_impl(root: &N, opts: &OutputOptions, readonly: bool) -> String {
+    let mut out = Out::new(opts.clone(), readonly);
     out.print_node(root, false);
-    out.print("");
-    out.buf
+    if !matches!(root.data, Data::Toplevel { .. }) {
+        out.print("");
+    }
+    out.get()
 }
 
 /// Print with mangled names. Keys are `Rc::as_ptr` of the symbol nodes.
 pub fn print_mangled(root: &N, map: HashMap<usize, String>, privates: HashMap<String, String>) -> String {
+    print_mangled_with(root, map, privates, &OutputOptions::default())
+}
+
+/// [`print_mangled`] with the given format options.
+pub fn print_mangled_with(root: &N, map: HashMap<usize, String>, privates: HashMap<String, String>, opts: &OutputOptions) -> String {
     MANGLED.with(|slot| *slot.borrow_mut() = map);
     PRIVATES.with(|slot| *slot.borrow_mut() = privates);
-    let out = print(root);
+    let out = print_with(root, opts);
     MANGLED.with(|slot| slot.borrow_mut().clear());
     PRIVATES.with(|slot| slot.borrow_mut().clear());
     out
@@ -67,16 +83,26 @@ fn mapped_name(node: &N, original: &str) -> String {
 }
 
 struct Out {
+    opts: OutputOptions,
+    /// `OutputStream()` without options: no comments, no shebang.
+    readonly: bool,
     buf: String,
     last: String,
     might_need_semicolon: bool,
     might_need_space: bool,
     need_space: bool,
+    need_newline_indented: bool,
+    /// `might_add_newline`: a byte offset into `buf`, 0 for none.
+    might_add_newline: usize,
+    /// `newline_insert`: a byte offset into `buf`.
+    newline_insert: Option<usize>,
+    indentation: f64,
+    /// `current_col`, in UTF-16 units.
+    current_col: usize,
     has_parens: bool,
     in_directive: bool,
     printed_lists: HashSet<u32>,
     printed_comments: HashSet<u32>,
-    comments: bool,
     /// Scope node whose body is inside `use asm`, if any.
     use_asm: Option<usize>,
     active_scope: Option<usize>,
@@ -84,18 +110,24 @@ struct Out {
 }
 
 impl Out {
-    fn new() -> Self {
+    fn new(opts: OutputOptions, readonly: bool) -> Self {
         Self {
+            opts,
+            readonly,
             buf: String::new(),
             last: String::new(),
             might_need_semicolon: false,
             might_need_space: false,
             need_space: false,
+            need_newline_indented: false,
+            might_add_newline: 0,
+            newline_insert: None,
+            indentation: 0.0,
+            current_col: 0,
             has_parens: false,
             in_directive: false,
             printed_lists: HashSet::new(),
             printed_comments: HashSet::new(),
-            comments: true,
             use_asm: None,
             active_scope: None,
             stack: Vec::new(),
@@ -147,7 +179,10 @@ impl Out {
 
     fn codegen(&mut self, node: &N) {
         match &node.data {
-            Data::Toplevel { body } => self.display_body(body, true, true),
+            Data::Toplevel { body } => {
+                self.display_body(body, true, true);
+                self.print("");
+            }
             Data::Directive { value, quote, units } => {
                 if value == "use asm" && self.use_asm.is_none() {
                     self.use_asm = self.active_scope;
@@ -165,7 +200,7 @@ impl Out {
                 self.semicolon();
             }
             Data::Empty => self.semicolon(),
-            Data::Block { body } => self.print_braced_stmts(body, false),
+            Data::Block { body } => self.print_braced(node, body, false),
             Data::Labeled { label, body } => {
                 self.print_node(label, false);
                 self.colon();
@@ -283,20 +318,22 @@ impl Out {
                 self.print(")");
                 self.space();
                 if body.is_empty() {
-                    self.print("{}");
+                    self.print_braced_empty(node);
                 } else {
-                    self.print("{");
-                    for (i, branch) in body.iter().enumerate() {
-                        self.print_node(branch, false);
-                        let has_body = match &branch.data {
-                            Data::Case { body, .. } | Data::Default { body } => !body.is_empty(),
-                            _ => false,
-                        };
-                        if i + 1 < body.len() && has_body {
-                            // newline is a no-op when beautify is off
+                    let last = body.len() - 1;
+                    self.with_block(|out| {
+                        for (i, branch) in body.iter().enumerate() {
+                            out.indent(true);
+                            out.print_node(branch, false);
+                            let has_body = match &branch.data {
+                                Data::Case { body, .. } | Data::Default { body } => !body.is_empty(),
+                                _ => false,
+                            };
+                            if i < last && has_body {
+                                out.newline();
+                            }
                         }
-                    }
-                    self.print("}");
+                    });
                 }
             }
             Data::Case { expr, body } => {
@@ -332,12 +369,12 @@ impl Out {
                     self.print(")");
                 }
                 self.space();
-                self.print_braced_node(body);
+                self.print_braced_block(node, body);
             }
             Data::Finally { body } => {
                 self.print("finally");
                 self.space();
-                self.print_braced_node(body);
+                self.print_braced_block(node, body);
             }
             Data::Defs { kind, defs, await_ } => {
                 let kw = match kind {
@@ -382,14 +419,14 @@ impl Out {
                     self.print_node(value, noin && contains_in(value));
                 }
             }
-            Data::Func { kind, name, args, body, async_, generator } => {
+            Data::Func { kind, .. } => {
                 if *kind == FuncKind::Arrow {
                     self.print_arrow(node);
                 } else {
                     // Methods pass `nokeyword` into `print_func` directly. Nested
                     // declarations inside a method still need the keyword.
                     let nokeyword = *kind == FuncKind::Accessor;
-                    self.print_func(*async_, *generator, name.as_ref(), args, body, nokeyword);
+                    self.print_func(node, nokeyword);
                 }
             }
             Data::Class { name, extends, props, .. } => {
@@ -424,11 +461,16 @@ impl Out {
                 if props.is_empty() {
                     self.print("{}");
                 } else {
-                    self.print("{");
-                    for prop in props {
-                        self.print_node(prop, false);
-                    }
-                    self.print("}");
+                    self.with_block(|out| {
+                        for (i, prop) in props.iter().enumerate() {
+                            if i > 0 {
+                                out.newline();
+                            }
+                            out.indent(false);
+                            out.print_node(prop, false);
+                        }
+                        out.newline();
+                    });
                 }
             }
             Data::Return { value } => {
@@ -545,15 +587,15 @@ impl Out {
             Data::False => self.print("false"),
             Data::Infinity => self.print("Infinity"),
             Data::Number { value, raw } => {
-                if self.use_asm.is_some() && !raw.is_empty() {
+                if (self.opts.keep_numbers || self.use_asm.is_some()) && !raw.is_empty() {
                     self.print(raw);
                 } else {
                     self.print(&make_num(*value));
                 }
             }
             Data::BigInt { value } => {
-                self.print(value);
-                self.print("n");
+                // `keep_numbers` prints `raw` in terser; the port keeps no BigInt raw.
+                self.print(&format!("{value}n"));
             }
             Data::String { value, quote, units } => self.print_js(value, units.as_deref(), Some(*quote), self.in_directive),
             Data::RegExp { source, flags } => self.print_regexp(node, source, flags),
@@ -580,16 +622,19 @@ impl Out {
             Data::Hole => {}
             Data::Object { props } => {
                 if props.is_empty() {
-                    self.print("{}");
+                    self.print_braced_empty(node);
                 } else {
-                    self.print("{");
-                    for (i, prop) in props.iter().enumerate() {
-                        if i > 0 {
-                            self.print(",");
+                    self.with_block(|out| {
+                        for (i, prop) in props.iter().enumerate() {
+                            if i > 0 {
+                                out.print(",");
+                                out.newline();
+                            }
+                            out.indent(false);
+                            out.print_node(prop, false);
                         }
-                        self.print_node(prop, false);
-                    }
-                    self.print("}");
+                        out.newline();
+                    });
                 }
             }
             Data::Prop { method, key, value, static_, private, generator, async_ } => {
@@ -627,7 +672,7 @@ impl Out {
             Data::StaticBlock { body } => {
                 self.print("static");
                 self.space();
-                self.print_braced_stmts(body, false);
+                self.print_braced(node, body, false);
             }
             Data::Spread { expr } => {
                 self.print("...");
@@ -651,6 +696,10 @@ impl Out {
                 for (i, e) in exprs.iter().enumerate() {
                     if i > 0 {
                         self.comma();
+                        if self.should_break() {
+                            self.newline();
+                            self.indent(false);
+                        }
                     }
                     self.print_node(e, false);
                 }
@@ -665,9 +714,9 @@ impl Out {
                     self.print_name(&mapped_private(prop));
                 } else {
                     let computed = if is_reserved(prop) {
-                        false
+                        self.opts.ie8
                     } else {
-                        !is_ident_string(prop)
+                        !is_identifier_string(prop, self.opts.ecma >= 2015.0 && !self.opts.safari10)
                     };
                     if *optional {
                         self.print("?.");
@@ -918,17 +967,20 @@ impl Out {
                     Some(ret) => self.print_node(ret, false),
                 }
             } else {
-                self.print_braced_stmts(body, false);
+                self.print_braced(node, body, false);
             }
         } else {
-            self.print_braced_stmts(body, false);
+            self.print_braced(node, body, false);
         }
         if needs {
             self.print(")");
         }
     }
 
-    fn print_func(&mut self, async_: bool, generator: bool, name: Option<&N>, args: &[N], body: &[N], nokeyword: bool) {
+    /// `AST_Lambda._do_print(output, nokeyword)`.
+    fn print_func(&mut self, func: &N, nokeyword: bool) {
+        let Data::Func { async_, generator, name, args, body, .. } = &func.data else { return };
+        let (async_, generator, name) = (*async_, *generator, name.as_ref());
         if !nokeyword {
             if async_ {
                 self.print("async");
@@ -962,7 +1014,7 @@ impl Out {
         }
         self.print(")");
         self.space();
-        self.print_braced_stmts(body, true);
+        self.print_braced(func, body, true);
     }
 
     fn print_prop(&mut self, node: &N, method: Option<MethodKind>, key: &Key, value: &N, static_: bool, private: bool, generator: bool, async_: bool) {
@@ -999,24 +1051,56 @@ impl Out {
                 self.print("#");
             }
             match key {
-                Key::Static { name, quote } => self.print_prop_name(name, *quote),
-                Key::Private(name) => self.print_prop_name(&mapped_private(name), None),
+                Key::Static { name, quote } => {
+                    self.print_prop_name(name, *quote);
+                }
+                Key::Private(name) => {
+                    self.print_prop_name(&mapped_private(name), None);
+                }
                 Key::Computed(expr) => {
                     self.print("[");
                     self.print_node(expr, false);
                     self.print("]");
                 }
             }
-            if let Data::Func { async_, generator, name, args, body, .. } = &value.data {
-                self.print_func(*async_, *generator, name.as_ref(), args, body, true);
+            if let Data::Func { .. } = &value.data {
+                self.print_func(value, true);
             } else {
                 self.print_node(value, false);
             }
             return;
         }
-        // key : value, with shorthand off
+        // AST_ObjectKeyVal
+        if let (true, Key::Static { name: key_name, quote }) = (self.opts.shorthand, key) {
+            let shown = |n: &N| match &n.data {
+                Data::Symbol { name, .. } => Some(mapped_name(n, name)),
+                _ => None,
+            };
+            if shown(value).is_some_and(|s| s == *key_name) && !is_reserved(key_name) {
+                if !self.print_prop_name(key_name, *quote) {
+                    self.colon();
+                    self.print_node(value, false);
+                }
+                return;
+            }
+            if let Data::DefaultAssign { left, right } = &value.data {
+                if shown(left).is_some_and(|s| s == *key_name) {
+                    if !self.print_prop_name(key_name, *quote) {
+                        self.colon();
+                        self.print_node(left, false);
+                    }
+                    self.space();
+                    self.print("=");
+                    self.space();
+                    self.print_node(right, false);
+                    return;
+                }
+            }
+        }
         match key {
-            Key::Static { name, quote } => self.print_prop_name(name, *quote),
+            Key::Static { name, quote } => {
+                self.print_prop_name(name, *quote);
+            }
             Key::Private(name) => {
                 self.print("#");
                 self.print_name(&mapped_private(name));
@@ -1031,20 +1115,33 @@ impl Out {
         self.print_node(value, false);
     }
 
-    fn print_prop_name(&mut self, key: &str, quote: Option<char>) {
+    /// `print_property_name`: returns whether the name can be a shorthand.
+    fn print_prop_name(&mut self, key: &str, quote: Option<char>) -> bool {
+        if self.opts.quote_keys {
+            self.print_string(key, None, false);
+            return false;
+        }
         if let Some(num) = numeric_key(key) {
-            self.print(&make_num(num));
-            return;
+            if self.opts.keep_numbers {
+                self.print(key);
+            } else {
+                self.print(&make_num(num));
+            }
+            return false;
         }
-        if is_reserved(key) {
-            self.print_name(key);
-            return;
-        }
-        if !is_basic_identifier(key) {
+        let print_string = if is_reserved(key) {
+            self.opts.ie8
+        } else if self.opts.ecma < 2015.0 || self.opts.safari10 {
+            !is_basic_identifier(key)
+        } else {
+            !is_identifier_string(key, true)
+        };
+        if print_string || (quote.is_some() && self.opts.keep_quoted_props) {
             self.print_string(key, quote, false);
-            return;
+            return false;
         }
         self.print_name(key);
+        true
     }
 
     fn print_import_names(&mut self, names: &[N]) {
@@ -1148,54 +1245,78 @@ impl Out {
 
     fn print_template_chars(&mut self, s: &str, units: Option<&[u16]>) {
         let encoded = match units {
-            Some(units) => encode_units(units, Some('`')),
-            None => encode_string(s, Some('`')),
+            Some(units) => encode_string(&self.opts, units, Some('`')),
+            None => encode_string(&self.opts, &s.encode_utf16().collect::<Vec<_>>(), Some('`')),
         };
-        let inner = if encoded.starts_with('`') && encoded.ends_with('`') && encoded.len() >= 2 {
-            encoded[1..encoded.len() - 1].replace("${", "\\${")
-        } else {
-            encoded.replace("${", "\\${")
-        };
-        self.print(&inner);
+        let encoded = encoded.replace("${", "\\${");
+        // `encoded.substr(1, encoded.length - 2)`
+        let inner = &encoded[1..encoded.len() - 1];
+        self.print(inner);
     }
 
     fn print_regexp(&mut self, node: &N, source: &str, flags: &str) {
+        static SLASH_SCRIPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        static STARTS_SCRIPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         let source = regexp_source_fix(source);
         let flags = sort_flags(flags);
-        let source = slash_script(&source);
-        if source.trim_start().to_ascii_lowercase().starts_with("script") && self.last.ends_with('<') {
+        // Avoid printing the end of a script tag (the first one only: no `g` flag).
+        let slash = SLASH_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)(<\s*/\s*script)").unwrap());
+        let source = slash.replacen(&source, 1, |c: &regex::Captures| c[1].replacen('/', "\\/", 1)).into_owned();
+        let starts = STARTS_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)^\s*script").unwrap());
+        if starts.is_match(&source) && self.last.ends_with('<') {
             self.print(" ");
         }
-        self.print("/");
-        self.print(&source);
-        self.print("/");
-        self.print(&flags);
+        let text = to_utf8(&self.opts, &format!("/{source}/{flags}"), false, true);
+        self.print(&text);
         if self.parent(0).is_some_and(|p| match &p.data {
-            Data::Binary { op, left, .. } => op.starts_with(|c: char| c.is_ascii_alphanumeric()) && Rc::ptr_eq(left, node),
+            Data::Binary { op, left, .. } => op.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && Rc::ptr_eq(left, node),
             _ => false,
         }) {
             self.print(" ");
         }
     }
 
+    /// `AST_SwitchBranch._do_print_body`.
     fn print_switch_body(&mut self, body: &[N]) {
+        self.newline();
         for stmt in body {
+            self.indent(false);
             self.print_node(stmt, false);
+            self.newline();
         }
     }
 
-    fn print_braced_stmts(&mut self, body: &[N], allow_directives: bool) {
+    /// `print_braced(self, output, allow_directives)`: `node` is the scope or block whose
+    /// `end` token holds the comments of an empty body.
+    fn print_braced(&mut self, node: &N, body: &[N], allow_directives: bool) {
         if body.is_empty() {
-            self.print("{}");
+            self.print_braced_empty(node);
             return;
         }
+        self.with_block(|out| out.display_body(body, false, allow_directives));
+    }
+
+    /// `print_braced_empty`.
+    fn print_braced_empty(&mut self, node: &N) {
         self.print("{");
-        self.display_body(body, false, allow_directives);
+        let col = self.next_indent();
+        self.with_indent(col, |out| out.append_comments_tail(node, true));
         self.print("}");
     }
 
-    fn print_braced_node(&mut self, node: &N) {
-        self.print_node(node, false);
+    /// `AST_Catch` and `AST_Finally` are blocks in terser; the port keeps the body as a
+    /// block node, printed without a `print` of its own.
+    fn print_braced_block(&mut self, node: &N, block: &N) {
+        match &block.data {
+            Data::Block { body } => {
+                if body.is_empty() {
+                    self.print_braced_empty(node);
+                } else {
+                    self.with_block(|out| out.display_body(body, false, false));
+                }
+            }
+            _ => self.print_node(block, false),
+        }
     }
 
     fn display_body(&mut self, body: &[N], toplevel: bool, allow_directives: bool) {
@@ -1209,9 +1330,13 @@ impl Out {
                 self.in_directive = false;
             }
             if !matches!(stmt.data, Data::Empty) {
+                self.indent(false);
                 self.print_node(stmt, false);
                 if !(i == last && toplevel) {
-                    // newline is a no-op
+                    self.newline();
+                    if toplevel {
+                        self.newline();
+                    }
                 }
             }
             if self.in_directive && matches!(&stmt.data, Data::Simple { body } if matches!(body.data, Data::String { .. })) {
@@ -1225,8 +1350,11 @@ impl Out {
         self.print_maybe_braced(body);
     }
 
+    /// `print_maybe_braced_body`.
     fn print_maybe_braced(&mut self, stat: &N) {
-        if matches!(stat.data, Data::Empty) {
+        if self.opts.braces {
+            self.make_block(stat);
+        } else if matches!(stat.data, Data::Empty) {
             self.force_semicolon();
         } else if (is_defs(stat) && !matches!(stat.data, Data::Defs { kind: DefKind::Var, .. }))
             || matches!(stat.data, Data::Class { stmt: true, .. })
@@ -1238,6 +1366,10 @@ impl Out {
     }
 
     fn make_then(&mut self, body: &N) {
+        if self.opts.braces || (self.opts.ie8 && matches!(body.data, Data::Do { .. })) {
+            self.make_block(body);
+            return;
+        }
         let mut b = body;
         loop {
             if let Data::If { alt, .. } = &b.data {
@@ -1261,48 +1393,84 @@ impl Out {
         } else if matches!(stmt.data, Data::Block { .. }) {
             self.print_node(stmt, false);
         } else {
-            self.print("{");
-            self.print_node(stmt, false);
-            self.print("}");
+            self.with_block(|out| {
+                out.indent(false);
+                out.print_node(stmt, false);
+                out.newline();
+            });
         }
     }
 
+    /* -----[ OutputStream ]----- */
+
     fn print(&mut self, s: &str) {
         let ch = first_unit(s);
-        if self.need_space {
-            self.need_space = false;
-            if let Some(c) = ch {
-                if !is_space_or_semi_closer(c) {
-                    self.append(" ");
-                }
+        if self.need_newline_indented && ch.is_some() {
+            self.need_newline_indented = false;
+            if ch != Some('\n') {
+                self.print("\n");
+                self.indent(false);
             }
         }
+        if self.need_space && ch.is_some() {
+            self.need_space = false;
+            if !ch.is_some_and(|c| js_space(c) || c == ';' || c == '}' || c == ')') {
+                self.space();
+            }
+        }
+        self.newline_insert = None;
         let prev = last_unit(&self.last);
         if self.might_need_semicolon {
             self.might_need_semicolon = false;
-            let need = match (prev, ch) {
-                (Some(':'), Some('}')) => true,
-                _ => ch.map(|c| c != ';' && c != '}').unwrap_or(true) && prev != Some(';'),
-            };
+            let need = (prev == Some(':') && ch == Some('}'))
+                || (ch.map_or(true, |c| c != ';' && c != '}') && prev != Some(';'));
             if need {
-                self.append(";");
-                self.might_need_space = false;
+                if self.opts.semicolons || ch.is_some_and(|c| "([+*/-,.`".contains(c)) {
+                    self.append(";");
+                    self.current_col += 1;
+                } else {
+                    self.ensure_line_len();
+                    if self.current_col > 0 {
+                        self.append("\n");
+                        self.current_col = 0;
+                    }
+                    if !s.is_empty() && s.chars().all(js_space) {
+                        // No semicolon printed: it may still be needed later.
+                        self.might_need_semicolon = true;
+                    }
+                }
+                if !self.opts.beautify {
+                    self.might_need_space = false;
+                }
             }
         }
         if self.might_need_space {
-            let prev_c = last_unit(&self.last);
-            if let (Some(p), Some(c)) = (prev_c, ch) {
+            if let (Some(p), Some(c)) = (prev, ch) {
                 if (ident_unit(p) && (ident_unit(c) || c == '\\'))
                     || (c == '/' && c == p)
                     || ((c == '+' || c == '-') && self.last == c.to_string())
                 {
                     self.append(" ");
+                    self.current_col += 1;
                 }
             }
             self.might_need_space = false;
         }
         self.append(s);
         self.has_parens = s.ends_with('(');
+        // `str.split(/\r?\n/)`: the first piece extends the column, the last starts one.
+        let mut pieces = s.split('\n');
+        let first = pieces.next().unwrap_or("");
+        let mut rest = None;
+        for piece in pieces {
+            rest = Some(piece);
+        }
+        let first = if rest.is_some() { first.strip_suffix('\r').unwrap_or(first) } else { first };
+        self.current_col += utf16_len(first);
+        if let Some(last_piece) = rest {
+            self.ensure_line_len();
+            self.current_col = utf16_len(last_piece);
+        }
         self.last = s.to_string();
     }
 
@@ -1310,12 +1478,96 @@ impl Out {
         self.buf.push_str(s);
     }
 
+    /// `ensure_line_len`, a no-op without `max_line_len`.
+    fn ensure_line_len(&mut self) {
+        let Some(max) = self.opts.max_line_len else { return };
+        if self.current_col as f64 > max && self.might_add_newline > 0 {
+            let at = self.might_add_newline;
+            self.buf.insert(at, '\n');
+            self.current_col = utf16_len(&self.buf[at + 1..]);
+        }
+        self.might_add_newline = 0;
+    }
+
+    fn get(&mut self) -> String {
+        if self.might_add_newline > 0 {
+            self.ensure_line_len();
+        }
+        std::mem::take(&mut self.buf)
+    }
+
     fn space(&mut self) {
-        self.might_need_space = true;
+        if self.opts.beautify {
+            self.print(" ");
+        } else {
+            self.might_need_space = true;
+        }
+    }
+
+    fn make_indent(&self, back: f64) -> String {
+        let n = self.opts.indent_start + self.indentation - back * self.opts.indent_level;
+        " ".repeat(if n > 0.0 { n as usize } else { 0 })
+    }
+
+    fn indent(&mut self, half: bool) {
+        if self.opts.beautify {
+            let s = self.make_indent(if half { 0.5 } else { 0.0 });
+            self.print(&s);
+        }
+    }
+
+    fn next_indent(&self) -> f64 {
+        self.indentation + self.opts.indent_level
+    }
+
+    fn with_indent<R>(&mut self, col: f64, cont: impl FnOnce(&mut Self) -> R) -> R {
+        if !self.opts.beautify {
+            return cont(self);
+        }
+        let save = self.indentation;
+        self.indentation = col;
+        let ret = cont(self);
+        self.indentation = save;
+        ret
+    }
+
+    fn newline(&mut self) {
+        if self.opts.beautify {
+            match self.newline_insert {
+                None => self.print("\n"),
+                Some(at) => {
+                    if self.buf.as_bytes().get(at) != Some(&b'\n') {
+                        self.buf.insert(at, '\n');
+                    }
+                    self.newline_insert = Some(at + 1);
+                }
+            }
+        } else if self.opts.max_line_len.is_some() {
+            self.ensure_line_len();
+            self.might_add_newline = self.buf.len();
+        }
+    }
+
+    fn with_block<R>(&mut self, cont: impl FnOnce(&mut Self) -> R) -> R {
+        self.print("{");
+        self.newline();
+        let col = self.next_indent();
+        let ret = self.with_indent(col, cont);
+        self.indent(false);
+        self.print("}");
+        ret
+    }
+
+    fn should_break(&self) -> bool {
+        self.opts.width != 0.0 && !self.opts.width.is_nan() && (self.current_col as f64 - self.indentation) >= self.opts.width
     }
 
     fn semicolon(&mut self) {
-        self.might_need_semicolon = true;
+        if self.opts.beautify {
+            self.print(";");
+        } else {
+            self.might_need_semicolon = true;
+        }
     }
 
     fn force_semicolon(&mut self) {
@@ -1334,7 +1586,8 @@ impl Out {
     }
 
     fn print_name(&mut self, name: &str) {
-        self.print(name);
+        let name = make_name(&self.opts, name);
+        self.print(&name);
     }
 
     fn print_string(&mut self, s: &str, quote: Option<char>, escape_directive: bool) {
@@ -1343,8 +1596,8 @@ impl Out {
 
     fn print_js(&mut self, s: &str, units: Option<&[u16]>, quote: Option<char>, escape_directive: bool) {
         let encoded = match units {
-            Some(units) => encode_units(units, quote),
-            None => encode_string(s, quote),
+            Some(units) => encode_string(&self.opts, units, quote),
+            None => encode_string(&self.opts, &s.encode_utf16().collect::<Vec<_>>(), quote),
         };
         if escape_directive && !encoded.contains('\\') {
             if !self.expect_directive() {
@@ -1376,39 +1629,64 @@ impl Out {
         self.last.chars().any(|c| matches!(c, 'x' | 'X' | 'a'..='f' | 'A'..='F' | '.' | ')'))
     }
 
+    /// `comment_filter`, with the `preserve_annotations` wrapper.
+    fn comment_filter(&self, c: &Comment) -> bool {
+        if self.opts.preserve_annotations && has_annotation(&c.value) {
+            return true;
+        }
+        match &self.opts.comments {
+            Comments::None => false,
+            Comments::Some => is_some_comments(c),
+            Comments::All => true,
+            Comments::Regex(re) => c.ty != "comment5" && re.is_match(&c.value),
+        }
+    }
+
+    /// `filter_comment`.
+    fn filter_comment(&self, value: &str) -> String {
+        let value = if self.opts.preserve_annotations { value.to_string() } else { strip_annotation(value) };
+        if value.chars().all(js_space) {
+            return String::new();
+        }
+        static SCRIPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let re = SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)(<\s*/\s*)(script)").unwrap());
+        re.replacen(&value, 1, "<\\/$2").into_owned()
+    }
+
     fn prepend_comments(&mut self, node: &N) {
-        if !self.comments {
+        if self.readonly {
             return;
         }
         let Some(start) = node.start.as_ref() else { return };
         let list_id = start.comments_id;
+        // There cannot be a newline between return/yield and its value.
         let keyword_value = exit_value(node).or_else(|| await_or_yield_expr(node));
-        if self.printed_lists.contains(&list_id) {
+        let mut comments = if self.printed_lists.contains(&list_id) {
             if keyword_value.is_none() {
                 return;
             }
-        }
-        let mut comments = start.comments_before.clone();
-        self.printed_lists.insert(list_id);
-        if keyword_value.is_some() {
-            if let Some(val) = keyword_value {
-                hoist_comments(val, &mut comments, &mut self.printed_lists, &mut self.printed_comments);
-            }
+            // `start.comments_before = []`
+            Vec::new()
+        } else {
+            self.printed_lists.insert(list_id);
+            start.comments_before.clone()
+        };
+        if let Some(val) = keyword_value {
+            hoist_comments(val, &mut comments, &mut self.printed_lists);
         }
         if self.buf.is_empty() {
-            if self.buf.is_empty() {
-                if let Some(first) = comments.first() {
-                    if first.ty == "comment5" && !self.printed_comments.contains(&first.id) {
-                        let shebang = comments.remove(0);
-                        self.print("#!");
-                        self.print(&shebang.value);
-                        self.print("\n");
-                        self.printed_comments.insert(shebang.id);
-                    }
-                }
+            if self.opts.shebang
+                && comments.first().is_some_and(|c| c.ty == "comment5" && !self.printed_comments.contains(&c.id))
+            {
+                let shebang = comments.remove(0);
+                self.print(&format!("#!{}\n", shebang.value));
+                self.indent(false);
+            }
+            if let Some(preamble) = self.opts.preamble.clone() {
+                self.print(&preamble_text(&preamble));
             }
         }
-        comments.retain(|c| keep_comment(c) && !self.printed_comments.contains(&c.id));
+        comments.retain(|c| self.comment_filter(c) && !self.printed_comments.contains(&c.id));
         if comments.is_empty() {
             return;
         }
@@ -1418,25 +1696,23 @@ impl Out {
             if !last_nlb {
                 if c.nlb {
                     self.print("\n");
+                    self.indent(false);
                     last_nlb = true;
                 } else if i > 0 {
                     self.space();
                 }
             }
             if matches!(c.ty, "comment1" | "comment3" | "comment4") {
-                let value = filter_comment(&c.value);
+                let value = self.filter_comment(&c.value);
                 if !value.is_empty() {
-                    self.print("//");
-                    self.print(&value);
-                    self.print("\n");
+                    self.print(&format!("//{value}\n"));
+                    self.indent(false);
                 }
                 last_nlb = true;
             } else if c.ty == "comment2" {
-                let value = filter_comment(&c.value);
+                let value = self.filter_comment(&c.value);
                 if !value.is_empty() {
-                    self.print("/*");
-                    self.print(&value);
-                    self.print("*/");
+                    self.print(&format!("/*{value}*/"));
                 }
                 last_nlb = false;
             }
@@ -1444,6 +1720,7 @@ impl Out {
         if !last_nlb {
             if start.nlb {
                 self.print("\n");
+                self.indent(false);
             } else {
                 self.space();
             }
@@ -1455,7 +1732,7 @@ impl Out {
     }
 
     fn append_comments_tail(&mut self, node: &N, tail: bool) {
-        if !self.comments {
+        if self.readonly || (matches!(self.opts.comments, Comments::None) && !self.opts.preserve_annotations) {
             return;
         }
         let Some(token) = node.end.as_ref() else { return };
@@ -1464,54 +1741,48 @@ impl Out {
         } else {
             (token.comments_after_id, &token.comments_after)
         };
-        if comments.is_empty() || self.printed_lists.contains(&list_id) {
+        if self.printed_lists.contains(&list_id) {
             return;
         }
-        let statement = is_statement(node);
-        if !statement && comments.iter().any(|c| matches!(c.ty, "comment1" | "comment3" | "comment4")) {
+        if !is_ast_statement(node) && comments.iter().any(|c| matches!(c.ty, "comment1" | "comment3" | "comment4")) {
             return;
         }
         self.printed_lists.insert(list_id);
-        let kept: Vec<_> = comments.iter().filter(|c| keep_comment(c) && !self.printed_comments.contains(&c.id)).cloned().collect();
+        let insert = self.buf.len();
+        let kept: Vec<_> = comments.iter().filter(|c| self.comment_filter(c)).cloned().collect();
         for (i, c) in kept.iter().enumerate() {
+            if self.printed_comments.contains(&c.id) {
+                continue;
+            }
             self.printed_comments.insert(c.id);
-            if c.nlb && (i > 0 || !has_nlb(&self.buf)) {
+            self.need_space = false;
+            if self.need_newline_indented {
                 self.print("\n");
+                self.indent(false);
+                self.need_newline_indented = false;
+            } else if c.nlb && (i > 0 || !has_nlb(&self.buf)) {
+                self.print("\n");
+                self.indent(false);
             } else if i > 0 || !tail {
                 self.space();
             }
             if matches!(c.ty, "comment1" | "comment3" | "comment4") {
-                let value = filter_comment(&c.value);
+                let value = self.filter_comment(&c.value);
                 if !value.is_empty() {
-                    self.print("//");
-                    self.print(&value);
+                    self.print(&format!("//{value}"));
                 }
+                self.need_newline_indented = true;
             } else if c.ty == "comment2" {
-                let value = filter_comment(&c.value);
+                let value = self.filter_comment(&c.value);
                 if !value.is_empty() {
-                    self.print("/*");
-                    self.print(&value);
-                    self.print("*/");
+                    self.print(&format!("/*{value}*/"));
                 }
+                self.need_space = true;
             }
         }
-    }
-}
-
-fn quote_of(key: &Key) -> &Option<char> {
-    match key {
-        Key::Static { quote, .. } => quote,
-        _ => {
-            const NONE: Option<char> = None;
-            &NONE
+        if self.buf.len() > insert {
+            self.newline_insert = Some(insert);
         }
-    }
-}
-
-fn key_quote(key: &Key) -> Option<char> {
-    match key {
-        Key::Static { quote, .. } => *quote,
-        _ => None,
     }
 }
 
@@ -1560,29 +1831,25 @@ fn await_or_yield_expr(n: &N) -> Option<&N> {
     }
 }
 
-fn hoist_comments(node: &N, into: &mut Vec<Comment>, lists: &mut HashSet<u32>, comments: &mut HashSet<u32>) {
+/// The `TreeWalker` in `prepend_comments` for a keyword with a value: the comments
+/// before each node on the value's leftmost path move before the keyword.
+fn hoist_comments(node: &N, into: &mut Vec<Comment>, lists: &mut HashSet<u32>) {
     let mut cur = node;
     loop {
         if let Some(start) = cur.start.as_ref() {
             if !lists.contains(&start.comments_id) {
                 lists.insert(start.comments_id);
-                for c in &start.comments_before {
-                    if !comments.contains(&c.id) {
-                        into.push(c.clone());
-                    }
-                }
+                into.extend(start.comments_before.iter().cloned());
             }
         }
         let next = match &cur.data {
             Data::Binary { left, .. }
             | Data::Assign { left, .. }
             | Data::DefaultAssign { left, .. }
-            | Data::Dot { expr: left, .. }
+            | Data::Dot { expr: left, private: false, .. }
             | Data::Sub { expr: left, .. }
-            | Data::Chain { expr: left }
-            | Data::Unary { expr: left, prefix: false, .. }
-            | Data::TaggedTemplate { tag: left, .. } => left,
-            Data::Call { expr, .. } => expr,
+            | Data::Unary { expr: left, prefix: false, .. } => left,
+            Data::Call { expr, is_new: false, .. } => expr,
             Data::Cond { cond, .. } => cond,
             Data::Seq { exprs } => match exprs.first() {
                 Some(e) => e,
@@ -1594,7 +1861,8 @@ fn hoist_comments(node: &N, into: &mut Vec<Comment>, lists: &mut HashSet<u32>, c
     }
 }
 
-fn keep_comment(c: &Comment) -> bool {
+/// `is_some_comments`.
+fn is_some_comments(c: &Comment) -> bool {
     if c.ty != "comment1" && c.ty != "comment2" {
         return false;
     }
@@ -1610,33 +1878,80 @@ fn keep_comment(c: &Comment) -> bool {
     i < b.len() && b[i] == b'!'
 }
 
-fn filter_comment(s: &str) -> String {
+fn annotation_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"[@#]__(PURE|INLINE|NOINLINE)__").unwrap())
+}
+
+/// `r_annotation.test(value)`.
+fn has_annotation(value: &str) -> bool {
+    annotation_re().is_match(value)
+}
+
+/// `value.replace(r_annotation, " ")`: the first annotation only.
+fn strip_annotation(value: &str) -> String {
+    annotation_re().replacen(value, 1, " ").into_owned()
+}
+
+/// `preamble.replace(/\r\n?|[\n  ]|\s*$/g, "\n")`.
+fn preamble_text(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    // Start of the trailing whitespace run that `\s*$` matches.
+    let mut tail = chars.len();
+    while tail > 0 && js_space(chars[tail - 1]) {
+        tail -= 1;
+    }
     let mut out = String::new();
-    let b = s.as_bytes();
     let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'@' || b[i] == b'#' {
-            let rest = &s[i..];
-            if rest.starts_with("@__PURE__") || rest.starts_with("#__PURE__")
-                || rest.starts_with("@__INLINE__") || rest.starts_with("#__INLINE__")
-                || rest.starts_with("@__NOINLINE__") || rest.starts_with("#__NOINLINE__")
-            {
-                let n = if rest.as_bytes().get(1) == Some(&b'_') { 0 } else { 0 };
-                let _ = n;
-                let len = if rest[1..].starts_with("__PURE__") { 9 } else if rest[1..].starts_with("__INLINE__") { 11 } else { 13 };
-                out.push(' ');
-                i += 1 + len;
-                continue;
-            }
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\r' {
+            out.push('\n');
+            i += if chars.get(i + 1) == Some(&'\n') { 2 } else { 1 };
+        } else if c == '\n' || c == '\u{2028}' || c == '\u{2029}' {
+            out.push('\n');
+            i += 1;
+        } else if i >= tail {
+            // `\s*$` takes the rest of the string.
+            out.push('\n');
+            i = chars.len();
+        } else {
+            out.push(c);
+            i += 1;
         }
-        let ch = s[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
     }
-    if out.trim().is_empty() {
-        return String::new();
-    }
-    out.replace("</script", "<\\/script").replace("</SCRIPT", "<\\/SCRIPT")
+    // The empty `\s*$` match at the end.
+    out.push('\n');
+    out
+}
+
+/// `/\s/` in JavaScript.
+fn js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
+            | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+    )
+}
+
+fn utf16_len(s: &str) -> usize {
+    s.chars().map(char::len_utf16).sum()
+}
+
+/// `node instanceof AST_Statement`: statements, blocks and every scope.
+fn is_ast_statement(n: &N) -> bool {
+    is_statement(n)
+        || matches!(
+            n.data,
+            Data::Toplevel { .. }
+                | Data::Func { .. }
+                | Data::Class { .. }
+                | Data::StaticBlock { .. }
+                | Data::Case { .. }
+                | Data::Default { .. }
+                | Data::Catch { .. }
+                | Data::Finally { .. }
+        )
 }
 
 fn has_nlb(buf: &str) -> bool {
@@ -1669,26 +1984,6 @@ fn ident_unit(c: char) -> bool {
 
 fn unicode_ident_start_or_cont(c: char) -> bool {
     c.is_ascii_alphanumeric() || (!c.is_ascii() && (unicode_ident::is_xid_continue(c) || c == '\u{200C}' || c == '\u{200D}'))
-}
-
-fn is_space_or_semi_closer(c: char) -> bool {
-    c.is_whitespace() || c == ';' || c == '}' || c == ')'
-}
-
-fn is_ident_string(s: &str) -> bool {
-    if is_basic_identifier(s) {
-        return true;
-    }
-    // Roundtrip ecma is 5, so a non-BMP character is not an identifier.
-    if s.chars().any(|c| (c as u32) > 0xFFFF) {
-        return false;
-    }
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else { return false };
-    if !(unicode_ident::is_xid_start(first) || first == '$' || first == '_') {
-        return false;
-    }
-    chars.all(|c| unicode_ident::is_xid_continue(c) || c == '$' || c == '\u{200C}' || c == '\u{200D}')
 }
 
 fn is_reserved(w: &str) -> bool {
@@ -1768,13 +2063,27 @@ fn needs_parens(out: &Out, node: &N) -> bool {
             if !out.has_parens && first_in_statement(out) {
                 return true;
             }
+            if out.opts.webkit && matches!(&p.data, Data::Dot { expr, .. } | Data::Sub { expr, .. } if Rc::ptr_eq(expr, node)) {
+                return true;
+            }
+            if out.opts.wrap_iife && matches!(&p.data, Data::Call { expr, .. } if Rc::ptr_eq(expr, node)) {
+                return true;
+            }
+            if out.opts.wrap_func_args && is_call_arg(p, node) {
+                return true;
+            }
             false
         }
-        Data::Func { kind: FuncKind::Arrow, .. } => match &p.data {
-            Data::Dot { expr, .. } | Data::Sub { expr, .. } if Rc::ptr_eq(expr, node) => true,
-            Data::Cond { cond, .. } if Rc::ptr_eq(cond, node) => true,
-            _ => false,
-        },
+        Data::Func { kind: FuncKind::Arrow, .. } => {
+            if out.opts.wrap_func_args && is_call_arg(p, node) {
+                return true;
+            }
+            match &p.data {
+                Data::Dot { expr, .. } | Data::Sub { expr, .. } if Rc::ptr_eq(expr, node) => true,
+                Data::Cond { cond, .. } if Rc::ptr_eq(cond, node) => true,
+                _ => false,
+            }
+        }
         Data::Object { .. } => !out.has_parens && first_in_statement(out),
         Data::Class { stmt: false, .. } => first_in_statement(out),
         Data::Number { value, .. }
@@ -1793,6 +2102,7 @@ fn needs_parens(out: &Out, node: &N) -> bool {
         Data::Await { .. } => match &p.data {
             Data::Dot { expr, .. } | Data::Sub { expr, .. } | Data::Call { expr, .. } if Rc::ptr_eq(expr, node) => true,
             Data::Binary { op, left, .. } if op == "**" && Rc::ptr_eq(left, node) => true,
+            Data::Unary { prefix: true, .. } => out.opts.safari10,
             _ => false,
         },
         Data::Seq { .. } => matches!(
@@ -1901,6 +2211,11 @@ fn needs_parens(out: &Out, node: &N) -> bool {
         }
         _ => false,
     }
+}
+
+/// `p instanceof AST_Call && p.args.includes(node)`.
+fn is_call_arg(p: &N, node: &N) -> bool {
+    matches!(&p.data, Data::Call { args, .. } if args.iter().any(|a| Rc::ptr_eq(a, node)))
 }
 
 fn is_prop_property(p: &N, node: &N) -> bool {
@@ -2187,204 +2502,217 @@ fn best_of(cands: Vec<String>) -> String {
     cands.into_iter().min_by_key(|s| s.len()).unwrap_or_else(|| "0".into())
 }
 
-fn encode_units(units: &[u16], quote: Option<char>) -> String {
-    let mut dq = 0i32;
-    let mut sq = 0i32;
-    let mut body = String::new();
+fn is_high(u: u16) -> bool {
+    (0xD800..=0xDBFF).contains(&u)
+}
+
+fn is_low(u: u16) -> bool {
+    (0xDC00..=0xDFFF).contains(&u)
+}
+
+fn push_ascii(out: &mut Vec<u16>, s: &str) {
+    out.extend(s.bytes().map(u16::from));
+}
+
+/// `to_utf8(str, identifier, regexp)` on UTF-16 units. The result has no lone surrogates.
+fn to_utf8_units(opts: &OutputOptions, units: &[u16], identifier: bool, regexp: bool) -> Vec<u16> {
+    let mut out = Vec::with_capacity(units.len());
     let mut i = 0;
+    if opts.ascii_only {
+        let braces = opts.ecma >= 2015.0 && !opts.safari10 && !regexp;
+        while i < units.len() {
+            let u = units[i];
+            if braces && is_high(u) && i + 1 < units.len() && is_low(units[i + 1]) {
+                let cp = 0x10000 + ((u32::from(u) - 0xD800) << 10) + (u32::from(units[i + 1]) - 0xDC00);
+                push_ascii(&mut out, &format!("\\u{{{cp:x}}}"));
+                i += 2;
+                continue;
+            }
+            if u <= 0x1f || u >= 0x7f {
+                let hex = format!("{u:x}");
+                if hex.len() <= 2 && !identifier {
+                    push_ascii(&mut out, &format!("\\x{u:02x}"));
+                } else {
+                    push_ascii(&mut out, &format!("\\u{u:04x}"));
+                }
+            } else {
+                out.push(u);
+            }
+            i += 1;
+        }
+        return out;
+    }
     while i < units.len() {
         let u = units[i];
-        if (0xD800..=0xDBFF).contains(&u) && i + 1 < units.len() && (0xDC00..=0xDFFF).contains(&units[i + 1]) {
-            let cp = 0x10000 + (((u as u32) - 0xD800) << 10) + ((units[i + 1] as u32) - 0xDC00);
-            if let Some(c) = char::from_u32(cp) {
-                body.push(c);
-            }
+        if is_high(u) && i + 1 < units.len() && is_low(units[i + 1]) {
+            out.push(u);
+            out.push(units[i + 1]);
             i += 2;
             continue;
         }
-        if (0xD800..=0xDFFF).contains(&u) {
-            body.push_str(&format!("\\u{u:04x}"));
-            i += 1;
-            continue;
+        if is_high(u) || is_low(u) {
+            push_ascii(&mut out, &format!("\\u{u:x}"));
+        } else {
+            out.push(u);
         }
-        let c = char::from_u32(u as u32).unwrap_or('\u{FFFD}');
-        push_escaped(c, &mut body, &mut dq, &mut sq, units.get(i + 1).copied());
         i += 1;
     }
-    wrap_quote(body, quote, dq, sq)
+    out
 }
 
-fn push_escaped(c: char, body: &mut String, dq: &mut i32, sq: &mut i32, next: Option<u16>) {
-    match c {
-        '"' => {
-            *dq += 1;
-            body.push('"');
-        }
-        '\'' => {
-            *sq += 1;
-            body.push('\'');
-        }
-        '\\' => body.push_str("\\\\"),
-        '\n' => body.push_str("\\n"),
-        '\r' => body.push_str("\\r"),
-        '\t' => body.push_str("\\t"),
-        '\u{0008}' => body.push_str("\\b"),
-        '\u{000c}' => body.push_str("\\f"),
-        '\u{000b}' => body.push_str("\\v"),
-        '\u{2028}' => body.push_str("\\u2028"),
-        '\u{2029}' => body.push_str("\\u2029"),
-        '\u{feff}' => body.push_str("\\ufeff"),
-        '\0' => {
-            if next.is_some_and(|n| (b'0'..=b'9').contains(&(n as u8))) {
-                body.push_str("\\x00");
-            } else {
-                body.push_str("\\0");
-            }
-        }
-        c => body.push(c),
+fn to_utf8(opts: &OutputOptions, s: &str, identifier: bool, regexp: bool) -> String {
+    if !opts.ascii_only {
+        return s.to_string();
     }
+    let units: Vec<u16> = s.encode_utf16().collect();
+    String::from_utf16_lossy(&to_utf8_units(opts, &units, identifier, regexp))
 }
 
-fn wrap_quote(body: String, quote: Option<char>, dq: i32, sq: i32) -> String {
-    let quoted = if quote == Some('`') {
-        format!("`{}`", body.replace('`', "\\`"))
-    } else if dq > sq {
-        format!("'{}'", body.replace('\'', "\\'"))
-    } else {
-        format!("\"{}\"", body.replace('"', "\\\""))
-    };
-    inline_script(&quoted)
-}
-
-fn encode_string(s: &str, quote: Option<char>) -> String {
+/// `make_string(str, quote)`.
+fn make_string(opts: &OutputOptions, units: &[u16], quote: Option<char>) -> String {
     let mut dq = 0i32;
     let mut sq = 0i32;
-    let mut body = String::new();
-    let chars: Vec<char> = s.chars().collect();
-    for (i, c) in chars.iter().copied().enumerate() {
-        match c {
-            '"' => {
+    let mut body: Vec<u16> = Vec::with_capacity(units.len() + 2);
+    for (i, &u) in units.iter().enumerate() {
+        match u {
+            0x22 => {
                 dq += 1;
-                body.push('"');
+                body.push(u);
             }
-            '\'' => {
+            0x27 => {
                 sq += 1;
-                body.push('\'');
+                body.push(u);
             }
-            '\\' => body.push_str("\\\\"),
-            '\n' => body.push_str("\\n"),
-            '\r' => body.push_str("\\r"),
-            '\t' => body.push_str("\\t"),
-            '\u{0008}' => body.push_str("\\b"),
-            '\u{000c}' => body.push_str("\\f"),
-            '\u{000b}' => body.push_str("\\v"),
-            '\u{2028}' => body.push_str("\\u2028"),
-            '\u{2029}' => body.push_str("\\u2029"),
-            '\u{feff}' => body.push_str("\\ufeff"),
-            '\0' => {
-                if chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()) {
-                    body.push_str("\\x00");
-                } else {
-                    body.push_str("\\0");
-                }
+            0x5c => push_ascii(&mut body, "\\\\"),
+            0x0a => push_ascii(&mut body, "\\n"),
+            0x0d => push_ascii(&mut body, "\\r"),
+            0x09 => push_ascii(&mut body, "\\t"),
+            0x08 => push_ascii(&mut body, "\\b"),
+            0x0c => push_ascii(&mut body, "\\f"),
+            0x0b => push_ascii(&mut body, if opts.ie8 { "\\x0B" } else { "\\v" }),
+            0x2028 => push_ascii(&mut body, "\\u2028"),
+            0x2029 => push_ascii(&mut body, "\\u2029"),
+            0xfeff => push_ascii(&mut body, "\\ufeff"),
+            0 => {
+                let digit = units.get(i + 1).is_some_and(|n| (0x30..=0x39).contains(n));
+                push_ascii(&mut body, if digit { "\\x00" } else { "\\0" });
             }
-        c => body.push(c),
+            _ => body.push(u),
         }
     }
-    let quoted = if quote == Some('`') {
-        format!("`{}`", body.replace('`', "\\`"))
-    } else if dq > sq {
-        format!("'{}'", body.replace('\'', "\\'"))
-    } else {
-        format!("\"{}\"", body.replace('"', "\\\""))
+    let body = String::from_utf16_lossy(&to_utf8_units(opts, &body, false, false));
+    let single = || format!("'{}'", body.replace('\'', "\\'"));
+    let double = || format!("\"{}\"", body.replace('"', "\\\""));
+    if quote == Some('`') {
+        return format!("`{}`", body.replace('`', "\\`"));
+    }
+    match opts.quote_style {
+        1 => single(),
+        2 => double(),
+        3 => {
+            if quote == Some('\'') {
+                single()
+            } else {
+                double()
+            }
+        }
+        _ => {
+            if dq > sq {
+                single()
+            } else {
+                double()
+            }
+        }
+    }
+}
+
+/// `encode_string(str, quote)`.
+fn encode_string(opts: &OutputOptions, units: &[u16], quote: Option<char>) -> String {
+    let ret = make_string(opts, units, quote);
+    if !opts.inline_script {
+        return ret;
+    }
+    static SCRIPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)</(script)([>/\t\n\x0c\r ])").unwrap());
+    let ret = re.replace_all(&ret, "<\\/$1$2");
+    ret.replace("<!--", "\\x3c!--").replace("-->", "--\\x3e")
+}
+
+/// `make_name(name)`: `ident_to_utf8(name, true)`.
+fn make_name(opts: &OutputOptions, name: &str) -> String {
+    if opts.ascii_only {
+        return to_utf8(opts, name, true, false);
+    }
+    // `re_high_identifier`: not only Latin-1, and ID_Start ID_Continue*.
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else { return name.to_string() };
+    if name.chars().all(|c| (c as u32) <= 0xff)
+        || !unicode_ident::is_xid_start(first)
+        || !chars.all(unicode_ident::is_xid_continue)
+    {
+        return name.to_string();
+    }
+    // Escape identifier characters from Unicode versions after terser's tables.
+    let escape = |c: char| {
+        let cp = c as u32;
+        if cp <= 0xffff {
+            format!("\\u{cp:04x}")
+        } else {
+            format!("\\u{{{cp:x}}}")
+        }
     };
-    inline_script(&quoted)
-}
-
-fn inline_script(s: &str) -> String {
-    let out = replace_script_close(s);
-    let out = out.replace("<!--", "\\x3c!--");
-    out.replace("-->", "--\\x3e")
-}
-
-fn replace_script_close(s: &str) -> String {
-    let lower = s.to_ascii_lowercase();
     let mut out = String::new();
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            let rest = &lower[i..];
-            if let Some(end) = match_script_close(rest) {
-                out.push_str("<\\/");
-                out.push_str(&s[i + 2..i + 2 + "script".len()]);
-                out.push_str(&s[i + end..i + end]);
-                // match_script_close returns the index of the char after "script"
-                let after = i + 2 + 6;
-                out.push(s[after..].chars().next().unwrap_or(' '));
-                i = after + s[after..].chars().next().map(|c| c.len_utf8()).unwrap_or(0);
-                continue;
-            }
+    for (i, c) in name.chars().enumerate() {
+        let newer = if i == 0 {
+            (unicode_ident::is_xid_start(c) || c == '_' || c == '$') && !narrow_start(c)
+        } else {
+            ident_unit(c) && !narrow_continue(c)
+        };
+        if newer {
+            out.push_str(&escape(c));
+        } else {
+            out.push(c);
         }
-        let ch = s[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
     }
     out
 }
 
-fn match_script_close(rest: &str) -> Option<usize> {
-    // </script followed by > / tab newline formfeed cr space, case insensitive
-    let b = rest.as_bytes();
-    if b.len() < 8 || b[0] != b'<' || b[1] != b'/' {
-        return None;
-    }
-    if &rest[2..8].to_ascii_lowercase() != "script" {
-        return None;
-    }
-    let n = rest[8..].chars().next()?;
-    if matches!(n, '>' | '/' | '\t' | '\n' | '\u{000c}' | '\r' | ' ') {
-        Some(8)
-    } else {
-        None
-    }
+fn in_ranges(table: &[(u32, u32)], c: char) -> bool {
+    let cp = c as u32;
+    table
+        .binary_search_by(|&(lo, hi)| {
+            if hi < cp {
+                std::cmp::Ordering::Less
+            } else if lo > cp {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
 }
 
-fn slash_script(source: &str) -> String {
-    let lower = source.to_ascii_lowercase();
-    let mut out = String::new();
-    let b = source.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'<' {
-            let rest = &lower[i..];
-            let rb = rest.as_bytes();
-            let mut j = 1;
-            while j < rb.len() && rb[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < rb.len() && rb[j] == b'/' {
-                let slash = j;
-                j += 1;
-                while j < rb.len() && rb[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if rest[j..].starts_with("script") {
-                    out.push_str(&source[i..i + slash]);
-                    out.push('\\');
-                    out.push('/');
-                    let end = i + j + "script".len();
-                    out.push_str(&source[i + slash + 1..end]);
-                    i = end;
-                    continue;
-                }
-            }
-        }
-        let ch = source[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+/// `is_identifier_start`: terser's Unicode 8.0 `ID_Start` (with `$` and `_`).
+fn narrow_start(c: char) -> bool {
+    in_ranges(unicode_narrow::ID_START, c)
+}
+
+/// `is_identifier_char`: terser's Unicode 8.0 `ID_Continue` (with `$`, `_`, ZWNJ, ZWJ).
+fn narrow_continue(c: char) -> bool {
+    in_ranges(unicode_narrow::ID_CONTINUE, c)
+}
+
+/// `is_identifier_string(str, allow_surrogates)`.
+fn is_identifier_string(s: &str, allow_surrogates: bool) -> bool {
+    if is_basic_identifier(s) {
+        return true;
     }
-    out
+    if !allow_surrogates && s.chars().any(|c| (c as u32) > 0xFFFF) {
+        return false;
+    }
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else { return false };
+    narrow_start(first) && chars.all(narrow_continue)
 }
 
 fn regexp_source_fix(source: &str) -> String {

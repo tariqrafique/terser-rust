@@ -98,12 +98,13 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     let ast = parser::parse(src).map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;
     let resolved = resolve_options(opts.as_value());
     let ast = compress::compress(&ast, &resolved);
+    let format = codegen::OutputOptions::from_minify(opts.as_value());
     let code = if mangle_on(opts) {
         let (map, privates) = scope::mangle_map_with(&ast, &mangle_options(&resolved))
             .map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;
-        codegen::print_mangled(&ast, map, privates)
+        codegen::print_mangled_with(&ast, map, privates, &format)
     } else {
-        codegen::print(&ast)
+        codegen::print_with(&ast, &format)
     };
     Ok(Output { code })
 }
