@@ -125,6 +125,13 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     ast::reset_ids();
     let ast = parser::parse(src).map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;
     let resolved = resolve_options(opts.as_value());
+    // test/compress.js: `rename` runs `expand_names` before compress. Public
+    // `minify()` has it behind `if (0 && options.rename)`.
+    let ast = if opts.pipeline() == Pipeline::CompressTest && resolved.get("rename").is_some_and(truthy) {
+        scope::expand_names(&ast, &mangle_options(&resolved)).map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?
+    } else {
+        ast
+    };
     let ast = compress::compress(&ast, &resolved);
     let code = if mangle_on(opts) {
         let (map, privates) = scope::mangle_map_with(&ast, &mangle_options(&resolved))

@@ -41,6 +41,13 @@ struct Scope {
     cname: i32,
 }
 
+/// terser `expand_names` walk: an `AST_Scope` node (its variables) or an
+/// `AST_SymbolCatch` (its definition), in tree order.
+enum RenameEvent {
+    Scope(usize),
+    Catch(N),
+}
+
 enum LabelEvent {
     Enter,
     Label(N),
@@ -57,6 +64,7 @@ struct Analyzer {
     label_nodes: Vec<N>,
     label_ref_nodes: Vec<N>,
     label_events: Vec<LabelEvent>,
+    rename_events: Vec<RenameEvent>,
     label_refs: HashMap<usize, usize>,
     refs: Vec<(N, usize)>,
     error: Option<ScopeError>,
@@ -232,6 +240,96 @@ pub fn mangle_map_with(root: &N, opts: &MangleOptions) -> Result<(HashMap<usize,
     Ok((map, privates))
 }
 
+/// terser `AST_Toplevel.expand_names` after `figure_out_scope` (the
+/// `rename` option of the compress tests): every function-level variable and
+/// catch parameter that may be mangled gets the next `nth_identifier` name in
+/// one sequence over the whole tree, before compress. Block-scoped
+/// declarations other than catch parameters keep their names.
+pub fn expand_names(root: &N, opts: &MangleOptions) -> Result<N, ScopeError> {
+    let mut a = Analyzer::new();
+    a.opts = opts.clone();
+    a.scopes[0].strict = opts.module;
+    a.walk(root);
+    if let Some(err) = a.error.clone() {
+        return Err(err);
+    }
+    a.resolve_refs();
+    a.enclose_redefined_catches();
+    if opts.ie8 || opts.safari10 {
+        a.rebind_catches();
+    }
+    if opts.safari10 {
+        a.enclose_for_scopes();
+    }
+    let freq = Freq::new(opts.nth_identifier.clone());
+    let events = std::mem::take(&mut a.rename_events);
+    let mut visit: Vec<usize> = Vec::new();
+    let mut globals: Vec<usize> = a.globals.values().copied().collect();
+    globals.sort_unstable();
+    visit.extend(globals);
+    for event in &events {
+        match event {
+            RenameEvent::Scope(id) => visit.extend(a.scopes[*id].vars_order.iter().copied()),
+            RenameEvent::Catch(n) => {
+                if let Some(&id) = a.node_def.get(&(Rc::as_ptr(n) as usize)) {
+                    visit.push(id);
+                }
+            }
+        }
+    }
+    // terser `find_colliding_names`.
+    let cache = opts.cache.clone();
+    let mut avoid: HashSet<String> = opts.reserved.clone();
+    avoid.insert("arguments".into());
+    for &id in &visit {
+        let d = &a.defs[id];
+        if let Some(cached) = cache.as_ref().filter(|_| d.global).and_then(|c| c.get(&d.name)) {
+            avoid.insert(cached.clone());
+        } else if a.unmangleable(id) {
+            avoid.insert(d.name.clone());
+        }
+    }
+    let originals: Vec<String> = a.defs.iter().map(|d| d.name.clone()).collect();
+    let mut cname = 0i32;
+    for id in visit {
+        if a.defs[id].global && cache.is_some() {
+            continue;
+        }
+        if a.unmangleable(id) || a.reserved(&a.defs[id].name) {
+            continue;
+        }
+        let name = match a.redefined_catch(id) {
+            Some(redef) => a.defs[redef].name.clone(),
+            None => loop {
+                let name = freq.get(cname);
+                cname += 1;
+                if !avoid.contains(&name) && !is_reserved(&name) {
+                    break name;
+                }
+            },
+        };
+        a.defs[id].name = name;
+    }
+    let mut map: HashMap<usize, String> = HashMap::new();
+    for (ptr, id) in &a.node_def {
+        if a.defs[*id].name != originals[*id] {
+            map.insert(*ptr, a.defs[*id].name.clone());
+        }
+    }
+    fn rename(n: &N, map: &HashMap<usize, String>) -> N {
+        if let Data::Symbol { kind, quote, .. } = &n.data {
+            if let Some(name) = map.get(&(Rc::as_ptr(n) as usize)) {
+                return n.rebuild(Data::Symbol { name: name.clone(), kind: *kind, quote: *quote });
+            }
+        }
+        ast::map_children(n, &mut |c| rename(c, map))
+    }
+    if map.is_empty() {
+        return Ok(Rc::clone(root));
+    }
+    Ok(rename(root, &map))
+}
+
 impl Analyzer {
     fn new() -> Self {
         let top = Scope {
@@ -258,6 +356,7 @@ impl Analyzer {
             label_nodes: Vec::new(),
             label_ref_nodes: Vec::new(),
             label_events: Vec::new(),
+            rename_events: vec![RenameEvent::Scope(0)],
             label_refs: HashMap::new(),
             refs: Vec::new(),
             error: None,
@@ -400,6 +499,7 @@ impl Analyzer {
         });
         self.cur = id;
         if func {
+            self.rename_events.push(RenameEvent::Scope(id));
             self.fn_scope = id;
             if !matches_arrow_scope() {
                 // arguments is installed by walk_func when it is not an arrow
@@ -719,6 +819,7 @@ impl Analyzer {
                 let _ = self.define(where_, n, name, *kind);
                 if *kind == SymKind::Catch {
                     self.catch_syms.push((Rc::clone(n), where_));
+                    self.rename_events.push(RenameEvent::Catch(Rc::clone(n)));
                 }
             }
             Data::DefaultAssign { left, right } | Data::Assign { left, right, .. } => {
