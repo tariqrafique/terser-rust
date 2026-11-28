@@ -795,6 +795,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdBi
     let mut cx = Cx {
         opts,
         frames: vec![HashMap::default()],
+        asm_frame: None,
         in_bool: false,
         eq_cmp: false,
         keep_block: false,
@@ -900,6 +901,8 @@ fn check_ids(stage: &str, root: &N) {
 struct Cx {
     opts: Opts,
     frames: Vec<HashMap<String, usize>>,
+    /// The frame that holds `use asm` (`lookup("use asm")`, asked on every node).
+    asm_frame: Option<usize>,
     in_bool: bool,
     eq_cmp: bool,
     keep_block: bool,
@@ -1088,6 +1091,9 @@ impl Cx {
             Data::Directive { value, .. } => {
                 if self.lookup(value).is_none() {
                     self.frames.last_mut().unwrap().insert(value.clone(), ptr);
+                    if value == "use asm" {
+                        self.asm_frame = Some(self.frames.len() - 1);
+                    }
                 }
                 Enter::None
             }
@@ -1109,6 +1115,9 @@ impl Cx {
         match entered {
             Enter::Scope => {
                 self.frames.pop();
+                if self.asm_frame.is_some_and(|i| i >= self.frames.len()) {
+                    self.asm_frame = None;
+                }
                 self.locals.pop();
                 self.consts.pop();
             }
@@ -1132,7 +1141,7 @@ impl Cx {
     /// terser `has_directive("use asm")`: a directive seen on the way down, or one at the
     /// head of the scope that is `self()` (its body is not walked yet when it is optimized).
     fn in_asm(&self) -> bool {
-        self.lookup("use asm").is_some() || self.parents.last().is_some_and(|n| scope_has_directive(n, "use asm"))
+        self.asm_frame.is_some() || self.parents.last().is_some_and(|n| scope_has_directive(n, "use asm"))
     }
 
     fn drop_directive(&self, value: &str, ptr: usize) -> bool {
