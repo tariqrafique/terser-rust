@@ -266,7 +266,9 @@ function readTest(text, name, labeled) {
 
 function fixtureJson(test) {
     const compress = toTaggedJson(test.options) || {};
-    if (!Object.prototype.hasOwnProperty.call(test.options, "defaults")) {
+    // test/compress.js: `false_by_default: options.defaults === undefined ? true : !options.defaults`.
+    // `defaults: undefined` set by the test is lost in JSON, so it is written as `false` too.
+    if (test.options.defaults === undefined) {
         compress.defaults = false;
     }
     let mangle = false;

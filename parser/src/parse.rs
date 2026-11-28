@@ -1706,7 +1706,13 @@ impl Parser {
             _ => return Err(self.unexpected(start)),
         };
         self.bump()?;
-        Ok(self.mk(node, start, start))
+        let is_string = matches!(node, Data::String { .. });
+        let node = self.mk(node, start, start);
+        // terser `as_atom_node`: `annotate(ret)` for a string.
+        if is_string {
+            self.annotate(&node, node.start.as_ref());
+        }
+        Ok(node)
     }
 
     fn new_expr(&mut self, allow_calls: bool) -> Result<N, ParseError> {
@@ -1797,10 +1803,14 @@ impl Parser {
     /// port's nodes start at their own operator token.
     fn subscripts_from(&mut self, expr: N, allow_calls: bool, is_chain: bool, head: Option<ast::Tok>) -> Result<N, ParseError> {
         let mut expr = expr;
+        // terser `annotate(subscripts(new AST_Dot / AST_Sub ...))`: the last node of a
+        // chain with a member access gets the head token's annotation.
+        let mut member = false;
         loop {
             if allow_calls && self.is("operator", Some("<")) {
                 self.typescript_skip_type_parameters_before_call()?;
             }
+            member |= self.is("punc", Some(".")) || self.is("punc", Some("["));
             if self.is("punc", Some(".")) || self.is("punc", Some("[")) || (allow_calls && self.is("punc", Some("("))) || self.is("punc", Some("?.")) || self.is("template_head", None)
             {
                 if self.is("template_head", None) {
@@ -1822,6 +1832,9 @@ impl Parser {
             } else {
                 break;
             }
+        }
+        if member {
+            self.annotate(&expr, head.as_ref());
         }
         Ok(expr)
     }
@@ -1992,6 +2005,8 @@ impl Parser {
             }
             if let Some(prop) = self.method_or_key(false)? {
                 if !std::mem::take(&mut self.ts_ellide) {
+                    // terser `object_or_destructuring_`: `annotate(kv)` and the accessors' `annotate`.
+                    self.annotate(&prop, prop.start.as_ref());
                     props.push(prop);
                 }
                 continue;
@@ -2008,11 +2023,13 @@ impl Parser {
                 Some(name) => Key::Static { name, quote },
                 None => return Err(self.unexpected(prop_start)),
             };
-            props.push(self.mk(
+            let prop = self.mk(
                 Data::Prop { method: None, key, value, static_: false, private: false, generator: false, async_: false },
                 prop_start,
                 self.prev.unwrap_or(prop_start),
-            ));
+            );
+            self.annotate(&prop, prop.start.as_ref());
+            props.push(prop);
         }
         self.expect_punc("}")?;
         Ok(self.mk(Data::Object { props }, start, self.prev.unwrap_or(start)))
@@ -2309,6 +2326,8 @@ impl Parser {
         while !self.is("punc", Some("}")) && !self.is("eof", None) {
             if let Some(prop) = self.method_or_key(true)? {
                 if !std::mem::take(&mut self.ts_ellide) {
+                    // terser `class_`: methods, accessors and class properties are annotated.
+                    self.annotate(&prop, prop.start.as_ref());
                     props.push(prop);
                 }
             } else {
