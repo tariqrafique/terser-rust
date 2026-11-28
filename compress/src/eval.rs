@@ -125,6 +125,9 @@ fn opt_table(n: &N, cx: &Cx) -> Option<N> {
         Data::Symbol { kind: SymKind::Ref, .. } => return rewrite_global(n, cx),
         // terser `def_optimize(AST_Boolean)`.
         Data::True | Data::False => return fold_bool(n, cx),
+        // terser `def_optimize(AST_Infinity)`: a literal (`1e500`) is never an lhs, and
+        // `keep_infinity` is not read, so it is `1/0`.
+        Data::Infinity => return Some(infinity(n, false)),
         _ => {}
     }
     // terser calls `evaluate` from inside each optimizer. This port still does
