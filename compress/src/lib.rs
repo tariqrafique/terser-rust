@@ -1336,18 +1336,24 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     // rebuild that keeps the id) or left it alone. A block that `tighten_body` reduced to
     // its one statement returns that statement, a different node.
     let same = out.id() == n.id();
-    if was_scope(&n.data) && was_scope(&out.data) && cx.opts.unused && !cx.in_asm() {
+    if was_scope(&n.data) && was_scope(&out.data) && !cx.in_asm() {
         // `drop_unused` edits in place (its rebuilds keep the ids, so the flags); the
         // descend after it walks what is not `SQUEEZED`: what it made, and what an
-        // optimizer replaced (`OPTIMIZED` only).
-        let traced = if trace::on() { Some(trace::code(&out)) } else { None };
-        let dropped = drop_unused::drop_unused_cx(&out, cx.opts.toplevel_vars, cx.opts.toplevel_funcs, cx);
-        if let Some(code) = traced {
-            let after = trace::code(&dropped);
-            let after = if after == code { "=".to_string() } else { after };
-            trace::trace!("drop_unused", t = trace::type_name(&out), code = code, out = after);
-        }
-        follow_rebuilt(cx, &out, &dropped);
+        // optimizer replaced (`OPTIMIZED` only). Without `unused` it returns at once,
+        // and the descend still runs.
+        let dropped = if cx.opts.unused {
+            let traced = if trace::on() { Some(trace::code(&out)) } else { None };
+            let dropped = drop_unused::drop_unused_cx(&out, cx.opts.toplevel_vars, cx.opts.toplevel_funcs, cx);
+            if let Some(code) = traced {
+                let after = trace::code(&dropped);
+                let after = if after == code { "=".to_string() } else { after };
+                trace::trace!("drop_unused", t = trace::type_name(&out), code = code, out = after);
+            }
+            follow_rebuilt(cx, &out, &dropped);
+            dropped
+        } else {
+            Rc::clone(&out)
+        };
         set_parent(cx, &dropped);
         out = map_children(&dropped, cx);
         set_parent(cx, &out);
