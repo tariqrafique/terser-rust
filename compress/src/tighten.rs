@@ -735,7 +735,7 @@ fn extract_args() -> Vec<Cand> {
 fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
     let block_names = block_scoped_names(&stmts);
     let escaped = escaped_names(&stmts);
-    let mut counts = Counts::new(&stmts);
+    let mut counts = CountsCache::new(&stmts);
     let mut changed = false;
     let mut guard = 0;
     let mut index = stmts.len();
@@ -755,13 +755,13 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
         let mut restarted = false;
         while let Some(cand) = candidates.pop() {
             let mut info = CandTrace::default();
-            let next = apply_candidate(&stmts, index, &cand, env, &escaped, &counts, &mut info);
+            let next = apply_candidate(&stmts, index, &cand, env, &escaped, &counts.total, &mut info);
             if crate::trace::on() {
                 info.emit(&cand, next.is_some(), &mut traced);
             }
             if let Some(next) = next {
+                counts.update(&stmts, &next);
                 stmts = next;
-                counts = Counts::new(&stmts);
                 changed = true;
                 guard += 1;
                 index = stmts.len();
@@ -2382,7 +2382,8 @@ struct Counts {
 }
 
 impl Counts {
-    fn new(stmts: &[N]) -> Self {
+    /// The counts of one statement: `refs_rec` and `decls_rec` on it alone.
+    fn of_stmt(s: &N) -> Self {
         fn refs_rec(n: &N, parent: Option<&N>, hidden: bool, out: &mut HashMap<String, (usize, usize, usize)>, own: &mut Vec<HashSet<String>>) {
             if let Data::Func { body, args, name, .. } = &n.data {
                 // A name the nested function binds itself is not this scope's.
@@ -2447,16 +2448,108 @@ impl Counts {
         }
         let mut refs = HashMap::new();
         let mut decls = HashMap::new();
+        refs_rec(s, None, false, &mut refs, &mut Vec::new());
+        decls_rec(s, &mut decls);
+        Counts { refs, decls }
+    }
+
+    fn add(&mut self, other: &Counts) {
+        for (name, &(r, w, h)) in &other.refs {
+            let e = self.refs.entry(name.clone()).or_insert((0, 0, 0));
+            e.0 += r;
+            e.1 += w;
+            e.2 += h;
+        }
+        for (name, &k) in &other.decls {
+            *self.decls.entry(name.clone()).or_insert(0) += k;
+        }
+    }
+
+    /// Undo `add(other)`. An entry left at zero reads the same as a missing one.
+    fn sub(&mut self, other: &Counts) {
+        for (name, &(r, w, h)) in &other.refs {
+            if let Some(e) = self.refs.get_mut(name) {
+                e.0 -= r;
+                e.1 -= w;
+                e.2 -= h;
+            }
+        }
+        for (name, &k) in &other.decls {
+            if let Some(e) = self.decls.get_mut(name) {
+                *e -= k;
+            }
+        }
+    }
+}
+
+/// `Counts` of a statement list, kept up to date as `collapse` replaces statements: the
+/// totals are the sum over the statements (plus `PHANTOM`), so a new list only recounts
+/// the statements that are not in the old one (by node, held so the address stays unique).
+struct CountsCache {
+    total: Counts,
+    per: HashMap<usize, (N, Counts, usize)>,
+}
+
+impl CountsCache {
+    fn new(stmts: &[N]) -> Self {
+        let mut c = CountsCache { total: Counts { refs: HashMap::new(), decls: HashMap::new() }, per: HashMap::new() };
         for s in stmts {
-            refs_rec(s, None, false, &mut refs, &mut Vec::new());
-            decls_rec(s, &mut decls);
+            c.insert(s);
         }
         PHANTOM.with(|p| {
             for (name, k) in p.borrow().iter() {
-                refs.entry(name.clone()).or_insert((0, 0, 0)).1 += *k;
+                c.total.refs.entry(name.clone()).or_insert((0, 0, 0)).1 += *k;
             }
         });
-        Counts { refs, decls }
+        c
+    }
+
+    fn insert(&mut self, s: &N) {
+        let key = ptr(s);
+        if let Some((_, counts, n)) = self.per.get_mut(&key) {
+            *n += 1;
+            self.total.add(counts);
+            return;
+        }
+        let counts = Counts::of_stmt(s);
+        self.total.add(&counts);
+        self.per.insert(key, (Rc::clone(s), counts, 1));
+    }
+
+    fn remove(&mut self, s: &N) {
+        let key = ptr(s);
+        let Some((_, counts, n)) = self.per.get_mut(&key) else { return };
+        self.total.sub(counts);
+        *n -= 1;
+        if *n == 0 {
+            self.per.remove(&key);
+        }
+    }
+
+    /// Move from `old` to `new`.
+    fn update(&mut self, old: &[N], new: &[N]) {
+        let mut seen: HashMap<usize, isize> = HashMap::new();
+        for s in old {
+            *seen.entry(ptr(s)).or_insert(0) -= 1;
+        }
+        for s in new {
+            *seen.entry(ptr(s)).or_insert(0) += 1;
+        }
+        // Removals first: a statement both removed and added keeps its entry.
+        for s in old {
+            let d = seen.get_mut(&ptr(s)).unwrap();
+            if *d < 0 {
+                *d += 1;
+                self.remove(s);
+            }
+        }
+        for s in new {
+            let d = seen.get_mut(&ptr(s)).unwrap();
+            if *d > 0 {
+                *d -= 1;
+                self.insert(s);
+            }
+        }
     }
 }
 
