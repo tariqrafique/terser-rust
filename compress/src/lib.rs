@@ -348,37 +348,6 @@ impl Opts {
         }
         opts
     }
-
-    fn any(&self) -> bool {
-        self.drop_debugger
-            || self.directives
-            || self.evaluate
-            || self.side_effects
-            || self.booleans
-            || self.conditionals
-            || self.dead_code
-            || self.sequences_limit > 0
-            || self.join_vars
-            || self.negate_iife
-            || self.properties
-            || self.loops
-            || self.computed_props
-            || self.comparisons
-            || self.lhs_constants
-            || self.typeofs
-            || self.unsafe_comps
-            || self.if_return
-            || self.inline > 0
-            || self.switches
-            || self.reduce_vars
-            || self.collapse_vars
-            || self.unused
-            || self.unsafe_opt
-            || self.unsafe_math
-            || self.expression
-            || !matches!(self.unsafe_methods, UnsafeMethods::Off)
-            || self.arrows
-    }
 }
 
 fn unsafe_methods_of(value: &Value) -> UnsafeMethods {
@@ -478,9 +447,6 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
         Some(value) => Opts::from_compress(value),
         None => Opts::defaults(),
     };
-    if !opts.any() {
-        return Rc::clone(root);
-    }
     // terser `lib/compress/index.js` `Compressor.compress`: repeat `passes` times.
     // `expression` wraps the completion value in `return` before the passes and
     // unwraps after, so `first_in_statement` is false while a conditional is
