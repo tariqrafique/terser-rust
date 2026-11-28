@@ -1787,6 +1787,11 @@ impl<'a> Out<'a> {
         let list_id = start.comments_id;
         // There cannot be a newline between return/yield and its value.
         let keyword_value = exit_value(node).or_else(|| await_or_yield_expr(node));
+        if start.comments_before.is_empty() && keyword_value.is_none() && !self.buf.is_empty() {
+            // Nothing to print or to hoist; the list still counts as printed.
+            self.printed_lists.insert(list_id);
+            return;
+        }
         let mut comments = if self.printed_lists.contains(&list_id) {
             if keyword_value.is_none() {
                 return;
@@ -1867,6 +1872,10 @@ impl<'a> Out<'a> {
         } else {
             (token.comments_after_id, &token.comments_after)
         };
+        if comments.is_empty() {
+            self.printed_lists.insert(list_id);
+            return;
+        }
         if self.printed_lists.contains(&list_id) {
             return;
         }
@@ -2801,18 +2810,34 @@ fn inline_script_escape(ret: &str) -> String {
 /// and without `ascii_only` (`to_utf8` then changes nothing).
 fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut String) {
     let bytes = s.as_bytes();
-    let (mut dq, mut sq) = (0usize, 0usize);
-    // Whether a byte other than a quote may need an escape.
-    let mut special = false;
-    for &b in bytes {
-        match b {
-            b'"' => dq += 1,
-            b'\'' => sq += 1,
-            // U+2028 / U+2029 start with E2, U+FEFF with EF.
-            b'\\' | 0x00 | 0x08..=0x0d | b'`' | 0xe2 | 0xef => special = true,
-            _ => {}
+    // Per byte: 1 a double quote, 2 a single quote, 4 a byte that may need an escape
+    // (U+2028 / U+2029 start with E2, U+FEFF with EF).
+    static CLASS: [u8; 256] = {
+        let mut t = [0u8; 256];
+        t[b'"' as usize] = 1;
+        t[b'\'' as usize] = 2;
+        t[b'\\' as usize] = 4;
+        t[b'`' as usize] = 4;
+        t[0] = 4;
+        let mut c = 0x08;
+        while c <= 0x0d {
+            t[c] = 4;
+            c += 1;
         }
+        t[0xe2] = 4;
+        t[0xef] = 4;
+        t
+    };
+    let (mut dq, mut sq) = (0usize, 0usize);
+    let mut seen = 0u8;
+    for &b in bytes {
+        let c = CLASS[b as usize];
+        dq += (c & 1) as usize;
+        sq += ((c >> 1) & 1) as usize;
+        seen |= c;
     }
+    // Whether a byte other than a quote may need an escape.
+    let special = seen & 4 != 0;
     let q = if quote == Some('`') {
         b'`'
     } else {
@@ -2848,6 +2873,9 @@ fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut Stri
     } else {
         let mut run = 0;
         for (i, &b) in bytes.iter().enumerate() {
+            if CLASS[b as usize] == 0 {
+                continue;
+            }
             let esc: &str = match b {
                 b'\\' => "\\\\",
                 b'\n' => "\\n",

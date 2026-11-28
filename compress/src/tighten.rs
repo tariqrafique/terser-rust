@@ -232,6 +232,9 @@ pub(crate) fn collapse_step(stmts: Vec<N>, unused: bool, toplevel_vars: bool, lo
         None => (false, false, false),
     };
     let env = Env { unused, toplevel_vars, locals, declared, in_loop, in_try, in_fn, block_only };
+    if ast::prof::enabled() {
+        ast::prof::add("n.step", std::time::Duration::ZERO);
+    }
     PHANTOM.with(|p| *p.borrow_mut() = phantom.clone());
     let reset = || {
         REWRITTEN.with(|r| r.borrow_mut().clear());
