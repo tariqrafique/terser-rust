@@ -1418,6 +1418,13 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     if entry {
         return Rc::clone(n);
     }
+    if ast::prof::enabled() {
+        // Counters for per-node and per-scope normalisation (`TERSER_PROF`).
+        ast::prof::add("n.visit", std::time::Duration::ZERO);
+        if was_scope(&n.data) {
+            ast::prof::add("n.scope", std::time::Duration::ZERO);
+        }
+    }
     // terser `Compressor.before`: hoist before descending. An enclosing `use asm` skips it.
     let hoisted;
     let n = if was_scope(&n.data) && !cx.in_asm() && !scope_has_directive(n, "use asm") {
