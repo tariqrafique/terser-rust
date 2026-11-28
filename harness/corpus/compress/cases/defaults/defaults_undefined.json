@@ -13,7 +13,9 @@
   "input_kind": "block",
   "bad_input": false,
   "fixture": {
-    "compress": {},
+    "compress": {
+      "defaults": false
+    },
     "mangle": false,
     "format": null,
     "parse": null,

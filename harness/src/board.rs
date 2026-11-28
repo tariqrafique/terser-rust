@@ -29,7 +29,7 @@ usage: harness board [options]
   --filter <substring>  case id must contain this
   --failed              only cases that failed the previous run
   --case <id>           one case, full expected/actual diff
-  --save-baseline       write pass/fail for this run
+  --save-baseline       write pass/fail for this run (other sets' entries are kept)
   --compare             newly passing and newly failing versus the baseline
   --timeout-ms <n>      per-case limit (default 30000)
 ";
@@ -167,7 +167,7 @@ pub fn run(args: Args) -> Result<(), String> {
                 .get(set_name)
                 .ok_or_else(|| format!("{} missing set {set_name}", case.id))?;
             let options = if set_name == "fixture" {
-                Options::new(case.fixture.clone())
+                Options::compress_test(mark_known_functions(case.fixture.clone()))
             } else {
                 Options::new(named_options(set_name))
             };
@@ -240,12 +240,7 @@ pub fn run(args: Args) -> Result<(), String> {
     failed_lines.sort();
     write_lines(&cache.join("failed.tsv"), &failed_lines)?;
     if args.save_baseline {
-        let mut body = format!("git {}\n", git_id(&repo));
-        for line in &baseline_lines {
-            body.push_str(line);
-            body.push('\n');
-        }
-        fs::write(cache.join("baseline.tsv"), body).map_err(|err| err.to_string())?;
+        save_baseline(&cache.join("baseline.tsv"), &git_id(&repo), &baseline_lines)?;
     }
 
     let manifest = corpus_hash(&corpus)?;
@@ -498,6 +493,60 @@ fn print_full(outcome: &Outcome) {
     println!();
 }
 
+/// One baseline file for every set. Saving replaces the entries of the
+/// (corpus, set) groups this run scored and keeps the others, so the default
+/// and fixture baselines can be saved by separate runs. Each group records the
+/// commit it was saved at (`git <corpus> <set> <sha>`).
+fn save_baseline(path: &Path, sha: &str, current: &[String]) -> Result<(), String> {
+    let group_of = |line: &str| {
+        let mut parts = line.split('\t');
+        (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string())
+    };
+    let ran: HashSet<(String, String)> = current.iter().map(|l| group_of(l)).collect();
+    let mut shas: Vec<((String, String), String)> = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
+    if let Ok(text) = fs::read_to_string(path) {
+        let mut legacy_sha = None;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("git ") {
+                let parts: Vec<&str> = rest.split(' ').collect();
+                if parts.len() == 3 {
+                    shas.push(((parts[0].into(), parts[1].into()), parts[2].into()));
+                } else {
+                    legacy_sha = Some(rest.to_string());
+                }
+                continue;
+            }
+            let group = group_of(line);
+            if group.1.is_empty() || ran.contains(&group) {
+                continue;
+            }
+            if let Some(legacy) = &legacy_sha {
+                if !shas.iter().any(|(g, _)| *g == group) {
+                    shas.push((group.clone(), legacy.clone()));
+                }
+            }
+            kept.push(line.to_string());
+        }
+    }
+    shas.retain(|(g, _)| !ran.contains(g));
+    let mut ran: Vec<_> = ran.into_iter().collect();
+    ran.sort();
+    for g in ran {
+        shas.push((g, sha.to_string()));
+    }
+    shas.sort();
+    let mut body = String::new();
+    for ((corpus, set), sha) in &shas {
+        body.push_str(&format!("git {corpus} {set} {sha}\n"));
+    }
+    for line in kept.iter().chain(current.iter()) {
+        body.push_str(line);
+        body.push('\n');
+    }
+    fs::write(path, body).map_err(|err| err.to_string())
+}
+
 fn print_compare(path: &Path, current: &[String]) -> Result<(), String> {
     let text = fs::read_to_string(path).map_err(|_| {
         format!(
@@ -508,8 +557,15 @@ fn print_compare(path: &Path, current: &[String]) -> Result<(), String> {
     let mut baseline_sha = String::from("unknown");
     let mut before: HashMap<String, bool> = HashMap::new();
     for line in text.lines() {
-        if let Some(sha) = line.strip_prefix("git ") {
-            baseline_sha = sha.to_string();
+        if let Some(rest) = line.strip_prefix("git ") {
+            let parts: Vec<&str> = rest.split(' ').collect();
+            if parts.len() == 3 {
+                if current.iter().any(|l| l.starts_with(&format!("{}\t{}\t", parts[0], parts[1]))) {
+                    baseline_sha = parts[2].to_string();
+                }
+            } else {
+                baseline_sha = rest.to_string();
+            }
             continue;
         }
         let mut parts = line.split('\t');
@@ -746,6 +802,42 @@ fn escape(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// The JavaScript functions the compress tests pass as options, by exact
+/// source, and the port's stand-in for each (`terser::Options` reads the
+/// `port` marker). A function not listed stays unmarked and is ignored.
+const KNOWN_FUNCTIONS: &[(&str, &str)] = &[
+    // `rename/mangle_catch_nth_identifier`: `mangle.nth_identifier.get`.
+    ("function get(n) {\n            return \"foo\";\n        }", "const:foo"),
+    // `properties/mangle_nth_identifier`: `mangle.properties.nth_identifier.get`.
+    ("function get(n) {\n                return \"zyxwvutsrq\"[n];\n            }", "index:zyxwvutsrq"),
+    // `pure_funcs/func`: `compress.pure_funcs`, pure when the first argument's
+    // print has no `a`.
+    ("function(node) {\n        return !~node.args[0].print_to_string().indexOf(\"a\");\n    }", "first_arg_print_lacks:a"),
+];
+
+/// Add `"port": <id>` to each `{"__terser_type": "Function"}` of
+/// [`KNOWN_FUNCTIONS`].
+fn mark_known_functions(mut value: Value) -> Value {
+    fn visit(v: &mut Value) {
+        match v {
+            Value::Object(obj) => {
+                if obj.get("__terser_type").and_then(Value::as_str) == Some("Function") {
+                    let source = obj.get("source").and_then(Value::as_str).unwrap_or("");
+                    if let Some((_, id)) = KNOWN_FUNCTIONS.iter().find(|(src, _)| *src == source) {
+                        obj.insert("port".into(), Value::String((*id).into()));
+                    }
+                    return;
+                }
+                obj.values_mut().for_each(visit);
+            }
+            Value::Array(items) => items.iter_mut().for_each(visit),
+            _ => {}
+        }
+    }
+    visit(&mut value);
+    value
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

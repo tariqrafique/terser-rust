@@ -8,3 +8,4 @@ description = "Scope analysis and name mangling"
 [dependencies]
 ast = { path = "../ast" }
 codegen = { path = "../codegen" }
+regex = "1"

@@ -12,5 +12,6 @@ scope = { path = "../scope" }
 compress = { path = "../compress" }
 codegen = { path = "../codegen" }
 serde_json = "1"
+regex = "1"
 
 [dev-dependencies]
