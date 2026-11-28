@@ -511,7 +511,7 @@ fn inline_symbolref(n: &N, name: &str, cx: &Cx) -> Option<N> {
                 in_loop: cx.in_loop(),
                 reduce_funcs: cx.opts.reduce_funcs,
                 in_computed_key: cx.in_computed_key(),
-                top_retain: cx.opts.top_retain.as_deref(),
+                top_retain: cx.opts.top_retain.as_ref(),
                 copy_flags: &|old, new| cx.copy_flags(old, new),
             },
         ) {

@@ -1002,12 +1002,16 @@ pub fn retarget_fixed(table: &mut SymTable, old: &N, new_node: &N) {
 thread_local! {
     /// `toplevel.vars`: a global whose reads were all inlined can go.
     static DROP_GLOBALS: Cell<bool> = const { Cell::new(false) };
+    /// `top_retain`: a retained global stays (drop-unused.js `in_use_ids`).
+    static RETAIN: RefCell<Option<crate::TopRetain>> = const { RefCell::new(None) };
 }
 
-pub fn drop_replaced_toplevel(root: &N, table: &SymTable, unused: bool, toplevel_vars: bool) -> N {
+pub fn drop_replaced_toplevel(root: &N, table: &SymTable, unused: bool, toplevel_vars: bool, top_retain: Option<&crate::TopRetain>) -> N {
     DROP_GLOBALS.with(|g| g.set(toplevel_vars));
+    RETAIN.with(|r| *r.borrow_mut() = top_retain.cloned());
     let out = drop_replaced(root, table, unused);
     DROP_GLOBALS.with(|g| g.set(false));
+    RETAIN.with(|r| *r.borrow_mut() = None);
     out
 }
 
@@ -1061,6 +1065,9 @@ fn replaced_decl(def: &N, table: &SymTable) -> bool {
         return false;
     }
     if d.assignments > 0 || d.undeclared || d.exported || d.export_listed || (d.global && !DROP_GLOBALS.with(|g| g.get())) {
+        return false;
+    }
+    if d.global && RETAIN.with(|r| r.borrow().as_ref().is_some_and(|t| t.retains(&d.name))) {
         return false;
     }
     value.as_ref().map(|v| !side_effect(v)).unwrap_or(true)

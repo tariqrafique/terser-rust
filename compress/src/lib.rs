@@ -68,8 +68,10 @@ struct Opts {
     /// terser `hoist_vars` / `hoist_funs`, off unless the fixture sets them.
     hoist_vars: bool,
     hoist_funs: bool,
-    /// terser `top_retain` when it is a plain name. Other forms are not read yet.
-    top_retain: Option<String>,
+    /// terser `top_retain` (`this.top_retain`), `None` when the option is falsy.
+    top_retain: Option<TopRetain>,
+    /// terser `unused` matching `/keep_assign/` (drop-unused.js `assign_as_unused`).
+    keep_assign: bool,
     /// terser `lib/compress/index.js` `pure_getters`. `"strict"` by default.
     pure_getters: PureGetters,
     /// terser `unsafe` / `unsafe_math`. Off unless the fixture sets them.
@@ -79,7 +81,8 @@ struct Opts {
     passes: u32,
     /// terser `unsafe_comps`. Off unless the fixture sets it.
     unsafe_comps: bool,
-    /// terser `ecma`. `5` unless set. Values from 6 through 2014 become `year + 2009`.
+    /// terser `ecma`. `5` unless set. `utils/index.js` `defaults`: `args.ecma | 0`, and
+    /// values from 6 through 2014 become `year + 2009`.
     ecma: i32,
     /// terser `expression`. Off unless set. Wraps the completion value in `return`
     /// for the duration of the compress passes (`process_expression`).
@@ -143,6 +146,7 @@ impl Opts {
             hoist_vars: false,
             hoist_funs: false,
             top_retain: None,
+            keep_assign: false,
             pure_getters: PureGetters::Strict,
             unsafe_opt: false,
             unsafe_math: false,
@@ -188,6 +192,7 @@ impl Opts {
             hoist_vars: false,
             hoist_funs: false,
             top_retain: None,
+            keep_assign: false,
             pure_getters: PureGetters::Off,
             unsafe_opt: false,
             unsafe_math: false,
@@ -276,9 +281,19 @@ impl Opts {
         if let Some(v) = bool_key(obj, "collapse_vars") {
             opts.collapse_vars = v;
         }
-        if let Some(v) = bool_key(obj, "unused") {
-            opts.unused = v;
+        if let Some(v) = obj.get("unused") {
+            // drop-unused.js: `if (!compressor.option("unused")) return;`, and
+            // `r_keep_assign.test(compressor.option("unused"))`.
+            opts.unused = truthy(v);
+            opts.keep_assign = matches!(v, Value::String(s) if s.contains("keep_assign"));
         }
+        // terser `toplevel: !!(options && options["top_retain"])` when not given.
+        let top_retain = obj.get("top_retain").filter(|v| truthy(v));
+        if top_retain.is_some() && !obj.contains_key("toplevel") {
+            opts.toplevel_vars = true;
+            opts.toplevel_funcs = true;
+        }
+        opts.top_retain = top_retain.and_then(TopRetain::of);
         if let Some(v) = obj.get("toplevel") {
             match v {
                 Value::Bool(on) => {
@@ -306,9 +321,6 @@ impl Opts {
         if let Some(v) = bool_key(obj, "hoist_funs") {
             opts.hoist_funs = v;
         }
-        if let Some(Value::String(name)) = obj.get("top_retain") {
-            opts.top_retain = Some(name.clone());
-        }
         if let Some(v) = obj.get("pure_getters") {
             opts.pure_getters = pure_getters_of(v);
         }
@@ -326,8 +338,15 @@ impl Opts {
         if let Some(v) = bool_key(obj, "unsafe_math") {
             opts.unsafe_math = v;
         }
-        if let Some(v) = obj.get("ecma").and_then(Value::as_i64) {
-            let n = v as i32;
+        if let Some(v) = obj.get("ecma") {
+            // `let ecma = args[i] | 0; if (ecma > 5 && ecma < 2015) ecma += 2009;`
+            let n = match v {
+                Value::Number(n) => n.as_f64().unwrap_or(0.0),
+                Value::String(t) => t.trim().parse::<f64>().unwrap_or(0.0),
+                Value::Bool(b) => f64::from(u8::from(*b)),
+                _ => 0.0,
+            };
+            let n = eval::to_int32(n);
             opts.ecma = if n > 5 && n < 2015 { n + 2009 } else { n };
         }
         if let Some(v) = bool_key(obj, "expression") {
@@ -347,6 +366,58 @@ impl Opts {
             opts.toplevel_funcs = true;
         }
         opts
+    }
+}
+
+/// JavaScript truthiness of an option value.
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// terser `Compressor` constructor `this.top_retain`: a `RegExp` tests the name, a
+/// string is split on `,`, an array is a list of names. A function option cannot be
+/// run here; it retains nothing.
+#[derive(Clone, Debug)]
+pub(crate) enum TopRetain {
+    Names(Vec<String>),
+    Pattern(Option<regex::Regex>),
+}
+
+impl TopRetain {
+    fn of(v: &Value) -> Option<Self> {
+        match v {
+            Value::String(s) => Some(TopRetain::Names(s.split(',').map(str::to_string).collect())),
+            Value::Array(items) => Some(TopRetain::Names(items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())),
+            Value::Object(obj) if obj.get("__terser_type").and_then(Value::as_str) == Some("RegExp") => {
+                let source = obj.get("source").and_then(Value::as_str).unwrap_or("");
+                let flags = obj.get("flags").and_then(Value::as_str).unwrap_or("");
+                let mut pattern = String::new();
+                if flags.contains('i') {
+                    pattern.push_str("(?i)");
+                }
+                if flags.contains('m') {
+                    pattern.push_str("(?m)");
+                }
+                pattern.push_str(source);
+                Some(TopRetain::Pattern(regex::Regex::new(&pattern).ok()))
+            }
+            Value::Object(_) => Some(TopRetain::Names(Vec::new())),
+            _ => None,
+        }
+    }
+
+    /// `compressor.top_retain(def)`.
+    pub(crate) fn retains(&self, name: &str) -> bool {
+        match self {
+            TopRetain::Names(names) => names.iter().any(|n| n == name),
+            TopRetain::Pattern(re) => re.as_ref().is_some_and(|re| re.is_match(name)),
+        }
     }
 }
 
@@ -544,6 +615,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>) -> N {
     let toplevel_funcs = opts.toplevel_funcs;
     let evaluate = opts.evaluate;
     let module = opts.module;
+    drop_unused::set_options(opts.keep_assign, opts.top_retain.clone());
     let mut cx = Cx {
         opts,
         frames: vec![HashMap::new()],
@@ -608,7 +680,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>) -> N {
     cx.syms = Some(table);
     let out = transform(root, &mut cx);
     let out = if let Some(table) = &cx.syms {
-        syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars)
+        syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars, cx.opts.top_retain.as_ref())
     } else {
         out
     };
@@ -1125,7 +1197,7 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     // terser `Compressor.before`: hoist before descending. An enclosing `use asm` skips it.
     let hoisted;
     let n = if was_scope(&n.data) && !cx.in_asm() && !scope_has_directive(n, "use asm") {
-        hoisted = hoist::hoist(n, cx.opts.hoist_props, cx.opts.hoist_funs, cx.opts.hoist_vars, cx.opts.toplevel_vars, cx.opts.top_retain.as_deref(), cx.syms.as_ref());
+        hoisted = hoist::hoist(n, cx.opts.hoist_props, cx.opts.hoist_funs, cx.opts.hoist_vars, cx.opts.toplevel_vars, cx.opts.top_retain.as_ref(), cx.syms.as_ref());
         // terser `AST_Definitions.to_assignments`.
         let assigned = hoist::take_assigned();
         if let Some(table) = cx.syms.as_mut() {

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::syms::{self, SingleUse, SymTable};
+use crate::TopRetain;
 
 thread_local! {
     /// Symbols `hoist_properties` made: (new name, original def, node).
@@ -32,7 +33,7 @@ pub fn take_assigned() -> Vec<(N, bool)> {
     ASSIGNED.with(|c| std::mem::take(&mut *c.borrow_mut()))
 }
 
-pub fn hoist(n: &N, hoist_props: bool, hoist_funs: bool, hoist_vars: bool, toplevel_vars: bool, top_retain: Option<&str>, table: Option<&SymTable>) -> N {
+pub fn hoist(n: &N, hoist_props: bool, hoist_funs: bool, hoist_vars: bool, toplevel_vars: bool, top_retain: Option<&TopRetain>, table: Option<&SymTable>) -> N {
     let n = if hoist_props {
         hoist_properties(n, toplevel_vars, top_retain, table)
     } else {
@@ -314,7 +315,7 @@ fn count_node(n: &N, count: &mut i32) {
 }
 
 /// terser `index.js` `hoist_properties`.
-fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&str>, table: Option<&SymTable>) -> N {
+fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&TopRetain>, table: Option<&SymTable>) -> N {
     let Some(table) = table else { return Rc::clone(n) };
     let Some(&scope) = table.scope_of(n).as_ref() else { return Rc::clone(n) };
     let mut plan: HashMap<usize, Hoisted> = HashMap::new();
@@ -326,7 +327,7 @@ fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&str>, table:
     rewrite_props(n, table, &plan)
 }
 
-fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars: bool, top_retain: Option<&str>, used: &mut HashSet<String>, plan: &mut HashMap<usize, Hoisted>) {
+fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars: bool, top_retain: Option<&TopRetain>, used: &mut HashSet<String>, plan: &mut HashMap<usize, Hoisted>) {
     if syms::ptr(n) != syms::ptr(root) && matches!(n.data, Data::Func { .. } | Data::StaticBlock { .. }) {
         return;
     }
@@ -339,7 +340,7 @@ fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars:
             if table.block_vars.contains(&name.id()) { continue }
             let d = &table.defs[id];
             let exposed = d.exported || d.export_listed || (d.global && if d.is_defun { false } else { !toplevel_vars });
-            if d.scope != scope || d.assignments != 0 || d.direct_access || d.escaped == 1 || d.single_use != SingleUse::No || exposed || top_retain == Some(d.name.as_str()) {
+            if d.scope != scope || d.assignments != 0 || d.direct_access || d.escaped == 1 || d.single_use != SingleUse::No || exposed || (d.global && top_retain.is_some_and(|t| t.retains(&d.name))) {
                 continue;
             }
             let Some(fixed) = &d.fixed else { continue };

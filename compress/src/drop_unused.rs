@@ -55,6 +55,23 @@ thread_local! {
     /// their uses counted, their declarations are left for their own call.
     static NESTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static ROOT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The toplevel definitions `top_retain` keeps, for the toplevel's `passes`.
+    static RETAINED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// The compress options this pass reads off the compressor: `unused` matching
+    /// `/keep_assign/`, and `top_retain` (set by `compress_pass`).
+    static OPTIONS: std::cell::RefCell<(bool, Option<crate::TopRetain>)> = const { std::cell::RefCell::new((false, None)) };
+}
+
+/// Set the options `drop_unused` reads for this compress pass.
+pub(crate) fn set_options(keep_assign: bool, top_retain: Option<crate::TopRetain>) {
+    OPTIONS.with(|o| *o.borrow_mut() = (keep_assign, top_retain));
+}
+
+fn keep_assign() -> bool {
+    OPTIONS.with(|o| o.borrow().0)
 }
 
 fn nested() -> bool {
@@ -65,7 +82,17 @@ fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<
     match &n.data {
         Data::Toplevel { body: original } => {
             let body: Vec<N> = original.iter().map(|s| scope(s, table, true, true, cx)).collect();
-            renode(n, Data::Toplevel { body: passes(&body, original, &[], table, table.scope_of(n).as_ref().copied(), drop_vars, drop_funcs, true, cx) })
+            let scope_id = table.scope_of(n).as_ref().copied();
+            // `if (self instanceof AST_Toplevel && compressor.top_retain)`: the toplevel's
+            // `variables` it retains are in use.
+            let retained: Vec<usize> = OPTIONS.with(|o| match (&o.borrow().1, scope_id) {
+                (Some(keep), Some(s)) => table.scope_defs.get(&s).map(|ids| ids.iter().copied().filter(|&id| !table.defs[id].undeclared && keep.retains(&table.defs[id].name)).collect()).unwrap_or_default(),
+                _ => Vec::new(),
+            });
+            RETAINED.with(|r| *r.borrow_mut() = retained);
+            let out = passes(&body, original, &[], table, scope_id, drop_vars, drop_funcs, true, cx);
+            RETAINED.with(|r| r.borrow_mut().clear());
+            renode(n, Data::Toplevel { body: out })
         }
         Data::Func { kind, name, args, body, async_, generator } => {
             let original = body;
@@ -167,7 +194,7 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
         strict: Default::default(),
         nested: Default::default(),
         cx,
-        in_use: HashSet::new(),
+        in_use: RETAINED.with(|r| r.borrow().iter().copied().collect()),
         inits: HashMap::new(),
         fixed_ids: Default::default(),
         scope: scope_id,
@@ -999,6 +1026,10 @@ fn binding_sensitive(v: &N) -> bool {
 /// terser `assign_as_unused` in pass 3: `=` of a symbol, or a `WRITE_ONLY`
 /// compound assignment or update (`drop_side_effect_free` flagged its value as unused).
 fn assign_as_unused_tt<'a>(n: &'a N, u: &Use) -> Option<&'a N> {
+    // `r_keep_assign.test(compressor.option("unused")) ? return_false : ..`
+    if keep_assign() {
+        return None;
+    }
     let write_only = || u.cx.is_some_and(|cx| cx.is_write_only(n));
     match &n.data {
         Data::Assign { op, left, logical: false, .. } if is_ref(left) && (op == "=" || write_only()) => Some(left),
