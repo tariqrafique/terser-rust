@@ -3,7 +3,7 @@
 //! Inlining follows `lib/compress/inline.js` `inline_into_call`. A call is inlined
 //! only on a path that function takes: a constant return, an identity function,
 //! or a direct single-statement body that does not need a new binding.
-//! `drop_console` is not implemented here.
+//! Also `is_callee_pure` (`pure_funcs`) and `AST_Toplevel.drop_console`.
 
 use ast::{Data, FuncKind, Key, N, Node, SymKind};
 use std::cell::Cell;
