@@ -476,7 +476,7 @@ fn scan_ref_scoped(n: &N, table: &SymTable, u: &mut Use, record_inits: bool) {
         {
             // drop-unused.js pass 1: a class with side effects has its parts that run
             // at definition time walked (all of it when it refers to itself).
-            if !class_pure(n, table) {
+            if !class_pure(n, table, u.cx) {
                 if class_self_referential(n, table) {
                     ast::walk_children(n, &mut |c| scan_ref_scoped(c, table, u, record_inits));
                 } else {
@@ -774,7 +774,7 @@ fn rewrite_stmt(n: &N, table: &SymTable, u: &Use, scope_id: Option<usize>, drop_
     if drop_funcs {
         if let Data::Class { stmt: true, name: Some(name), .. } = &n.data {
             if owned(table, u, name, scope_id).is_some_and(|id| !u.in_use.contains(&id)) {
-                if class_pure(n, table) {
+                if class_pure(n, table, u.cx) {
                     return;
                 }
                 let kept = rewrite_expr(n, table, u, scope_id, drop_vars, true).unwrap_or_else(|| Rc::clone(n));
@@ -1045,9 +1045,15 @@ fn one(n: &N, table: &SymTable, u: &Use, scope_id: Option<usize>, drop_vars: boo
 /// `!AST_Class.has_side_effects`: no `extends` with effects, no static block,
 /// computed key, or static initializer with effects. A read of an undeclared
 /// name may throw (`AST_SymbolRef.has_side_effects`).
-fn class_pure(n: &N, table: &SymTable) -> bool {
+fn class_pure(n: &N, table: &SymTable, cx: Option<&crate::Cx>) -> bool {
     let Data::Class { extends, props, .. } = &n.data else { return true };
-    let effects = |e: &N| has_side_effects(e) || reads_undeclared(e, table);
+    // Inside a compress pass, the compressor's `has_side_effects` (`pure_getters`).
+    let effects = |e: &N| match cx {
+        // `AST_Class.has_side_effects` for a class value.
+        Some(_) if matches!(e.data, Data::Class { .. }) => !class_pure(e, table, cx),
+        Some(cx) => crate::conditional::has_side_effects(e, cx),
+        None => has_side_effects(e) || reads_undeclared(e, table),
+    };
     if extends.as_ref().is_some_and(effects) {
         return false;
     }
