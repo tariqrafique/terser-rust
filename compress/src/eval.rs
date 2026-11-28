@@ -3201,7 +3201,7 @@ pub(crate) fn dot_throw(n: &N, cx: &Cx) -> bool {
         }
         Data::Seq { exprs } => exprs.last().is_some_and(|e| dot_throw(e, cx)),
         Data::Symbol { name, kind: SymKind::Ref, .. } => {
-            if name == "arguments" && scope_is_lambda(cx) {
+            if name == "arguments" && scope_is_lambda(n, cx) {
                 return false;
             }
             if !strict {
@@ -3276,7 +3276,21 @@ fn symbol_is_immutable(table: &crate::syms::SymTable, id: usize) -> bool {
 /// terser `symbol.scope instanceof AST_Lambda` for a symbol in an expression under
 /// `cx.parents` that does not name a block declaration: its scope is the defun scope
 /// (`scope.js` `get_defun_scope`), so blocks and loops are skipped.
-fn scope_is_lambda(cx: &Cx) -> bool {
+/// terser `this.scope instanceof AST_Lambda` for a reference: the scope it was bound
+/// in (lifted out of block scopes), which stays with the node when an optimizer
+/// moves it out of its function; the stack when the table does not know it.
+fn scope_is_lambda(n: &N, cx: &Cx) -> bool {
+    if let Some(table) = &cx.syms {
+        if let Some(mut s) = table.ref_scope_of(n) {
+            while table.fn_of.get(s).is_some_and(|&f| f != s) && !table.class_scopes.contains(&s) {
+                match table.scope_parent.get(s).copied().flatten() {
+                    Some(p) => s = p,
+                    None => break,
+                }
+            }
+            return s != 0 && !table.class_scopes.contains(&s);
+        }
+    }
     for p in cx.parents.iter().rev() {
         match &p.data {
             Data::Func { .. } => return true,
