@@ -714,27 +714,23 @@ fn merge_equivalent(arms: &mut Vec<Arm>) {
 }
 
 thread_local! {
-    /// `bodies_eq`'s printed blocks, by the statements (their nodes, kept alive here) and,
-    /// when its tokens carry comments, the span.
-    static PRINTED: std::cell::RefCell<ast::fx::FxMap<(usize, Vec<usize>), (Vec<N>, Rc<str>)>> = Default::default();
+    /// `bodies_eq`'s printed blocks, by the statements (their nodes, kept alive here).
+    static PRINTED: std::cell::RefCell<ast::fx::FxMap<Vec<usize>, (Vec<N>, Rc<str>)>> = Default::default();
 }
 
-/// `codegen::print` of `stmts` as a block with `span`'s tokens. A switch compares every
-/// pair of its branches this way (terser `equivalent_to`), which printed each branch once
-/// per pair; the text is kept per branch instead. The block's own tokens only matter to the
-/// printer through their comments, so a span without any is left out of the key.
+/// terser `print_to_string()` of `stmts` as a block: no options, so a read-only stream,
+/// which prints no comment (two branches that differ only in a `/*! .. */` or `@license`
+/// comment are equivalent). A switch compares every pair of its branches this way (terser
+/// `equivalent_to`), which printed each branch once per pair; the text is kept per branch
+/// instead. The block's own tokens only matter to the printer through their comments, so
+/// the text does not depend on `span`.
 fn printed_block(stmts: Vec<N>, span: &N) -> Rc<str> {
-    let bare = |t: &Option<Rc<ast::Tok>>| t.as_ref().is_none_or(|t| t.comments_before.is_empty() && t.comments_after.is_empty());
-    let span_key = if bare(&span.start) && bare(&span.end) { 0 } else { Rc::as_ptr(span) as usize };
-    let key = (span_key, stmts.iter().map(|s| Rc::as_ptr(s) as usize).collect::<Vec<_>>());
+    let key = stmts.iter().map(|s| Rc::as_ptr(s) as usize).collect::<Vec<_>>();
     if let Some(hit) = PRINTED.with(|p| p.borrow().get(&key).map(|(_, text)| Rc::clone(text))) {
         return hit;
     }
-    let mut keep = stmts.clone();
-    if span_key != 0 {
-        keep.push(Rc::clone(span));
-    }
-    let text: Rc<str> = codegen::print(&eval::atom(span, Data::Block { body: stmts })).into();
+    let keep = stmts.clone();
+    let text: Rc<str> = codegen::print_fragment(&eval::atom(span, Data::Block { body: stmts })).into();
     PRINTED.with(|p| p.borrow_mut().insert(key, (keep, Rc::clone(&text))));
     text
 }
@@ -755,7 +751,7 @@ fn bodies_eq(branch: &[N], prev: &[N], span: &N, insert_break: bool) -> bool {
     if insert_break {
         // The `break` is a new node each time: nothing to keep.
         let left = eval::atom(span, Data::Block { body: b });
-        return *codegen::print(&left) == *printed_block(prev.to_vec(), span);
+        return *codegen::print_fragment(&left) == *printed_block(prev.to_vec(), span);
     }
     printed_block(b, span) == printed_block(prev.to_vec(), span)
 }
