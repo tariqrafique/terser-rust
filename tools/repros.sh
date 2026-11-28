@@ -136,4 +136,6 @@ r P0a-default-assign-parens '[x,y=z=2]=a;({a:b=c=1}=d);var[p=q=1]=r;function f([
 r P1a-comment-before-paren-function '/*a*/(/*b*/function(){/*c*/}/*d*/)/*e*/();' '{"compress":false,"mangle":false,"format":{"comments":"all"}}'
 r P1b-some-comment-in-paren-function 'x=/*b*/(/*! k */function(){})();(/*!z*/function(){}).call(1);y=(/*@license q*/function(){});(/*!w*/async function(){})();(/*!v*/class{});!/*!t*/function(){}();z=/*!s*/async /*!r*/function/*!q*/n(){};(/*!p*/function*(){})' "$RT"
 rm_ P1c-license-comment-in-iife '(/*! lic */function(){console.log(1)})();var u=(/*! two */function(a){return a})(2);console.log(u)'
+# `nearest_scope` of a single-use lambda optimized at its reference is the reference's scope.
+r J1-join-object-in-inlined-lambda 'var a={};(function(global){function fail(o){var result={};function inner(){return outer({one:o.one,two:o.two})}result.inner=function(){return inner()};return result}function outer(o){var ret;if(o){ret=o.one}else{ret=o.two}return ret}global.fail=fail})(a);var b=a.fail({one:"PASS"});console.log(b.inner())' '{"compress":{"reduce_funcs":false},"mangle":false}'
 echo "$same same, $diff differ"
