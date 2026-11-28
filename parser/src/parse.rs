@@ -16,6 +16,14 @@ pub fn parse(src: &str) -> Result<N, ParseError> {
     p.parse_toplevel()
 }
 
+/// terser `parse(src, { expression: true })`: one expression (commas allowed); what
+/// follows it is not read.
+pub fn parse_expression(src: &str) -> Result<N, ParseError> {
+    let mut p = Parser::new(src);
+    p.bump()?;
+    p.expression(true, false)
+}
+
 struct Parser {
     tz: Tokenizer,
     token: usize,

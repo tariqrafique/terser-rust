@@ -11,6 +11,7 @@ mod call;
 mod conditional;
 mod drop_unused;
 mod eval;
+mod global_defs;
 mod sequence;
 mod size;
 mod hoist;
@@ -531,9 +532,9 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
     };
     let passes = opts.passes.max(1);
     let expression = opts.expression;
-    // terser `toplevel.resolve_defines(this)`: the `global_defs` hook (not ported yet;
-    // `global_defs.rs` will replace this).
-    let mut tree = resolve_defines(root, minify_opts);
+    // terser `toplevel.resolve_defines(this)`.
+    let global_defs = minify_opts.get("compress").and_then(|c| c.get("global_defs"));
+    let mut tree = global_defs::resolve_defines(root, global_defs, opts.module);
     if expression {
         tree = process_expression(&tree, true);
     }
@@ -567,12 +568,6 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
         tree = process_expression(&tree, false);
     }
     tree
-}
-
-/// terser `AST_Toplevel.resolve_defines` (`global-defs.js`), the `global_defs` option.
-/// Not ported yet: the tree is returned as it is.
-fn resolve_defines(root: &N, _minify_opts: &Value) -> N {
-    Rc::clone(root)
 }
 
 /// terser `index.js` `AST_Scope.process_expression`.
