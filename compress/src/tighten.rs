@@ -233,7 +233,9 @@ pub(crate) fn collapse_step(stmts: Vec<N>, unused: bool, toplevel_vars: bool, lo
     };
     let env = Env { unused, toplevel_vars, locals, declared, in_loop, in_try, in_fn, block_only };
     PHANTOM.with(|p| *p.borrow_mut() = phantom.clone());
+    REWRITTEN.with(|r| r.borrow_mut().clear());
     let out = collapse_statements(stmts, &env);
+    REWRITTEN.with(|r| r.borrow_mut().clear());
     PHANTOM.with(|p| p.borrow_mut().clear());
     out
 }
@@ -381,8 +383,25 @@ fn target_ref(t: &N) -> Option<usize> {
 fn prop_writable(t: &N) -> bool {
     match on_demand(|f| crate::body::demand_prop_writable(t, &f.table)) {
         Some(v) => v,
-        None => PROP_WRITABLE.with(|w| w.borrow().contains(&ptr(t))),
+        None => PROP_WRITABLE.with(|w| w.borrow().contains(&ptr(t))) && !rewritten(t),
     }
+}
+
+thread_local! {
+    /// The property accesses and calls a collapse of this step rewrote in passing. The
+    /// rewrite used to rebuild them, and a rebuilt node is not in `PROP_WRITABLE` or
+    /// `PURE_CALLS` (the sets are by node, filled from the statements the step started
+    /// with), so for the rest of the step such a target was not an lhs and such a call
+    /// was not pure. The rewrite now keeps a node whose children did not change; this set
+    /// keeps those answers.
+    static REWRITTEN: std::cell::RefCell<HashSet<usize>> = Default::default();
+}
+
+fn rewritten(n: &N) -> bool {
+    REWRITTEN.with(|r| {
+        let r = r.borrow();
+        !r.is_empty() && r.contains(&ptr(n))
+    })
 }
 
 thread_local! {
@@ -418,7 +437,13 @@ pub(crate) fn set_pure_calls(map: HashMap<usize, PureCall>) {
 }
 
 fn pure_call(n: &N) -> Option<PureCall> {
-    PURE_CALLS.with(|d| d.borrow().get(&ptr(n)).copied())
+    PURE_CALLS.with(|d| {
+        let d = d.borrow();
+        if d.is_empty() {
+            return None;
+        }
+        d.get(&ptr(n)).copied().filter(|_| !rewritten(n))
+    })
 }
 
 /// terser `AST_SymbolRef.is_declared` for the references the symbol table
@@ -864,8 +889,25 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
     // Trace: a candidate retried after a restart with the same outcome is not reported again
     // (terser does not restart; it goes on to the earlier statements).
     let mut traced: HashSet<String> = HashSet::default();
+    // The trailing statements whose candidates all failed, last statement first, each with
+    // its candidates' names. A collapse restarts from the end (terser does not; it goes on
+    // to the earlier statements with the candidates it already has), and on a long list
+    // every restart tried every candidate again. What a statement's candidates do depends
+    // on the statements from it to the end and on the counts of the candidates' names
+    // (`apply_candidate` reads `counts` by `cand.name` only), so a statement in the suffix a
+    // collapse left alone, with no candidate name whose counts it changed, fails again and
+    // is skipped. The first statement is always tried: `extract_args` runs there.
+    // A rewrite also takes later statements' property targets and option-pure calls out of
+    // their sets (`REWRITTEN`). Losing a target only removes a candidate; a call that stops
+    // being pure could change what a candidate does, so nothing is skipped when there are any.
+    let mut failed: Vec<Vec<String>> = Vec::new();
+    let memo = PURE_CALLS.with(|d| d.borrow().is_empty());
     while index > 0 && guard < 400 {
         index -= 1;
+        let dist = stmts.len() - 1 - index;
+        if index != 0 && dist < failed.len() {
+            continue;
+        }
         // terser `extract_candidates`, then `candidates.pop()` so the last one runs first.
         let _x = ast::prof::excl("x.cs.extract");
         let mut candidates = extract_candidates(&stmts[index], env, &block_names);
@@ -877,6 +919,7 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
             candidates = args;
         }
         let mut restarted = false;
+        let names: Vec<String> = if index != 0 && dist == failed.len() { candidates.iter().map(|c| c.name.clone()).collect() } else { Vec::new() };
         while let Some(cand) = candidates.pop() {
             let mut info = CandTrace::default();
             let _x = ast::prof::excl("x.cs.apply");
@@ -887,8 +930,12 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
             }
             if let Some(next) = next {
                 let _x = ast::prof::excl("x.cs.update");
-                counts.update(&stmts, &next);
+                let (suffix, renamed) = counts.update(&stmts, &next);
                 drop(_x);
+                failed.truncate(suffix);
+                if let Some(k) = failed.iter().position(|names| names.iter().any(|n| renamed.contains(n))) {
+                    failed.truncate(k);
+                }
                 stmts = next;
                 changed = true;
                 guard += 1;
@@ -899,6 +946,9 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
         }
         if restarted {
             continue;
+        }
+        if memo && index != 0 && dist == failed.len() {
+            failed.push(names);
         }
     }
     (stmts, changed)
@@ -1361,6 +1411,7 @@ fn apply_candidate(
         && (mangleable
             || (matches!(cand.kind, Kind::Var | Kind::Arg) && single)
             || (matches!(cand.kind, Kind::Assign | Kind::Post | Kind::Pre) && cand.prop.is_none() && target_refs.map_or(total == 2 && hidden == 0, |r| r == 2)));
+    let _x = ast::prof::excl("x.ap.lvalues");
     let mut lvalues = if matches!(cand.kind, Kind::Post | Kind::Pre) {
         HashMap::default()
     } else {
@@ -1384,6 +1435,8 @@ fn apply_candidate(
     let may_throw = expr_may_throw(&cand.value, env.declared)
         || cand.kind == Kind::Assign && cand.prop.as_ref().is_some_and(|p| expr_may_throw(p, env.declared));
     let target_reads = if mode == Mode::ValueAll { reads } else { 1 };
+    drop(_x);
+    let _x = ast::prof::excl("x.ap.shadow");
     let mut scan = Scan {
         cand,
         at: 0,
@@ -1422,6 +1475,8 @@ fn apply_candidate(
             })
         }),
     };
+    drop(_x);
+    let _x = ast::prof::excl("x.ap.scan");
     if let Some(arg) = &cand.arg {
         // terser: `args[j].transform(scanner)` with `can_replace` false, then the body.
         for a in &arg.scan {
@@ -1445,6 +1500,8 @@ fn apply_candidate(
         }
     }
     info.abort = scan.abort;
+    drop(_x);
+    let _x = ast::prof::excl("x.ap.rewrite");
     if scan.sites.is_empty() {
         return None;
     }
@@ -1461,6 +1518,7 @@ fn apply_candidate(
         hit: 0,
         saw_cand: false,
         left,
+        visited: Vec::new(),
     };
     let mut next = Vec::with_capacity(stmts.len());
     for (i, stmt) in stmts.iter().enumerate() {
@@ -1476,6 +1534,7 @@ fn apply_candidate(
         return None;
     }
     info.replaced = rw.hit;
+    REWRITTEN.with(|r| r.borrow_mut().extend(rw.visited.iter().copied()));
     if mode == Mode::Move && matches!(cand.kind, Kind::Assign | Kind::Pre) {
         MOVED_WRITES.with(|m| m.borrow_mut().push(cand.node.id()));
     }
@@ -2099,6 +2158,9 @@ struct Rw {
     /// (`multi_replacer` puts the same `candidate.value` at each); the scan
     /// and the rewrite meet them in the same order.
     left: HashMap<usize, usize>,
+    /// The property accesses and calls the rewrite passed through and left as they were
+    /// (`REWRITTEN`).
+    visited: Vec<usize>,
 }
 
 fn rewrite_stmt(n: &N, cand: &Cand, sites: &HashSet<usize>, mode: Mode, rw: &mut Rw) -> Option<N> {
@@ -2146,6 +2208,7 @@ fn rewrite(
             return match exprs.len() {
                 0 => None,
                 1 => Some(exprs.into_iter().next().unwrap()),
+                _ if same_children(&n.data, &Data::Seq { exprs: exprs.clone() }) => Some(Rc::clone(n)),
                 _ => Some(renode(n, Data::Seq { exprs })),
             };
         }
@@ -2401,7 +2464,41 @@ fn rewrite(
         },
         _ => return Some(Rc::clone(n)),
     };
+    // The rewrite is terser's in-place `TreeTransformer`: a node none of whose children
+    // changed is the same node. (It used to be rebuilt, every node of every later statement
+    // per collapse; `REWRITTEN` keeps what followed from that.)
+    if same_children(&n.data, &data) {
+        if matches!(n.data, Data::Dot { .. } | Data::Sub { .. } | Data::Call { .. }) {
+            rw.visited.push(ptr(n));
+        }
+        return Some(Rc::clone(n));
+    }
     Some(renode(n, data))
+}
+
+/// Whether `a` and `b` hold the same child nodes in the same order.
+fn same_children(a: &Data, b: &Data) -> bool {
+    let mut small = [0usize; 8];
+    let mut more: Vec<usize> = Vec::new();
+    let mut len = 0;
+    ast::data_children(a, &mut |c| {
+        if len < small.len() {
+            small[len] = ptr(c);
+        } else {
+            more.push(ptr(c));
+        }
+        len += 1;
+    });
+    let mut i = 0;
+    let mut same = true;
+    ast::data_children(b, &mut |c| {
+        let old = if i < small.len() { small.get(i).copied().filter(|_| i < len) } else { more.get(i - small.len()).copied() };
+        if old != Some(ptr(c)) {
+            same = false;
+        }
+        i += 1;
+    });
+    same && i == len
 }
 
 fn rewrite_list(
@@ -2611,13 +2708,24 @@ impl Counts {
 
     fn add(&mut self, other: &Counts) {
         for (name, &(r, w, h)) in &other.refs {
-            let e = self.refs.entry(name.clone()).or_insert((0, 0, 0));
-            e.0 += r;
-            e.1 += w;
-            e.2 += h;
+            match self.refs.get_mut(name) {
+                Some(e) => {
+                    e.0 += r;
+                    e.1 += w;
+                    e.2 += h;
+                }
+                None => {
+                    self.refs.insert(name.clone(), (r, w, h));
+                }
+            }
         }
         for (name, &k) in &other.decls {
-            *self.decls.entry(name.clone()).or_insert(0) += k;
+            match self.decls.get_mut(name) {
+                Some(e) => *e += k,
+                None => {
+                    self.decls.insert(name.clone(), k);
+                }
+            }
         }
     }
 
@@ -2682,8 +2790,9 @@ impl CountsCache {
         }
     }
 
-    /// Move from `old` to `new`.
-    fn update(&mut self, old: &[N], new: &[N]) {
+    /// Move from `old` to `new`. Returns the length of the suffix the lists share and the
+    /// names whose counts changed.
+    fn update(&mut self, old: &[N], new: &[N]) -> (usize, HashSet<String>) {
         // A collapse touches a few statements: the lists share a prefix and a suffix, whose
         // statements cancel out below, so only the window between them is compared.
         let pre = old.iter().zip(new).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
@@ -2696,11 +2805,26 @@ impl CountsCache {
         for s in new {
             *seen.entry(ptr(s)).or_insert(0) += 1;
         }
+        let mut delta: HashMap<String, [isize; 4]> = HashMap::default();
+        let mut note = |counts: &Counts, sign: isize| {
+            for (name, &(r, w, h)) in &counts.refs {
+                let d = delta.entry(name.clone()).or_insert([0; 4]);
+                d[0] += sign * r as isize;
+                d[1] += sign * w as isize;
+                d[2] += sign * h as isize;
+            }
+            for (name, &k) in &counts.decls {
+                delta.entry(name.clone()).or_insert([0; 4])[3] += sign * k as isize;
+            }
+        };
         // Removals first: a statement both removed and added keeps its entry.
         for s in old {
             let d = seen.get_mut(&ptr(s)).unwrap();
             if *d < 0 {
                 *d += 1;
+                if let Some((_, counts, _)) = self.per.get(&ptr(s)) {
+                    note(counts, -1);
+                }
                 self.remove(s);
             }
         }
@@ -2709,8 +2833,12 @@ impl CountsCache {
             if *d > 0 {
                 *d -= 1;
                 self.insert(s);
+                if let Some((_, counts, _)) = self.per.get(&ptr(s)) {
+                    note(counts, 1);
+                }
             }
         }
+        (suf, delta.into_iter().filter(|(_, d)| d.iter().any(|&x| x != 0)).map(|(name, _)| name).collect())
     }
 }
 
