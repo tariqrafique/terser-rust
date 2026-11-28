@@ -877,12 +877,10 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
     let _x = ast::prof::excl("x.cs.block_names");
     let block_names = block_scoped_names(&stmts);
     drop(_x);
-    let _x = ast::prof::excl("x.cs.escaped");
-    let escaped = escaped_names(&stmts);
-    drop(_x);
-    let _x = ast::prof::excl("x.cs.counts");
-    let mut counts = CountsCache::new(&stmts);
-    drop(_x);
+    // The escaped names and the reference counts are for `apply_candidate`: they are taken
+    // when the first candidate turns up (the statements are still the ones given), so a
+    // list with no candidate does not walk its subtree for them.
+    let mut lazy: Option<(HashSet<String>, CountsCache)> = None;
     let mut changed = false;
     let mut guard = 0;
     let mut index = stmts.len();
@@ -918,12 +916,17 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
             args.append(&mut candidates);
             candidates = args;
         }
+        if lazy.is_none() && !candidates.is_empty() {
+            let _x = ast::prof::excl("x.cs.counts");
+            lazy = Some((escaped_names(&stmts), CountsCache::new(&stmts)));
+        }
         let mut restarted = false;
         let names: Vec<String> = if index != 0 && dist == failed.len() { candidates.iter().map(|c| c.name.clone()).collect() } else { Vec::new() };
         while let Some(cand) = candidates.pop() {
             let mut info = CandTrace::default();
             let _x = ast::prof::excl("x.cs.apply");
-            let next = apply_candidate(&stmts, index, &cand, env, &escaped, &counts.total, &mut info);
+            let (escaped, counts) = lazy.as_mut().expect("taken with the first candidate");
+            let next = apply_candidate(&stmts, index, &cand, env, escaped, &counts.total, &mut info);
             drop(_x);
             if crate::trace::on() {
                 info.emit(&cand, next.is_some(), &mut traced);

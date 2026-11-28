@@ -712,26 +712,60 @@ fn can_flatten_body(body: &[N], inline: i32) -> Option<N> {
     ret(stat, span)
 }
 
-struct Inject {
+struct Inject<'a> {
     /// Id of the statement in the scope body that holds the call.
     stmt: ast::NodeId,
     in_loop: bool,
     /// Names bound or referenced in the target scope and its parents
     /// (terser `conflicting_def`).
-    taken: HashSet<String>,
+    taken: Taken<'a>,
     /// Names the target scope already declares (`scope.variables`).
-    scope_vars: HashSet<String>,
+    scope_vars: ScopeVars,
     key: crate::ScopeKey,
 }
 
-impl Inject {
+/// The union `conflicting_def` asks, as the sets it is made of: copying every enclosing
+/// scope's names (the toplevel's included) into one set for each call was most of the
+/// cost of `inline_into_call`.
+struct Taken<'a> {
+    /// `Cx.locals`.
+    frames: &'a [HashSet<String>],
+    /// Each scope's names on the chain (`Cx.scope_all_names`), or the scope's free
+    /// references without a symbol table.
+    shared: Vec<Rc<HashSet<String>>>,
+    /// The names flattens added to the chain's scopes, as they were when this was made.
+    injected: HashSet<String>,
+    scope_vars: ScopeVars,
+}
+
+impl Taken<'_> {
+    fn contains(&self, name: &str) -> bool {
+        self.frames.iter().any(|f| f.contains(name)) || self.shared.iter().any(|s| s.contains(name)) || self.injected.contains(name) || self.scope_vars.contains(name)
+    }
+}
+
+/// The target scope's parameters and hoisted names (shared, by scope node), and the names
+/// flattens added to it.
+#[derive(Clone)]
+struct ScopeVars {
+    own: Rc<HashSet<String>>,
+    injected: HashSet<String>,
+}
+
+impl ScopeVars {
+    fn contains(&self, name: &str) -> bool {
+        self.own.contains(name) || self.injected.contains(name)
+    }
+}
+
+impl Inject<'_> {
     fn conflicts(&self, name: &str) -> bool {
         self.taken.contains(name)
     }
 }
 
 /// terser `can_inject_symbols`.
-fn can_inject_symbols(func: &N, params: &[N], body: &[N], cx: &Cx) -> Option<Inject> {
+fn can_inject_symbols<'a>(func: &N, params: &[N], body: &[N], cx: &'a Cx) -> Option<Inject<'a>> {
     let mut block_scoped: HashSet<String> = HashSet::default();
     let mut in_loop = false;
     let stack = &cx.parents;
@@ -794,10 +828,8 @@ fn can_inject_symbols(func: &N, params: &[N], body: &[N], cx: &Cx) -> Option<Inj
     let inline = cx.opts.inline;
     // `conflicting_def`: names declared in this scope or any parent, and names
     // this scope's code reads from outside it.
-    let mut taken: HashSet<String> = HashSet::default();
-    for frame in &cx.locals {
-        taken.extend(frame.iter().cloned());
-    }
+    let mut shared: Vec<Rc<HashSet<String>>> = Vec::new();
+    let mut taken_injected: HashSet<String> = HashSet::default();
     match &cx.syms {
         // terser `conflicting_def` walks `parent_scope` from the defun scope:
         // each scope's `variables` (as `figure_out_scope` left them at the start
@@ -810,13 +842,13 @@ fn can_inject_symbols(func: &N, params: &[N], body: &[N], cx: &Cx) -> Option<Inj
             // reparents an inlined lambda), ending at the toplevel.
             let ids = stack[..=scope_idx].iter().filter_map(|n| table.scope_of(n));
             for id in ids.chain(std::iter::once(0)) {
-                if let Some(defs) = table.scope_defs.get(&id) {
-                    taken.extend(defs.iter().map(|&d| table.defs[d].name.clone()));
+                if let Some(names) = cx.scope_all_names(table, id) {
+                    shared.push(names);
                 }
                 // `append_var` adds a flattened call's names to that scope's
                 // `variables`.
                 if let Some(names) = cx.injected.borrow().get(&crate::ScopeKey::Index(id)) {
-                    taken.extend(names.iter().cloned());
+                    taken_injected.extend(names.iter().cloned());
                 }
             }
         }
@@ -826,30 +858,34 @@ fn can_inject_symbols(func: &N, params: &[N], body: &[N], cx: &Cx) -> Option<Inj
                 free_refs(sc, &mut set);
                 set
             });
-            taken.extend(free.iter().cloned());
+            shared.push(free);
         }
     }
-    let mut scope_vars: HashSet<String> = HashSet::default();
-    match &scope.data {
-        Data::Func { args, body, .. } => {
-            for a in args {
-                binding_names(a, &mut scope_vars);
+    let own = cx.cached_names(scope, 4, |scope| {
+        let mut scope_vars: HashSet<String> = HashSet::default();
+        match &scope.data {
+            Data::Func { args, body, .. } => {
+                for a in args {
+                    binding_names(a, &mut scope_vars);
+                }
+                hoisted_names(body, &mut scope_vars);
             }
-            hoisted_names(body, &mut scope_vars);
+            Data::Toplevel { body } | Data::StaticBlock { body } => hoisted_names(body, &mut scope_vars),
+            _ => {}
         }
-        Data::Toplevel { body } | Data::StaticBlock { body } => hoisted_names(body, &mut scope_vars),
-        _ => {}
-    }
+        scope_vars
+    });
+    let mut scope_vars = ScopeVars { own, injected: HashSet::default() };
     // Names earlier flattens added to this scope (`scope.variables`).
     let key = match cx.syms.as_ref().and_then(|t| t.scope_of(scope)) {
         Some(index) => crate::ScopeKey::Index(index),
         None => crate::ScopeKey::Node(scope.id()),
     };
     if let Some(names) = cx.injected.borrow().get(&key) {
-        taken.extend(names.iter().cloned());
-        scope_vars.extend(names.iter().cloned());
+        taken_injected.extend(names.iter().cloned());
+        scope_vars.injected.extend(names.iter().cloned());
     }
-    taken.extend(scope_vars.iter().cloned());
+    let taken = Taken { frames: &cx.locals, shared, injected: taken_injected, scope_vars: scope_vars.clone() };
     let atom_name = |n: &str| matches!(n, "Infinity" | "NaN" | "undefined");
     let mut injected: Vec<String> = Vec::new();
     // `can_inject_vars`
@@ -1203,7 +1239,7 @@ fn trim_unused(func: &N, args: &[N], direct: bool, cx: &Cx) -> (Option<N>, Vec<N
     // the expression of a rest parameter. A default or a pattern (the flag is
     // on its `left`, not on `argnames[i]`) is never trimmed. A read in another
     // parameter's default keeps a parameter in use.
-    let unused_sym = |p: &N| !inside_callee && is_simple_funarg(p) && sym_str(p).is_some_and(|name| !refs_name(body, name) && !refs_name(params, name));
+    let unused_sym = |p: &N| !inside_callee && is_simple_funarg(p) && sym_str(p).is_some_and(|name| !func_fact(func, Rc::as_ptr(p) as usize, || refs_name(body, name) || refs_name(params, name)));
     let mut kept = Vec::new();
     let mut last = 0usize;
     let mut i = 0;
@@ -1256,11 +1292,34 @@ fn is_simple_funarg(n: &N) -> bool {
     matches!(n.data, Data::Symbol { kind: SymKind::Funarg, .. })
 }
 
+thread_local! {
+    /// Answers that depend on a function node alone (`fn_pinned`, `uses_arguments`,
+    /// `contains_this`, a parameter's reads), by (function, question). Every call of a
+    /// function asked them again, each with a walk of the callee's body. The node is held
+    /// weakly: a live node's address is its own.
+    static FUNC_FACTS: std::cell::RefCell<ast::fx::FxHashMap<(usize, usize), (std::rc::Weak<ast::Node>, bool)>> = Default::default();
+}
+
+/// Drop the per-function answers (`compress` calls it when a pass ends).
+pub(crate) fn clear_func_facts() {
+    FUNC_FACTS.with(|m| m.borrow_mut().clear());
+}
+
+fn func_fact(func: &N, question: usize, f: impl FnOnce() -> bool) -> bool {
+    let key = (Rc::as_ptr(func) as usize, question);
+    if let Some(hit) = FUNC_FACTS.with(|m| m.borrow().get(&key).filter(|(w, _)| w.strong_count() > 0).map(|(_, v)| *v)) {
+        return hit;
+    }
+    let v = f();
+    FUNC_FACTS.with(|m| m.borrow_mut().insert(key, (Rc::downgrade(func), v)));
+    v
+}
+
 fn fn_pinned(func: &N) -> bool {
     let Data::Func { body, .. } = &func.data else {
         return false;
     };
-    body.iter().any(pinned_node)
+    func_fact(func, 0, || body.iter().any(pinned_node))
 }
 
 fn pinned_node(n: &N) -> bool {
@@ -1279,7 +1338,7 @@ fn uses_arguments(func: &N) -> bool {
     if matches!(kind, FuncKind::Arrow) {
         return false;
     }
-    body.iter().any(mentions_arguments)
+    func_fact(func, 1, || body.iter().any(mentions_arguments))
 }
 
 fn mentions_arguments(n: &N) -> bool {
@@ -1325,7 +1384,7 @@ fn contains_this(func: &N) -> bool {
     let Data::Func { body, .. } = &func.data else {
         return false;
     };
-    body.iter().any(has_this)
+    func_fact(func, 2, || body.iter().any(has_this))
 }
 
 fn has_this(n: &N) -> bool {

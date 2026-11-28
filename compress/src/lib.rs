@@ -816,6 +816,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
         retransform: std::cell::Cell::new(false),
         scope_cache: RefCell::new(HashMap::default()),
         scope_def_names: RefCell::new(HashMap::default()),
+        scope_all_names: RefCell::new(HashMap::default()),
         pre_tighten: RefCell::new(ast::IdSet::default()),
         transform_body: RefCell::new(ast::IdSet::default()),
         foreign_lambda: None,
@@ -856,6 +857,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
     cx.syms = Some(table);
     let out = ast::prof::time("compress.transform", || transform(root, &mut cx));
     tighten::clear_summaries();
+    call::clear_func_facts();
     let out = if let Some(table) = &cx.syms {
         ast::prof::time("compress.drop_replaced", || {
             syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars, cx.opts.top_retain.as_ref())
@@ -950,6 +952,9 @@ struct Cx {
     /// The declared names of each symbol-table scope (`body.rs` `visible_names`), with the
     /// length of its `scope_defs` when they were collected (`define_hoisted` appends).
     scope_def_names: RefCell<HashMap<usize, (usize, std::rc::Rc<HashSet<String>>)>>,
+    /// The names of every definition of each symbol-table scope, undeclared globals
+    /// included (`call.rs` `can_inject_symbols`), cached like `scope_def_names`.
+    scope_all_names: RefCell<HashMap<usize, (usize, std::rc::Rc<HashSet<String>>)>>,
     /// Nodes terser `.optimize()`s once where they are made (an inlined lambda
     /// copy): `tighten_body` runs on them before their children are descended,
     /// and never again (`OPTIMIZED`).
@@ -982,6 +987,21 @@ impl Cx {
         let set = std::rc::Rc::new(f(node));
         self.scope_cache.borrow_mut().insert(key, (Rc::clone(node), std::rc::Rc::clone(&set)));
         set
+    }
+
+    /// The names of scope `id`'s definitions (`SymTable.scope_defs`), cached until
+    /// `define_hoisted` adds one.
+    pub(crate) fn scope_all_names(&self, table: &syms::SymTable, id: usize) -> Option<std::rc::Rc<HashSet<String>>> {
+        let defs = table.scope_defs.get(&id)?;
+        let mut cache = self.scope_all_names.borrow_mut();
+        if let Some((len, names)) = cache.get(&id) {
+            if *len == defs.len() {
+                return Some(std::rc::Rc::clone(names));
+            }
+        }
+        let names: std::rc::Rc<HashSet<String>> = std::rc::Rc::new(defs.iter().map(|&d| table.defs[d].name.clone()).collect());
+        cache.insert(id, (defs.len(), std::rc::Rc::clone(&names)));
+        Some(names)
     }
 
     fn shadowed(&self, name: &str) -> bool {
