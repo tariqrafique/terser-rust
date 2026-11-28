@@ -4,7 +4,7 @@
 //! any enclosing scope. Copying the toplevel's names into a fresh set for each block made that
 //! quadratic on large modules; these share each scope's (cached) set instead.
 
-use std::collections::HashSet;
+use ast::fx::FxHashSet as HashSet;
 use std::rc::Rc;
 
 /// The union of shared name sets. A layer is not copied; `contains` asks each.

@@ -125,6 +125,11 @@ r T8-arguments-value-not-collapsed 'export function c(){let cfg=arguments[0];p(c
 r T9-reassoc-left-negated 'function ck(p){if(p.n&&!H)return!1;if(p.m&&!T)return!1;if(A)return!1;return C}export function k(x){return ck(x)}'
 r T10-template-value-not-collapsed 'export function f(u){const r=`a${u}`;return new R(r,1)}'
 r T11-hoist-props-nested-object 'const AG={a:{G:1}};export function ga(){return P(AG.a.G)}'
+# Stack overflow (process abort) with `reduce_funcs: false`: the reminify option set 9 of test/compress
+# on reduce_vars/recursive_inlining_{1,2}. The flattened function was not flagged SQUEEZED (inline.js 435).
+RF='{"compress":{"reduce_funcs":false}}'
+r S1-mutual-recursion-flatten-overflow '!function(){function foo(){bar()}function bar(){foo()}console.log("PASS")}();' "$RF"
+r S2-mutual-recursion-3-flatten-overflow '!function(){function foo(){qux()}function bar(){foo()}function qux(){bar()}console.log("PASS")}();' "$RF"
 # Printer (GAPS.md): roundtrip options, `P1a` with `comments: "all"`.
 RT='{"compress":false,"mangle":false}'
 r P0a-default-assign-parens '[x,y=z=2]=a;({a:b=c=1}=d);var[p=q=1]=r;function f([a=b=1]){}function g(a=b=1,{c=d=2}){}(x=y=1)=>1;[a=b?c:d,e=(f,g)]=h' "$RT"

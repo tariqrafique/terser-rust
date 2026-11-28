@@ -3,7 +3,7 @@
 //! Both run at the start of `Compressor.before`, before the scope is descended.
 
 use ast::{Data, DefKind, FuncKind, Key, N, Node, SymKind};
-use std::collections::{HashMap, HashSet};
+use ast::fx::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 
 use crate::syms::{self, SingleUse, SymTable};
@@ -63,7 +63,7 @@ fn hoist_declarations(n: &N, hoist_funs: bool, hoist_vars: bool) -> N {
     let mut body: Vec<N> = orig_body.iter().map(|c| h.rewrite(c, Parent::Scope)).collect();
     if h.vars_found > 0 {
         // Collect only vars which don't show up in self's arguments list.
-        let mut params: HashSet<String> = HashSet::new();
+        let mut params: HashSet<String> = HashSet::default();
         if let Data::Func { args, .. } = &n.data {
             for arg in args {
                 collect_decl_names(arg, &mut params);
@@ -318,7 +318,7 @@ fn count_node(n: &N, count: &mut i32) {
 fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&TopRetain>, table: Option<&SymTable>) -> N {
     let Some(table) = table else { return Rc::clone(n) };
     let Some(&scope) = table.scope_of(n).as_ref() else { return Rc::clone(n) };
-    let mut plan: HashMap<usize, Hoisted> = HashMap::new();
+    let mut plan: HashMap<usize, Hoisted> = HashMap::default();
     // The names in scope, built on the first new variable (most scopes hoist nothing).
     let mut used = None;
     let mut uses = None;
@@ -361,7 +361,7 @@ fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars:
                 _ => None,
             }).collect();
             if !uses_are_props(uses.get_or_insert_with(|| prop_uses(root, table)), id, &keys) { continue }
-            let mut mapped = HashMap::new();
+            let mut mapped = HashMap::default();
             let base = &d.name;
             // terser names the new variables in property order.
             let ordered: Vec<String> = props.iter().filter_map(|p| match &p.data {
@@ -454,7 +454,7 @@ fn prop_uses(scope: &N, table: &SymTable) -> HashMap<usize, PropUses> {
         }
         ast::walk_children(n, &mut |c| walk(c, table, skip, out));
     }
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     walk(scope, table, &mut Vec::new(), &mut out);
     out
 }
@@ -552,7 +552,7 @@ struct Hoisted {
 }
 
 fn visible_names(table: &SymTable, scope: usize) -> HashSet<String> {
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     let mut cursor = Some(scope);
     let mut guard = 0;
     while let Some(id) = cursor {

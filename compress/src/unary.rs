@@ -5,14 +5,14 @@
 //! Helpers: `inference.js` `negate` / `bitwise_negate`, `drop-side-effect-free.js`.
 
 use ast::{Data, FuncKind, Key, N, Seg, SymKind};
-use std::collections::HashSet;
+use ast::fx::FxHashSet as HashSet;
 use std::rc::Rc;
 
 use crate::eval::{self, atom, binary, is_iife_call, is_number, num, to_int32, unary, void0};
 use crate::Cx;
 
 pub fn optimize(n: &N, cx: &Cx) -> N {
-    let mut active = HashSet::new();
+    let mut active = HashSet::default();
     optimize_inner(n, cx, &mut active)
 }
 
@@ -999,7 +999,7 @@ pub(crate) fn opt_arguments(n: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
     let def = &table.defs[table.def_of(expr)?];
     // `expr.definition().orig.length == 1`: the function's own `arguments`, not a
     // parameter, `var` or block declaration of that name.
-    let mut declared = HashSet::new();
+    let mut declared = HashSet::default();
     for arg in args {
         crate::collect_binding(arg, &mut declared);
     }
@@ -1007,7 +1007,7 @@ pub(crate) fn opt_arguments(n: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
     if !def.funarg || def.undeclared || declared.contains("arguments") {
         return None;
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for arg in args {
         let Data::Symbol { name, .. } = &arg.data else {
             return None;
