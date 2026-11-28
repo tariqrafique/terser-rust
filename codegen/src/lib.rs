@@ -444,9 +444,13 @@ impl<'a> Out<'a> {
         if matches!(node.data, Data::Directive { .. }) {
             // keep
         }
-        self.prepend_comments(node);
+        if !self.no_comments || self.buf.is_empty() {
+            self.prepend_comments(node);
+        }
         self.codegen(node);
-        self.append_comments(node);
+        if !self.no_comments {
+            self.append_comments(node);
+        }
         let _ = was_directive;
     }
 
@@ -2062,7 +2066,7 @@ impl<'a> Out<'a> {
             Vec::new()
         } else {
             self.printed_lists.insert(list_id);
-            start.comments_before.clone()
+            start.comments_before.to_vec()
         };
         if let Some(val) = keyword_value {
             hoist_comments(val, &mut comments, &mut self.printed_lists);
@@ -2127,7 +2131,7 @@ impl<'a> Out<'a> {
     #[cfg(debug_assertions)]
     fn check_no_comments(&self, node: &N) {
         for t in [&node.start, &node.end].into_iter().flatten() {
-            let kept = t.comments_before.iter().chain(&t.comments_after).any(|c| self.comment_filter(c));
+            let kept = t.comments_before.iter().chain(t.comments_after.iter()).any(|c| self.comment_filter(c));
             assert!(!kept, "with_comment_counts: a token holds a comment that the print keeps");
         }
     }
@@ -3094,16 +3098,12 @@ fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut Stri
         t[0xef] = 4;
         t
     };
-    let (mut dq, mut sq) = (0usize, 0usize);
-    let mut seen = 0u8;
-    for &b in bytes {
-        let c = CLASS[b as usize];
-        dq += (c & 1) as usize;
-        sq += ((c >> 1) & 1) as usize;
-        seen |= c;
-    }
-    // Whether a byte other than a quote may need an escape.
-    let special = seen & 4 != 0;
+    // Three passes without a table or a branch, which the compiler turns into vector code.
+    let dq = bytes.iter().filter(|&&b| b == b'"').count();
+    let sq = bytes.iter().filter(|&&b| b == b'\'').count();
+    // Whether a byte other than a quote may need an escape: class 4.
+    let special = bytes.iter().fold(false, |any, &b| any | (b == b'\\') | (b == b'`') | (b == 0) | (b.wrapping_sub(0x08) <= 0x05) | (b == 0xe2) | (b == 0xef));
+    debug_assert_eq!(special, bytes.iter().any(|&b| CLASS[b as usize] & 4 != 0));
     let q = if quote == Some('`') {
         b'`'
     } else {

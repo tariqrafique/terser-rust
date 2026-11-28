@@ -334,7 +334,7 @@ impl<'a> Parser<'a> {
         let Some(tok) = before else { return };
         let comments = match self.tz.index_of_pos(tok.pos) {
             Some(idx) => self.tz.comments_before(idx),
-            None => &tok.comments_before,
+            None => &tok.comments_before[..],
         };
         if comments.is_empty() {
             return;

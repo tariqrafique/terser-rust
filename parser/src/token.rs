@@ -995,11 +995,11 @@ impl<'a> Tokenizer<'a> {
     }
 
     #[inline]
-    fn copy_list(list: &[Comment]) -> Vec<Comment> {
+    fn copy_list(list: &[Comment]) -> ast::Comments {
         if list.is_empty() {
-            Vec::new()
+            ast::Comments::default()
         } else {
-            list.to_vec()
+            list.to_vec().into()
         }
     }
 
@@ -1020,6 +1020,14 @@ impl<'a> Tokenizer<'a> {
 
     /// Whether `snap` is what [`Tokenizer::materialize`] would make of the token now.
     fn snap_valid(&self, t: &LiveTok, snap: &Tok) -> bool {
+        // Nearly always: no comment on either side, now or then.
+        if self.list_slot[t.comments_before as usize] == 0 && self.list_slot[t.comments_after as usize] == 0 {
+            return snap.nlb == t.nlb
+                && snap.comments_id == t.comments_before + 1
+                && snap.comments_after_id == t.comments_after + 1
+                && snap.comments_before.is_empty()
+                && snap.comments_after.is_empty();
+        }
         let same = |list: u32, id: u32, had: &[Comment]| {
             let now = self.list(list);
             id == list + 1 && now.len() == had.len() && now.first().map(|c| c.nlb) == had.first().map(|c| c.nlb)
@@ -1314,10 +1322,16 @@ impl<'a> Tokenizer<'a> {
 
     fn skip_whitespace(&mut self) {
         loop {
-            let Some(&u) = self.text.get(self.pos) else { break };
-            if u == 0x20 || u == 0x09 {
-                self.bump_ascii();
-            } else if u == 0x0a {
+            // A run of spaces and tabs: indentation, mostly.
+            let start = self.pos;
+            let mut pos = start;
+            while let Some(&(0x20 | 0x09)) = self.text.get(pos) {
+                pos += 1;
+            }
+            self.pos = pos;
+            self.col += (pos - start) as u32;
+            let Some(&u) = self.text.get(pos) else { break };
+            if u == 0x0a {
                 self.pos += 1;
                 self.newline_before = true;
                 self.line += 1;
@@ -1802,10 +1816,8 @@ impl<'a> Tokenizer<'a> {
         let start = self.pos;
         let text = &self.text;
         if start < text.len() && is_ascii_id_start(text[start]) {
-            let mut end = start + 1;
-            while end < text.len() && is_ascii_id_char(text[end]) {
-                end += 1;
-            }
+            let rest = &text[start + 1..];
+            let end = start + 1 + rest.iter().position(|&u| !is_ascii_id_char(u)).unwrap_or(rest.len());
             if end >= text.len() || (text[end] < 0x80 && text[end] != b'\\' as u16) {
                 self.pos = end;
                 self.col += (end - start) as u32;

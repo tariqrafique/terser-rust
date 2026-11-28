@@ -30,16 +30,45 @@ pub struct Comment {
     pub nlb: bool,
 }
 
+/// A token's comments before or after it, read as a slice. Nearly every token has none, so
+/// the list is one pointer: with it a shared token is 64 bytes, one cache line, where two
+/// vectors made it 96.
+#[derive(Clone, Default)]
+pub struct Comments(Option<Box<Vec<Comment>>>);
+
+impl std::ops::Deref for Comments {
+    type Target = [Comment];
+    #[inline]
+    fn deref(&self) -> &[Comment] {
+        match &self.0 {
+            Some(list) => list,
+            None => &[],
+        }
+    }
+}
+
+impl From<Vec<Comment>> for Comments {
+    fn from(list: Vec<Comment>) -> Self {
+        Comments(if list.is_empty() { None } else { Some(Box::new(list)) })
+    }
+}
+
+impl std::fmt::Debug for Comments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Tok {
     pub line: u32,
     pub col: u32,
     pub pos: u32,
     pub nlb: bool,
-    pub comments_before: Vec<Comment>,
+    pub comments_before: Comments,
     /// Identity of this comment list. Terser compares the array by reference.
     pub comments_id: u32,
-    pub comments_after: Vec<Comment>,
+    pub comments_after: Comments,
     /// Identity of `comments_after`. Shared with the next token's `comments_before`.
     pub comments_after_id: u32,
 }
