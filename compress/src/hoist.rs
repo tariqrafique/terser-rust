@@ -20,14 +20,16 @@ pub fn take_created() -> Vec<(String, usize, N)> {
 }
 
 thread_local! {
-    /// Names whose `var` `hoist_declarations` turned into assignments: terser
-    /// `to_assignments` sets `name.definition().fixed = false` under `reduce_vars`.
-    static UNFIXED: std::cell::RefCell<Vec<N>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The names of the `var` definitions `hoist_declarations` turned into assignments
+    /// (`to_assignments`), and whether the definition had a value.
+    static ASSIGNED: std::cell::RefCell<Vec<(N, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The definition names whose `fixed` the last `hoist` cleared, for the caller to apply.
-pub fn take_unfixed() -> Vec<N> {
-    UNFIXED.with(|c| std::mem::take(&mut *c.borrow_mut()))
+/// The definitions the last `hoist` passed through `to_assignments`, for the caller to
+/// update: `eliminated++` and `replaced--` on each, and with a value
+/// `name.definition().fixed = false` under `reduce_vars`.
+pub fn take_assigned() -> Vec<(N, bool)> {
+    ASSIGNED.with(|c| std::mem::take(&mut *c.borrow_mut()))
 }
 
 pub fn hoist(n: &N, hoist_props: bool, hoist_funs: bool, hoist_vars: bool, toplevel_vars: bool, top_retain: Option<&str>, table: Option<&SymTable>) -> N {
@@ -280,11 +282,13 @@ fn is_destructuring_def(def: &N) -> bool {
 fn to_assignments(span: &N, defs: &[N]) -> Option<N> {
     let mut assigns = Vec::new();
     for def in defs {
-        let Data::VarDef { name, value: Some(value) } = &def.data else { continue };
-        let refer = sym_ref(name);
-        assigns.push(finish(def, Data::Assign { op: "=".into(), left: refer, right: Rc::clone(value), logical: false }));
-        // `if (reduce_vars) name.definition().fixed = false`: the caller applies it.
-        UNFIXED.with(|c| c.borrow_mut().push(Rc::clone(name)));
+        let Data::VarDef { name, value } = &def.data else { continue };
+        if let Some(value) = value {
+            let refer = sym_ref(name);
+            assigns.push(finish(def, Data::Assign { op: "=".into(), left: refer, right: Rc::clone(value), logical: false }));
+        }
+        // `fixed = false`, `eliminated++`, `replaced--`: the caller applies them.
+        ASSIGNED.with(|c| c.borrow_mut().push((Rc::clone(name), value.is_some())));
     }
     match assigns.len() {
         0 => None,

@@ -66,6 +66,11 @@ pub struct SymbolDef {
     pub replaced: Cell<u32>,
     /// terser `SymbolDef.orig.length`. A parameter redeclared in the body is more than one.
     pub orig_count: u32,
+    /// terser `def.eliminated` and the negative part of `def.replaced`, from
+    /// `to_assignments` (`hoist_vars`): each hoisted definition is `eliminated++` and
+    /// `replaced--`.
+    pub eliminated: Cell<u32>,
+    pub unreplaced: Cell<u32>,
 }
 
 impl SymbolDef {
@@ -770,6 +775,8 @@ fn define(
         single_use: SingleUse::No,
         replaced: Cell::new(0),
         orig_count: 1,
+        eliminated: Cell::new(0),
+        unreplaced: Cell::new(0),
     });
     scopes[scope].names.insert(name, id);
     table.bind_def(node, id);
@@ -867,6 +874,8 @@ impl SymTable {
                     single_use: SingleUse::No,
                     replaced: Cell::new(0),
                     orig_count: 0,
+                    eliminated: Cell::new(0),
+                    unreplaced: Cell::new(0),
                 };
                 let scope = def.scope;
                 self.defs.push(def);
@@ -954,10 +963,11 @@ impl SymTable {
             return None;
         }
         let d = &self.defs[self.def_of(name)?];
+        let unreplaced = d.unreplaced.get() as usize;
         if let Some(&(refs, replaced_then)) = self.fresh_refs.borrow().get(&name.id()) {
-            return Some(refs.saturating_sub(d.replaced.get().saturating_sub(replaced_then) as usize));
+            return Some((refs + unreplaced).saturating_sub(d.replaced.get().saturating_sub(replaced_then) as usize));
         }
-        Some(d.ref_count().saturating_sub(d.replaced.get() as usize))
+        Some((d.ref_count() + unreplaced).saturating_sub(d.replaced.get() as usize))
     }
 }
 

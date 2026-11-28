@@ -1657,7 +1657,7 @@ fn collect_vardef_refs(n: &N, table: &crate::syms::SymTable, out: &mut std::coll
             if let Some(id) = table.def_of(name) {
                 // `usize::MAX`: the name is not in `def.orig` (a plain copy).
                 out.insert(crate::syms::ptr(name), table.referenced(name).unwrap_or(usize::MAX));
-                orig.insert(crate::syms::ptr(name), table.defs[id].orig_count as usize);
+                orig.insert(crate::syms::ptr(name), table.defs[id].orig_count.saturating_sub(table.defs[id].eliminated.get()) as usize);
             }
         }
         _ => {
