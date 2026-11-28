@@ -73,6 +73,75 @@ pub struct At<'a> {
 
 /// terser `lib/compress/inline.js` `inline_into_symbolref`.
 pub fn inline_ref(n: &N, table: &SymTable, at: &At) -> Option<N> {
+    // The checks below ask the same things of the same value several times: one walk of it
+    // serves them all (nothing in the value is bound or unbound in between).
+    FUNC_REFS.with(|c| *c.borrow_mut() = (true, None));
+    let out = inline_ref_at(n, table, at);
+    FUNC_REFS.with(|c| *c.borrow_mut() = (false, None));
+    out
+}
+
+thread_local! {
+    /// Whether [`inline_ref`] is running, and then [`func_refs`] of the value it is looking
+    /// at, by the value's address. Nothing is kept outside `inline_ref`.
+    static FUNC_REFS: std::cell::RefCell<(bool, Option<(usize, Rc<FuncRefs>)>)> = const { std::cell::RefCell::new((false, None)) };
+}
+
+/// What one walk of a lambda or class (nested functions included) finds.
+struct FuncRefs {
+    /// Scope ids of the scope nodes inside it by position. An inlined copy keeps its
+    /// original scope id, whose parent chain does not pass through the function.
+    nested: FxSet<usize>,
+    /// It holds a `this`.
+    has_this: bool,
+    /// Its bound references, in walk order: a node, its definition, and how many references
+    /// it stands for. The references to a definition under the definition's own name are
+    /// one entry (what is asked about a reference depends on its definition and name only);
+    /// a reference under another name is its own entry.
+    refs: Vec<(N, usize, u32)>,
+}
+
+fn func_refs(func: &N, table: &SymTable) -> Rc<FuncRefs> {
+    let key = Rc::as_ptr(func) as usize;
+    if let Some(hit) = FUNC_REFS.with(|c| c.borrow().1.as_ref().filter(|(k, _)| *k == key).map(|(_, r)| Rc::clone(r))) {
+        return hit;
+    }
+    let mut out = FuncRefs { nested: FxSet::default(), has_this: false, refs: Vec::new() };
+    let mut at: HashMap<usize, usize> = HashMap::default();
+    each_node(func, &mut |node| {
+        if let Some(sc) = table.scope_of(node) {
+            out.nested.insert(sc);
+        }
+        match &node.data {
+            Data::This => out.has_this = true,
+            Data::Symbol { name, kind: SymKind::Ref, .. } => {
+                let Some(id) = table.def_of(node) else { return };
+                if table.defs[id].name == *name {
+                    match at.get(&id) {
+                        Some(&i) => out.refs[i].2 += 1,
+                        None => {
+                            at.insert(id, out.refs.len());
+                            out.refs.push((Rc::clone(node), id, 1));
+                        }
+                    }
+                } else {
+                    out.refs.push((Rc::clone(node), id, 1));
+                }
+            }
+            _ => {}
+        }
+    });
+    let out = Rc::new(out);
+    FUNC_REFS.with(|c| {
+        let mut slot = c.borrow_mut();
+        if slot.0 {
+            slot.1 = Some((key, Rc::clone(&out)));
+        }
+    });
+    out
+}
+
+fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
     if at.in_computed_key {
         return None;
     }
@@ -1910,34 +1979,15 @@ fn named_recursive(table: &SymTable, func: &N) -> bool {
 /// terser `lib/compress/inline.js` `scope_encloses_variables_in_this_scope`.
 fn scope_encloses_conflict(table: &SymTable, nearest: usize, func: &N) -> bool {
     let Some(&func_scope) = table.scope_of(func).as_ref() else { return true };
-    let nested = nested_scopes(func, table);
-    let mut conflict = false;
-    each_node(func, &mut |node| {
-        if conflict {
-            return;
+    let found = func_refs(func, table);
+    let injected = injected_scopes(table, &found.nested);
+    found.refs.iter().any(|(node, id, _)| {
+        let Data::Symbol { name, .. } = &node.data else { return false };
+        if defined_inside(table, *id, func_scope, &found.nested) || injected_var(table, &injected, name) {
+            return false;
         }
-        let Data::Symbol { name, kind: SymKind::Ref, .. } = &node.data else { return };
-        let Some(id) = table.def_of(node) else { return };
-        if defined_inside(table, id, func_scope, &nested) || injected_var(table, &nested, name) {
-            return;
-        }
-        if find_var(table, nearest, name).is_some_and(|found| found != id) {
-            conflict = true;
-        }
-    });
-    conflict
-}
-
-/// Scope ids of the scope nodes inside `func` by position. An inlined copy
-/// keeps its original scope id, whose parent chain does not pass through `func`.
-fn nested_scopes(func: &N, table: &SymTable) -> FxSet<usize> {
-    let mut nested = FxSet::default();
-    each_node(func, &mut |node| {
-        if let Some(sc) = table.scope_of(node) {
-            nested.insert(sc);
-        }
-    });
-    nested
+        find_var(table, nearest, name).is_some_and(|other| other != *id)
+    })
 }
 
 /// terser `fixed.clone(true, toplevel)`: `figure_out_scope` on the copy
@@ -1945,16 +1995,16 @@ fn nested_scopes(func: &N, table: &SymTable) -> FxSet<usize> {
 /// definition, so the original and the copy both count until the next pass.
 fn count_clone_refs(table: &SymTable, func: &N) {
     let Some(func_scope) = table.scope_of(func) else { return };
-    let nested = nested_scopes(func, table);
-    each_node(func, &mut |node| {
-        let Data::Symbol { name, kind: SymKind::Ref, .. } = &node.data else { return };
-        let Some(id) = table.def_of(node) else { return };
-        if defined_inside(table, id, func_scope, &nested) || injected_var(table, &nested, name) {
-            return;
+    let found = func_refs(func, table);
+    let injected = injected_scopes(table, &found.nested);
+    for (node, id, count) in &found.refs {
+        let Data::Symbol { name, .. } = &node.data else { continue };
+        if defined_inside(table, *id, func_scope, &found.nested) || injected_var(table, &injected, name) {
+            continue;
         }
-        let def = &table.defs[id];
-        def.clone_refs.set(def.clone_refs.get().saturating_add(1));
-    });
+        let def = &table.defs[*id];
+        def.clone_refs.set(def.clone_refs.get().saturating_add(*count));
+    }
 }
 
 /// terser `figure_out_scope` on a `clone(true, toplevel)` copy: each name the
@@ -1964,13 +2014,14 @@ fn count_clone_refs(table: &SymTable, func: &N) {
 /// (`SymTable.fresh_refs`), for `get_lhs`.
 fn note_fresh_defs(table: &SymTable, func: &N, copy: &N) {
     let Some(func_scope) = table.scope_of(func) else { return };
-    let nested = nested_scopes(func, table);
+    let found = func_refs(func, table);
+    let nested = &found.nested;
     let mut refs: HashMap<usize, usize> = HashMap::default();
     let mut decls: Vec<(ast::NodeId, usize)> = Vec::new();
     each_node(copy, &mut |node| {
         let Data::Symbol { kind, .. } = &node.data else { return };
         let Some(id) = table.def_of(node) else { return };
-        if !defined_inside(table, id, func_scope, &nested) {
+        if !defined_inside(table, id, func_scope, nested) {
             return;
         }
         if matches!(kind, SymKind::Ref) {
@@ -1991,9 +2042,21 @@ fn note_fresh_defs(table: &SymTable, func: &N, copy: &N) {
 /// A copy of such a scope inlined into `func` (its `t` refs keep the callee's
 /// definition) counts too: terser's `enclosed` of `func` is the one
 /// `figure_out_scope` computed, which never saw that definition.
-fn injected_var(table: &SymTable, scopes: &FxSet<usize>, name: &str) -> bool {
+fn injected_var(table: &SymTable, scopes: &[usize], name: &str) -> bool {
+    if scopes.is_empty() {
+        return false;
+    }
     let injected = table.injected_vars.borrow();
     scopes.iter().any(|sc| injected.get(sc).is_some_and(|names| names.contains(name)))
+}
+
+/// The scopes of `nested` that have injected names at all: what [`injected_var`] asks.
+fn injected_scopes(table: &SymTable, nested: &FxSet<usize>) -> Vec<usize> {
+    let injected = table.injected_vars.borrow();
+    if injected.is_empty() {
+        return Vec::new();
+    }
+    nested.iter().copied().filter(|sc| injected.get(sc).is_some_and(|names| !names.is_empty())).collect()
 }
 
 /// The definition is in `func_scope` or below it, or below a scope `nested`
@@ -2016,14 +2079,55 @@ fn defined_inside(table: &SymTable, def_id: usize, func_scope: usize, nested: &F
 fn find_var(table: &SymTable, mut scope: usize, name: &str) -> Option<usize> {
     loop {
         if let Some(ids) = table.scope_defs.get(&scope) {
-            for &id in ids {
-                if table.defs[id].name == name {
+            if ids.len() > NAME_INDEX_MIN {
+                if let Some(id) = indexed_def(table, scope, ids, name) {
                     return Some(id);
+                }
+            } else {
+                for &id in ids {
+                    if table.defs[id].name == name {
+                        return Some(id);
+                    }
                 }
             }
         }
         scope = table.scope_parent.get(scope).copied().flatten()?;
     }
+}
+
+/// A scope with more definitions than this is searched through [`NAME_INDEX`].
+const NAME_INDEX_MIN: usize = 16;
+
+/// For one table ([`SymTable::serial`]): per scope, how many of its `scope_defs` are indexed and
+/// the first definition of each name among them.
+struct NameIndex {
+    serial: u64,
+    scopes: HashMap<usize, (usize, HashMap<Box<str>, usize>)>,
+}
+
+thread_local! {
+    static NAME_INDEX: std::cell::RefCell<NameIndex> = std::cell::RefCell::new(NameIndex { serial: 0, scopes: HashMap::default() });
+}
+
+/// The first of `ids` (scope `scope`'s definitions, which only grow, with names that do not
+/// change) named `name`: what the linear search finds.
+fn indexed_def(table: &SymTable, scope: usize, ids: &[usize], name: &str) -> Option<usize> {
+    NAME_INDEX.with(|cell| {
+        let mut index = cell.borrow_mut();
+        if index.serial != table.serial {
+            index.serial = table.serial;
+            index.scopes.clear();
+        }
+        let (done, names) = index.scopes.entry(scope).or_insert_with(|| (0, HashMap::default()));
+        for &id in &ids[*done..] {
+            let key: &str = &table.defs[id].name;
+            if !names.contains_key(key) {
+                names.insert(key.into(), id);
+            }
+        }
+        *done = ids.len();
+        names.get(name).copied()
+    })
 }
 
 enum CExpr {
@@ -2112,51 +2216,37 @@ fn all_refs_local(func: &N, table: &SymTable, scope: Option<usize>) -> CExpr {
         return CExpr::No;
     }
     let arrow = matches!(func.data, Data::Func { kind: FuncKind::Arrow, .. });
-    // Scopes nested in `func` by position: an inlined copy keeps its original
-    // scope id, whose parent chain does not pass through `func`.
-    let nested = nested_scopes(func, table);
+    let found = func_refs(func, table);
+    if arrow && found.has_this {
+        return CExpr::No;
+    }
+    let injected = injected_scopes(table, &found.nested);
+    // The answer does not depend on the order of the references: any that fails makes it
+    // `No`, else any free one makes it `Free`.
     let mut result = CExpr::Yes;
-    let mut abort = false;
-    each_node(func, &mut |node| {
-        if abort {
-            return;
-        }
-        if arrow && matches!(node.data, Data::This) {
-            result = CExpr::No;
-            abort = true;
-            return;
-        }
-        let Data::Symbol { name, kind: SymKind::Ref, .. } = &node.data else { return };
-        let Some(id) = table.def_of(node) else { return };
+    for (node, id, _) in &found.refs {
+        let id = *id;
+        let Data::Symbol { name, .. } = &node.data else { continue };
         // Locals and names defined in a nested function are not free references.
-        if defined_inside(table, id, func_scope, &nested) || injected_var(table, &nested, name) {
-            return;
+        if defined_inside(table, id, func_scope, &found.nested) || injected_var(table, &injected, name) {
+            continue;
         }
-        match scope {
-            None => {
-                result = CExpr::No;
-                abort = true;
+        let Some(scope) = scope else { return CExpr::No };
+        let looked = find_var(table, scope, name);
+        if table.defs[id].undeclared {
+            // Undeclared names live on the root scope here, so the
+            // lookup can find the same undeclared def.
+            if looked.is_none_or(|l| table.defs[l].undeclared) {
+                result = CExpr::Free;
+            } else {
+                return CExpr::No;
             }
-            Some(scope) => {
-                let looked = find_var(table, scope, name);
-                if table.defs[id].undeclared {
-                    // Undeclared names live on the root scope here, so the
-                    // lookup can find the same undeclared def.
-                    if looked.is_none_or(|l| table.defs[l].undeclared) {
-                        result = CExpr::Free;
-                    } else {
-                        result = CExpr::No;
-                        abort = true;
-                    }
-                } else if looked == Some(id) {
-                    result = CExpr::Free;
-                } else {
-                    result = CExpr::No;
-                    abort = true;
-                }
-            }
+        } else if looked == Some(id) {
+            result = CExpr::Free;
+        } else {
+            return CExpr::No;
         }
-    });
+    }
     result
 }
 

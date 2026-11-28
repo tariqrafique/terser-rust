@@ -212,6 +212,8 @@ pub struct SymTable {
     /// node (and its copies) when an optimizer moves it, until the next pass binds again.
     pub ref_scope: RefCell<IdTable>,
     pub scope_defs: FxMap<usize, Vec<usize>>,
+    /// A number no other table has: the identity of this table for caches kept outside it.
+    pub serial: u64,
     /// Parent scope id for each scope, indexed by scope id.
     pub scope_parent: Vec<Option<usize>>,
     /// Function scope that owns each scope id.
@@ -435,6 +437,10 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         node_scope: RefCell::new(IdTable::default()),
         ref_scope: RefCell::new(IdTable::default()),
         scope_defs: FxMap::default(),
+        serial: {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        },
         scope_parent: Vec::new(),
         fn_of: Vec::new(),
         scope_pinned: Vec::new(),

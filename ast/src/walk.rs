@@ -68,7 +68,36 @@ pub fn transform_children<F: FnMut(&N) + ?Sized>(n: &N, f: &mut F) {
 ///
 /// Generic over the visitor: the by-name walks of the compressor go through here for every
 /// node, and a `dyn` call per child (and per helper below) was a tenth of its instructions.
+#[inline]
 pub fn data_children<F: FnMut(&N) + ?Sized>(data: &Data, f: &mut F) {
+    // About half the nodes of a program are leaves: they are answered without the call.
+    if matches!(
+        data,
+        Data::Symbol { .. }
+            | Data::String { .. }
+            | Data::Number { .. }
+            | Data::This
+            | Data::Null
+            | Data::True
+            | Data::False
+            | Data::Empty
+            | Data::Directive { .. }
+            | Data::Debugger
+            | Data::Super
+            | Data::NewTarget
+            | Data::Infinity
+            | Data::BigInt { .. }
+            | Data::RegExp { .. }
+            | Data::Hole
+            | Data::ImportMeta
+    ) {
+        return;
+    }
+    data_children_of(data, f)
+}
+
+#[inline(never)]
+fn data_children_of<F: FnMut(&N) + ?Sized>(data: &Data, f: &mut F) {
     let o =|x: &Option<N>, f: &mut F| {
         if let Some(v) = x {
             f(v)

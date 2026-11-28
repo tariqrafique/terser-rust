@@ -524,7 +524,8 @@ fn rewrite_global(n: &N, cx: &Cx) -> Option<N> {
     let Data::Symbol { name, kind: ast::SymKind::Ref, .. } = &n.data else {
         return None;
     };
-    if !cx.opts.ie8 && is_undeclared_ref(n, name, cx) && !inside_with(cx) {
+    // The name is tested first: the other conditions only matter for these three.
+    if matches!(name.as_str(), "undefined" | "NaN" | "Infinity") && !cx.opts.ie8 && is_undeclared_ref(n, name, cx) && !inside_with(cx) {
         match name.as_str() {
             "undefined" | "NaN" | "Infinity" => {
                 // Direct lhs stays the identifier (`is_atomic`). `keep_infinity`
@@ -570,7 +571,15 @@ fn rewrite_global(n: &N, cx: &Cx) -> Option<N> {
 
 /// terser `inline.js` `inline_into_symbolref` (with `reduce_vars`, not an lhs).
 fn inline_symbolref(n: &N, name: &str, cx: &Cx) -> Option<N> {
-    if let Some(table) = &cx.syms {
+    // `inline_ref` gives nothing for a reference without a definition or a fixed value: its
+    // context (loop, computed key) is not worked out for those.
+    let fixed = |table: &crate::syms::SymTable| {
+        table.def_of(n).is_some_and(|id| {
+            let def = &table.defs[id];
+            def.fixed.is_some() && !def.suppress_fixed.get()
+        })
+    };
+    if let Some(table) = cx.syms.as_ref().filter(|table| fixed(table)) {
         if let Some(value) = crate::reduce_vars::inline_ref(
             n,
             table,
