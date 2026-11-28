@@ -640,6 +640,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>) -> N {
         retransform: std::cell::Cell::new(false),
         scope_cache: RefCell::new(HashMap::new()),
         pre_tighten: RefCell::new(ast::IdSet::default()),
+        transform_body: RefCell::new(ast::IdSet::default()),
         foreign_lambda: None,
         injected: RefCell::new(HashMap::new()),
         injected_refs: RefCell::new(HashMap::new()),
@@ -768,6 +769,9 @@ struct Cx {
     /// copy): `tighten_body` runs on them before their children are descended,
     /// and never again (`OPTIMIZED`).
     pre_tighten: RefCell<ast::IdSet>,
+    /// A loop body an optimizer made that terser `.transform(compressor)`s at once
+    /// (`if_break_in_loop` `drop_it`): `transform` runs it after the loop's optimize.
+    transform_body: RefCell<ast::IdSet>,
     /// The lambda whose `pre_tighten` is running. terser calls its
     /// `.optimize()` from the reference or call it replaces, so the lambda is
     /// not on the stack: `find_scope()` is the enclosing scope and
@@ -1299,6 +1303,17 @@ fn transform(n: &N, cx: &mut Cx) -> N {
             folded
         }
     };
+    // terser `if_break_in_loop` `drop_it`: `self.body = ..transform(compressor)`, with the
+    // loop as the body's parent. The port transforms the body once the loop is rebuilt.
+    if let Data::For { init, cond, step, body } = &out.data {
+        if cx.transform_body.borrow_mut().remove(&body.id()) {
+            let body_m = transform(body, cx);
+            if !Rc::ptr_eq(&body_m, body) {
+                // keep: `self.body = ..`.
+                out = eval::edit(&out, Data::For { init: init.clone(), cond: cond.clone(), step: step.clone(), body: body_m });
+            }
+        }
+    }
     // `index.js` `Compressor.before`: after `optimize`, a scope runs
     // `drop_unused` and descends once more. `use asm` skips `drop_unused`.
     // Flags are copied onto the rebuilt tree: terser mutates in place, so a
