@@ -233,9 +233,19 @@ pub(crate) fn collapse_step(stmts: Vec<N>, unused: bool, toplevel_vars: bool, lo
     };
     let env = Env { unused, toplevel_vars, locals, declared, in_loop, in_try, in_fn, block_only };
     PHANTOM.with(|p| *p.borrow_mut() = phantom.clone());
-    REWRITTEN.with(|r| r.borrow_mut().clear());
+    let reset = || {
+        REWRITTEN.with(|r| r.borrow_mut().clear());
+        VIRTUAL.with(|r| r.borrow_mut().clear());
+        NORMAL.with(|r| {
+            let mut r = r.borrow_mut();
+            r.0.clear();
+            r.1.clear();
+        });
+        IN_VIRTUAL.with(|v| v.set(false));
+    };
+    reset();
     let out = collapse_statements(stmts, &env);
-    REWRITTEN.with(|r| r.borrow_mut().clear());
+    reset();
     PHANTOM.with(|p| p.borrow_mut().clear());
     out
 }
@@ -385,7 +395,7 @@ fn target_ref(t: &N) -> Option<usize> {
 fn prop_writable(t: &N) -> bool {
     match on_demand(|f| crate::body::demand_prop_writable(t, &f.table)) {
         Some(v) => v,
-        None => PROP_WRITABLE.with(|w| w.borrow().contains(&ptr(t))) && !rewritten(t),
+        None => !IN_VIRTUAL.with(|v| v.get()) && PROP_WRITABLE.with(|w| w.borrow().contains(&ptr(t))) && !rewritten(t),
     }
 }
 
@@ -397,6 +407,20 @@ thread_local! {
     /// was not pure. The rewrite now keeps a node whose children did not change; this set
     /// keeps those answers.
     static REWRITTEN: std::cell::RefCell<HashSet<usize>> = Default::default();
+}
+
+thread_local! {
+    /// Statements `rewrite` is known to return as they are when they hold neither the
+    /// candidate nor a site (it also normalizes: an empty sequence goes, a sequence of one
+    /// is unwrapped), by node, each kept alive for the step.
+    static NORMAL: std::cell::RefCell<(HashSet<usize>, Vec<N>)> = Default::default();
+    /// Normal statements a collapse of this step left to themselves instead of rewriting
+    /// (they came after the last statement its scan reached). A rewrite would have passed
+    /// through every property target `extract_candidates` can reach in them (`REWRITTEN`),
+    /// so they give no property candidate for the rest of the step.
+    static VIRTUAL: std::cell::RefCell<HashSet<usize>> = Default::default();
+    /// The statement `extract_candidates` is reading is in `VIRTUAL`.
+    static IN_VIRTUAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn rewritten(n: &N) -> bool {
@@ -414,8 +438,44 @@ thread_local! {
     static FUNC_ESCAPED: std::cell::RefCell<HashMap<usize, (std::rc::Weak<Node>, Rc<HashSet<String>>)>> = Default::default();
 }
 
+thread_local! {
+    /// `collect_locals` of a function's body, by function node.
+    static FUNC_LOCALS: std::cell::RefCell<HashMap<usize, (std::rc::Weak<Node>, Rc<HashSet<String>>)>> = Default::default();
+}
+
+/// `collect_locals(body)` of function `n`, kept per node: both summaries of a function
+/// (`func_counts`, `func_free`) start from it.
+fn func_locals(n: &N) -> Rc<HashSet<String>> {
+    let key = ptr(n);
+    if let Some(hit) = FUNC_LOCALS.with(|c| c.borrow().get(&key).filter(|(w, _)| w.strong_count() > 0).map(|(_, s)| Rc::clone(s))) {
+        return hit;
+    }
+    let Data::Func { body, .. } = &n.data else { unreachable!() };
+    let mut names = HashSet::default();
+    collect_locals(body, &mut names);
+    let names = Rc::new(names);
+    FUNC_LOCALS.with(|c| c.borrow_mut().insert(key, (Rc::downgrade(n), Rc::clone(&names))));
+    names
+}
+
+/// One scope's names on a binding stack: a set made for it, or a shared one.
+enum Layer {
+    Own(HashSet<String>),
+    Shared(Rc<HashSet<String>>),
+}
+
+impl Layer {
+    fn contains(&self, name: &str) -> bool {
+        match self {
+            Layer::Own(s) => s.contains(name),
+            Layer::Shared(s) => s.contains(name),
+        }
+    }
+}
+
 /// Drop the per-node summaries (`compress` calls it when a pass ends).
 pub(crate) fn clear_summaries() {
+    FUNC_LOCALS.with(|c| c.borrow_mut().clear());
     FUNC_COUNTS.with(|c| c.borrow_mut().clear());
     FUNC_ESCAPED.with(|c| c.borrow_mut().clear());
 }
@@ -578,6 +638,10 @@ pub(crate) fn defun_names(params: &[N], body: &[N]) -> (HashSet<String>, HashSet
         }
     }
     let mut others = HashSet::default();
+    // `others` is a subset of `defuns`.
+    if defuns.is_empty() {
+        return (defuns, others);
+    }
     let without: Vec<N> = body.iter().filter(|s| defun(s).is_none()).cloned().collect();
     let bound = scope_bindings(params, &without);
     for n in &defuns {
@@ -922,7 +986,12 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
         }
         // terser `extract_candidates`, then `candidates.pop()` so the last one runs first.
         let _x = ast::prof::excl("x.cs.extract");
+        IN_VIRTUAL.with(|v| v.set(VIRTUAL.with(|s| {
+            let s = s.borrow();
+            !s.is_empty() && s.contains(&ptr(&stmts[index]))
+        })));
         let mut candidates = extract_candidates(&stmts[index], env, &block_names);
+        IN_VIRTUAL.with(|v| v.set(false));
         drop(_x);
         // terser `if (stat_index == 0 && compressor.option("unused")) extract_args();`
         if index == 0 && env.unused {
@@ -1508,12 +1577,15 @@ fn apply_candidate(
     if !scan.abort {
         scan_node(&stmts[index], &mut scan);
     }
+    // The last statement the scan entered: the sites are in the statements up to it.
+    let mut last = index;
     if !scan.abort {
-        for stmt in &stmts[index + 1..] {
+        for (k, stmt) in stmts[index + 1..].iter().enumerate() {
             if scan.abort {
                 break;
             }
             scan.seeking = false;
+            last = index + 1 + k;
             scan_node(stmt, &mut scan);
         }
     }
@@ -1539,18 +1611,39 @@ fn apply_candidate(
         visited: Vec::new(),
     };
     let mut next = Vec::with_capacity(stmts.len());
+    // Past `last` there is no site and no candidate, so a statement `rewrite` is known to
+    // return as it is (`NORMAL`) is not walked again; it is noted as rewritten (`VIRTUAL`)
+    // when the collapse goes through. Not with option-pure calls: their loss of purity is by
+    // node (`REWRITTEN`).
+    let skip_normal = PURE_CALLS.with(|d| d.borrow().is_empty());
+    let mut skipped: Vec<usize> = Vec::new();
     for (i, stmt) in stmts.iter().enumerate() {
         if i < index {
             next.push(Rc::clone(stmt));
             continue;
         }
-        if let Some(stmt) = rewrite_stmt(stmt, cand, &sites, mode, &mut rw) {
-            next.push(stmt);
+        if i > last && skip_normal && NORMAL.with(|s| s.borrow().0.contains(&ptr(stmt))) {
+            skipped.push(ptr(stmt));
+            next.push(Rc::clone(stmt));
+            continue;
+        }
+        let (hit, saw) = (rw.hit, rw.saw_cand);
+        if let Some(out) = rewrite_stmt(stmt, cand, &sites, mode, &mut rw) {
+            if Rc::ptr_eq(&out, stmt) && rw.hit == hit && rw.saw_cand == saw {
+                NORMAL.with(|s| {
+                    let mut s = s.borrow_mut();
+                    if s.0.insert(ptr(stmt)) {
+                        s.1.push(Rc::clone(stmt));
+                    }
+                });
+            }
+            next.push(out);
         }
     }
     if rw.hit != wanted || !(rw.saw_cand || cand.arg.is_some()) {
         return None;
     }
+    VIRTUAL.with(|v| v.borrow_mut().extend(skipped));
     info.replaced = rw.hit;
     REWRITTEN.with(|r| r.borrow_mut().extend(rw.visited.iter().copied()));
     if mode == Mode::Move && matches!(cand.kind, Kind::Assign | Kind::Pre) {
@@ -2628,7 +2721,7 @@ impl Counts {
     /// Add the counts of one statement (`refs_rec` and `decls_rec` on it alone) to `self`.
     /// With `wanted`, only those names are counted.
     fn count_stmt(&mut self, s: &N, wanted: Option<&HashSet<String>>) {
-        fn refs_rec(n: &N, parent: Option<&N>, hidden: bool, out: &mut HashMap<String, (usize, usize, usize)>, own: &mut Vec<HashSet<String>>, wanted: Option<&HashSet<String>>) {
+        fn refs_rec(n: &N, parent: Option<&N>, hidden: bool, out: &mut HashMap<String, (usize, usize, usize)>, own: &mut Vec<Layer>, wanted: Option<&HashSet<String>>) {
             if let Data::Func { .. } = &n.data {
                 // Every reference in a nested function is hidden; the function's summary
                 // (`func_counts`) has them by name, less the names it binds itself.
@@ -2684,7 +2777,7 @@ impl Counts {
                 _ => HashSet::default(),
             };
             if !lexical.is_empty() {
-                own.push(lexical);
+                own.push(Layer::Own(lexical));
                 ast::walk_children(n, &mut |c| refs_rec(c, Some(n), hidden, out, own, wanted));
                 own.pop();
                 return;
@@ -2733,12 +2826,13 @@ impl Counts {
                 return hit;
             }
             let Data::Func { body, args, name, .. } = &n.data else { unreachable!() };
-            // A name the nested function binds itself is not this scope's.
-            let mut b = scope_bindings(args, body);
+            // A name the nested function binds itself is not this scope's
+            // (`scope_bindings(args, body)` and its own name).
+            let mut b = scope_bindings(args, &[]);
             if let Some(nm) = name.as_ref().and_then(sym_name) {
                 b.insert(nm.to_string());
             }
-            let mut own = vec![b];
+            let mut own = vec![Layer::Own(b), Layer::Shared(func_locals(n))];
             let mut out = HashMap::default();
             for s in body {
                 refs_rec(s, None, true, &mut out, &mut own, None);
@@ -2984,8 +3078,7 @@ fn escaped_names(stmts: &[N]) -> HashSet<String> {
             }
         }
         collect_locals(args, &mut own);
-        collect_locals(body, &mut own);
-        let mut bound = vec![own];
+        let mut bound = vec![Layer::Own(own), Layer::Shared(func_locals(n))];
         let mut out = HashSet::default();
         for a in args {
             rec(a, &mut bound, &mut out);
@@ -2997,7 +3090,7 @@ fn escaped_names(stmts: &[N]) -> HashSet<String> {
         FUNC_ESCAPED.with(|c| c.borrow_mut().insert(key, (Rc::downgrade(n), Rc::clone(&out))));
         out
     }
-    fn rec(n: &N, bound: &mut Vec<HashSet<String>>, out: &mut HashSet<String>) {
+    fn rec(n: &N, bound: &mut Vec<Layer>, out: &mut HashSet<String>) {
         if let Data::Func { .. } = &n.data {
             for name in func_free(n).iter() {
                 if !bound.iter().any(|b| b.contains(name)) && !out.contains(name) {

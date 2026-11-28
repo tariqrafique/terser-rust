@@ -47,7 +47,9 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
         if cx.opts.collapse_vars && !defun_scope_pinned(cx) {
             let _x = ast::prof::excl("x.collapse.setup");
             let _xx = ast::prof::excl("x.su.scope");
-            let scope_ = collapse_scope(&stmts, cx);
+            // `scope_bindings` of this body, when `collapse_scope` took it: asked again below.
+            let mut own_bound: Option<Rc<ast::fx::FxHashSet<String>>> = None;
+            let scope_ = collapse_scope(&stmts, cx, &mut own_bound);
             drop(_xx);
             if let Some(scope) = scope_ {
                 let _xx = ast::prof::excl("x.su.names");
@@ -76,7 +78,11 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                         _ => &[],
                     };
                     let (d, shadow) = crate::tighten::defun_names(own_args, &stmts);
-                    let bound = Rc::new(crate::tighten::scope_bindings(own_args, &stmts));
+                    // The same set `collapse_scope` took for a function, the toplevel or a static block.
+                    let bound = match own_bound.take() {
+                        Some(set) => set,
+                        None => Rc::new(crate::tighten::scope_bindings(own_args, &stmts)),
+                    };
                     defuns.push(Rc::clone(&bound), Rc::new(d.into_iter().filter(|n| !shadow.contains(n)).collect()));
                     crate::tighten::set_defuns(defuns);
                     // terser `is_lhs_read_only`: a function expression's own name
@@ -228,12 +234,19 @@ fn defun_scope_pinned(cx: &Cx) -> bool {
         .unwrap_or(false)
 }
 
-fn collapse_scope(stmts: &[N], cx: &Cx) -> Option<(Names, Names, bool, Option<(bool, bool)>)> {
+fn collapse_scope(stmts: &[N], cx: &Cx, own_bound: &mut Option<Rc<ast::fx::FxHashSet<String>>>) -> Option<(Names, Names, bool, Option<(bool, bool)>)> {
+    let mut bindings = |args: &[N]| {
+        let set = Rc::new(crate::tighten::scope_bindings(args, stmts));
+        *own_bound = Some(Rc::clone(&set));
+        let mut names = Names::new();
+        names.push(set);
+        names
+    };
     let me = self_node(cx)?;
     let (locals, in_fn, block) = match &me.data {
-        Data::Func { args, .. } => (Names::from(crate::tighten::scope_bindings(args, stmts)), true, None),
-        Data::Toplevel { .. } => (Names::from(crate::tighten::scope_bindings(&[], stmts)), false, None),
-        Data::StaticBlock { .. } => (Names::from(crate::tighten::scope_bindings(&[], stmts)), true, None),
+        Data::Func { args, .. } => (bindings(args), true, None),
+        Data::Toplevel { .. } => (bindings(&[]), false, None),
+        Data::StaticBlock { .. } => (bindings(&[]), true, None),
         // A nested block: its own `let` / `const`, a `var` whose counts are
         // all here (`tighten.rs` `block_var`), or an assignment to a function
         // local (`block_assign`). terser collapses every block.
