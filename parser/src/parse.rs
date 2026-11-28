@@ -85,7 +85,12 @@ pub fn parse_with(src: &str, opts: &ParseOptions) -> Result<N, ParseError> {
 pub fn parse_expression(src: &str) -> Result<N, ParseError> {
     let mut p = Parser::new(src, &ParseOptions::default());
     p.bump()?;
-    p.expression(true, false)
+    let expr = p.expression(true, false)?;
+    if !p.comments_moved {
+        return Ok(expr);
+    }
+    let mut memo = HashMap::new();
+    Ok(p.refresh_tokens(&expr, &mut memo))
 }
 
 struct Parser {
