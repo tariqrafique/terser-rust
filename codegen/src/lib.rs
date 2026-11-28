@@ -2343,7 +2343,8 @@ fn private_in_parens(p: &N, node: &N) -> bool {
 fn assign_parens(p: &N, node: &N) -> bool {
     match &p.data {
         Data::Unary { .. } => true,
-        Data::Binary { .. } => true,
+        // `p instanceof AST_Binary && !(p instanceof AST_Assign)`: `AST_DefaultAssign` is one.
+        Data::Binary { .. } | Data::DefaultAssign { .. } => true,
         Data::Call { expr, .. } if Rc::ptr_eq(expr, node) => true,
         Data::Cond { cond, .. } if Rc::ptr_eq(cond, node) => true,
         Data::Dot { expr, .. } | Data::Sub { expr, .. } if Rc::ptr_eq(expr, node) => true,

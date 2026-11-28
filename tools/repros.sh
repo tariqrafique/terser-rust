@@ -125,4 +125,10 @@ r T8-arguments-value-not-collapsed 'export function c(){let cfg=arguments[0];p(c
 r T9-reassoc-left-negated 'function ck(p){if(p.n&&!H)return!1;if(p.m&&!T)return!1;if(A)return!1;return C}export function k(x){return ck(x)}'
 r T10-template-value-not-collapsed 'export function f(u){const r=`a${u}`;return new R(r,1)}'
 r T11-hoist-props-nested-object 'const AG={a:{G:1}};export function ga(){return P(AG.a.G)}'
+# Printer (GAPS.md): roundtrip options, `P1a` with `comments: "all"`.
+RT='{"compress":false,"mangle":false}'
+r P0a-default-assign-parens '[x,y=z=2]=a;({a:b=c=1}=d);var[p=q=1]=r;function f([a=b=1]){}function g(a=b=1,{c=d=2}){}(x=y=1)=>1;[a=b?c:d,e=(f,g)]=h' "$RT"
+r P1a-comment-before-paren-function '/*a*/(/*b*/function(){/*c*/}/*d*/)/*e*/();' '{"compress":false,"mangle":false,"format":{"comments":"all"}}'
+r P1b-some-comment-in-paren-function 'x=/*b*/(/*! k */function(){})();(/*!z*/function(){}).call(1);y=(/*@license q*/function(){});(/*!w*/async function(){})();(/*!v*/class{});!/*!t*/function(){}();z=/*!s*/async /*!r*/function/*!q*/n(){};(/*!p*/function*(){})' "$RT"
+rm_ P1c-license-comment-in-iife '(/*! lic */function(){console.log(1)})();var u=(/*! two */function(a){return a})(2);console.log(u)'
 echo "$same same, $diff differ"
