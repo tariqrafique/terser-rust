@@ -25,6 +25,7 @@ use crate::tighten::{block_lexicals, collect_locals, is_write, ref_name, scope_b
 #[derive(Default)]
 struct Interner {
     ids: HashMap<Rc<str>, u32>,
+    names: Vec<Rc<str>>,
 }
 
 thread_local! {
@@ -37,7 +38,11 @@ thread_local! {
 
 /// Drop the summaries and the names (`compress` calls it when a pass ends).
 pub(crate) fn clear() {
-    ATOMS.with(|a| a.borrow_mut().ids.clear());
+    ATOMS.with(|a| {
+        let mut a = a.borrow_mut();
+        a.ids.clear();
+        a.names.clear();
+    });
     SUMS.with(|c| c.borrow_mut().clear());
     FUNC_COUNTS.with(|c| c.borrow_mut().clear());
     FUNC_FREE.with(|c| c.borrow_mut().clear());
@@ -52,7 +57,9 @@ pub(crate) fn atom(name: &str) -> u32 {
             return id;
         }
         let id = a.ids.len() as u32;
-        a.ids.insert(Rc::from(name), id);
+        let name: Rc<str> = Rc::from(name);
+        a.names.push(Rc::clone(&name));
+        a.ids.insert(name, id);
         id
     })
 }
@@ -86,6 +93,9 @@ struct Sum {
     /// `collect_locals`: the names declared outside nested functions and classes, and the
     /// names of those functions and classes.
     locals: Vec<u32>,
+    /// The root names of assignment, `++` / `--` and definition targets outside nested
+    /// functions: every name a collapse candidate here can have (`target_names`).
+    targets: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -95,6 +105,7 @@ struct Acc {
     esc: HashSet<u32>,
     direct: HashSet<u32>,
     locals: HashSet<u32>,
+    targets: HashSet<u32>,
 }
 
 /// One scope's names on a binding stack.
@@ -213,6 +224,7 @@ fn sum_of(s: &N) -> Rc<Sum> {
             esc: acc.esc.into_iter().collect(),
             direct: acc.direct.into_iter().collect(),
             locals: acc.locals.into_iter().collect(),
+            targets: acc.targets.into_iter().collect(),
         })
     })
 }
@@ -237,6 +249,7 @@ fn merge(sum: &Sum, own: &[Layer], decls: bool, acc: &mut Acc) {
     }
     acc.esc.extend(sum.esc.iter().copied());
     acc.direct.extend(sum.direct.iter().copied());
+    acc.targets.extend(sum.targets.iter().copied());
 }
 
 fn build(n: &N, parent: Option<&N>, own: &mut Vec<Layer>, decls: bool, acc: &mut Acc) {
@@ -290,6 +303,15 @@ fn build(n: &N, parent: Option<&N>, own: &mut Vec<Layer>, decls: bool, acc: &mut
         }
         _ => {}
     }
+    let target = match &n.data {
+        Data::Assign { left, .. } => Some(left),
+        Data::Unary { op, expr, .. } if op == "++" || op == "--" => Some(expr),
+        Data::VarDef { name, .. } => Some(name),
+        _ => None,
+    };
+    if let Some(a) = target.and_then(target_root) {
+        acc.targets.insert(a);
+    }
     let decls = decls && !matches!(n.data, Data::Class { .. });
     // A nested block scope's own `let` / `const` (and a catch parameter) is another
     // definition: its references are not this name's.
@@ -340,6 +362,45 @@ fn build(n: &N, parent: Option<&N>, own: &mut Vec<Layer>, decls: bool, acc: &mut
     if pushed {
         own.pop();
     }
+}
+
+/// `collect_locals(stmts, out)` from the statements' summaries.
+pub(crate) fn locals_into<'a>(stmts: impl Iterator<Item = &'a N>, out: &mut HashSet<String>) {
+    for s in stmts {
+        let sum = sum_of(s);
+        if sum.locals.is_empty() {
+            continue;
+        }
+        ATOMS.with(|a| {
+            let a = a.borrow();
+            for &id in &sum.locals {
+                let name: &str = &a.names[id as usize];
+                if !out.contains(name) {
+                    out.insert(name.to_string());
+                }
+            }
+        });
+    }
+}
+
+/// The root symbol of a target (`o.p.q = v`: `o`).
+pub(crate) fn target_root(mut n: &N) -> Option<u32> {
+    while let Data::Dot { expr, .. } | Data::Sub { expr, .. } = &n.data {
+        n = expr;
+    }
+    match &n.data {
+        Data::Symbol { name, .. } => Some(atom(name)),
+        _ => None,
+    }
+}
+
+/// The names of the targets in `stmts` outside nested functions.
+pub(crate) fn target_names(stmts: &[N]) -> HashSet<u32> {
+    let mut out = HashSet::default();
+    for s in stmts {
+        out.extend(sum_of(s).targets.iter().copied());
+    }
+    out
 }
 
 /// The counts of a statement list.
@@ -393,9 +454,9 @@ pub(crate) struct CountsCache {
 
 impl CountsCache {
     /// `wanted`: the names a candidate can have. `phantom`: writes to add per name.
-    pub(crate) fn new(stmts: &[N], wanted: &HashSet<String>, phantom: &HashMap<String, usize>) -> Self {
+    pub(crate) fn new(stmts: &[N], wanted: HashSet<u32>, phantom: &HashMap<String, usize>) -> Self {
         let phantom = phantom.iter().map(|(name, k)| (atom(name), *k as u32)).collect();
-        Self::with(stmts, Some(wanted.iter().map(|n| atom(n)).collect()), phantom)
+        Self::with(stmts, Some(wanted), phantom)
     }
 
     fn with(stmts: &[N], wanted: Option<HashSet<u32>>, phantom: Vec<(u32, u32)>) -> Self {

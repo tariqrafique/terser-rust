@@ -578,7 +578,8 @@ pub(crate) fn set_defuns(set: crate::names::Shadowed) {
 }
 
 /// `function` statement names in a body that nothing else declares there.
-pub(crate) fn defun_names(params: &[N], body: &[N]) -> (HashSet<String>, HashSet<String>) {
+/// `summed`: `body` is the list collapse is about to work on (`scope_bindings_summed`).
+pub(crate) fn defun_names(params: &[N], body: &[N], summed: bool) -> (HashSet<String>, HashSet<String>) {
     // `export function f` is an `AST_SymbolDefun` too.
     fn defun(s: &N) -> Option<&N> {
         match &s.data {
@@ -600,8 +601,12 @@ pub(crate) fn defun_names(params: &[N], body: &[N]) -> (HashSet<String>, HashSet
     if defuns.is_empty() {
         return (defuns, others);
     }
-    let without: Vec<N> = body.iter().filter(|s| defun(s).is_none()).cloned().collect();
-    let bound = scope_bindings(params, &without);
+    let bound = if summed {
+        scope_bindings_summed(params, body.iter().filter(|s| defun(s).is_none()))
+    } else {
+        let without: Vec<N> = body.iter().filter(|s| defun(s).is_none()).cloned().collect();
+        scope_bindings(params, &without)
+    };
     for n in &defuns {
         if bound.contains(n) {
             others.insert(n.clone());
@@ -656,21 +661,34 @@ pub(crate) fn set_referenced(map: HashMap<usize, usize>, orig: HashMap<usize, us
 /// Bindings of a function (params and hoisted names) or a toplevel body.
 pub(crate) fn scope_bindings(params: &[N], body: &[N]) -> HashSet<String> {
     let mut locals = HashSet::default();
-    fn pattern(n: &N, out: &mut HashSet<String>) {
-        match &n.data {
-            Data::Symbol { name, .. } => {
-                out.insert(name.clone());
-            }
-            Data::Destructuring { names, .. } => names.iter().for_each(|x| pattern(x, out)),
-            Data::DefaultAssign { left, .. } | Data::Spread { expr: left } => pattern(left, out),
-            Data::Prop { value, .. } => pattern(value, out),
-            _ => {}
-        }
-    }
     for param in params {
-        pattern(param, &mut locals);
+        binding_pattern(param, &mut locals);
     }
     collect_locals(body, &mut locals);
+    locals
+}
+
+fn binding_pattern(n: &N, out: &mut HashSet<String>) {
+    match &n.data {
+        Data::Symbol { name, .. } => {
+            out.insert(name.clone());
+        }
+        Data::Destructuring { names, .. } => names.iter().for_each(|x| binding_pattern(x, out)),
+        Data::DefaultAssign { left, .. } | Data::Spread { expr: left } => binding_pattern(left, out),
+        Data::Prop { value, .. } => binding_pattern(value, out),
+        _ => {}
+    }
+}
+
+/// `scope_bindings` for the statements collapse is about to work on: their names come
+/// from the statements' summaries (`summary.rs`), which the step's counts need as well, so
+/// the body is not walked once more for them.
+pub(crate) fn scope_bindings_summed<'a>(params: &[N], body: impl Iterator<Item = &'a N>) -> HashSet<String> {
+    let mut locals = HashSet::default();
+    for param in params {
+        binding_pattern(param, &mut locals);
+    }
+    crate::summary::locals_into(body, &mut locals);
     locals
 }
 
@@ -959,7 +977,7 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
         }
         if lazy.is_none() && !candidates.is_empty() {
             let _x = ast::prof::excl("x.cs.counts");
-            lazy = Some((crate::summary::escaped_names(&stmts), PHANTOM.with(|p| crate::summary::CountsCache::new(&stmts, &candidate_names(&stmts), &p.borrow()))));
+            lazy = Some((crate::summary::escaped_names(&stmts), PHANTOM.with(|p| crate::summary::CountsCache::new(&stmts, candidate_names(&stmts), &p.borrow()))));
         }
         let mut restarted = false;
         let names: Vec<u32> = if index != 0 && dist == failed.len() { candidates.iter().map(|c| crate::summary::atom(&c.name)).collect() } else { Vec::new() };
@@ -999,17 +1017,28 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
     (stmts, changed)
 }
 
-/// Whether `extract_candidates` could give a candidate for `n`: the same descent, with a
-/// candidate's own conditions (which need the scope's name sets) left out, so `false` means
-/// there is none whatever those sets hold. `body.rs` `tighten_body` skips the whole collapse
-/// set-up for a statement list without any.
-pub(crate) fn may_have_candidates(n: &N) -> bool {
-    let rec = may_have_candidates;
+/// Whether `extract_candidates` could give a candidate for `n`: the same descent, with only
+/// those of a candidate's own conditions that the symbol table answers by itself (the
+/// others need the scope's name sets), so `false` means there is none whatever those sets
+/// hold. `body.rs` `tighten_body` skips the whole collapse set-up for a statement list
+/// without any.
+///
+/// The table's answers are the ones the step would get: `lexical_target` and
+/// `prop_writable` ask the same functions about the same nodes, or read sets filled from
+/// them (which then only lose members), and with no table both sets are empty.
+pub(crate) fn may_have_candidates(n: &N, table: Option<&crate::syms::SymTable>) -> bool {
+    let rec = |n: &N| may_have_candidates(n, table);
     let stmt = |body: &N| !matches!(body.data, Data::Block { .. }) && rec(body);
+    // An assignment or `++` / `--` target that can be an lhs.
+    let target = |t: &N| match &t.data {
+        Data::Symbol { kind: SymKind::Ref, .. } => !table.is_some_and(|table| crate::body::demand_lexical_target(t, table)),
+        Data::Dot { optional: false, .. } | Data::Sub { optional: false, .. } => table.is_some_and(|table| crate::body::demand_prop_writable(t, table)),
+        _ => false,
+    };
     match &n.data {
-        Data::Assign { logical, right, .. } => !*logical || rec(right),
+        Data::Assign { logical, left, right, .. } => !*logical && !matches!(right.data, Data::Chain { .. }) && target(left) || rec(right),
         Data::VarDef { name, value: Some(value) } => sym_name(name).is_some() || rec(value),
-        Data::Unary { op, .. } if op == "++" || op == "--" => true,
+        Data::Unary { op, expr, .. } if op == "++" || op == "--" => target(expr),
         Data::Binary { left, right, .. } => rec(left) || rec(right),
         Data::Call { expr, args, .. } => rec(expr) || args.iter().any(rec),
         Data::Case { expr, .. } => rec(expr),
@@ -1537,16 +1566,8 @@ fn apply_candidate(
         // the lhs with the lhs's own definition, so that one never shadows.
         // A name bound inside the value has that inner definition, so any
         // definition `find_variable` reaches from here is another one.
-        inner_shadow: VISIBLE.with(|v| {
-            let v = v.borrow();
-            inner_lvalue_names(&cand.value).iter().any(|n| {
-                (cand.prop.is_some() || *n != cand.name)
-                    && match v.as_ref() {
-                        Some(visible) => visible.contains(n),
-                        None => env.declared.contains(n) || env.locals.contains(n),
-                    }
-            })
-        }),
+        // Asked when the scan first meets a read of the lhs (`inner_shadow`).
+        inner_shadow: std::cell::Cell::new(None),
     };
     drop(_x);
     let _x = ast::prof::excl("x.ap.scan");
@@ -1694,7 +1715,7 @@ struct Scan<'a> {
     /// terser `get_lvalues` keeps the last symbol per name. When that is a
     /// binding of a function inside the value, `shadows` finds a different
     /// definition at any site where the name is declared.
-    inner_shadow: bool,
+    inner_shadow: std::cell::Cell<Option<bool>>,
     /// Collapsing a nested block's statements.
     block_only: bool,
 }
@@ -1741,6 +1762,27 @@ fn scan_node(n: &N, st: &mut Scan<'_>) {
     }
 }
 
+/// `Scan.inner_shadow`, worked out at the first question: most candidates' scans end
+/// before they meet a read of the lhs, and the answer walks the whole value.
+fn inner_shadow(st: &Scan<'_>) -> bool {
+    if let Some(known) = st.inner_shadow.get() {
+        return known;
+    }
+    let cand = st.cand;
+    let found = VISIBLE.with(|v| {
+        let v = v.borrow();
+        inner_lvalue_names(&cand.value).iter().any(|n| {
+            (cand.prop.is_some() || *n != cand.name)
+                && match v.as_ref() {
+                    Some(visible) => visible.contains(n),
+                    None => st.declared.contains(n) || st.locals.contains(n),
+                }
+        })
+    });
+    st.inner_shadow.set(Some(found));
+    found
+}
+
 /// Returns false when the node (and its children) must not be scanned.
 fn pre_scan(n: &N, st: &mut Scan<'_>) -> bool {
     let parent = st.parents.last();
@@ -1770,7 +1812,7 @@ fn pre_scan(n: &N, st: &mut Scan<'_>) -> bool {
             None => ref_name(n) == Some(st.cand.name.as_str()),
         }
         && !shadows(&st.parents, &st.cand.path, st.lvalues)
-        && !st.inner_shadow
+        && !inner_shadow(st)
     {
         if st.stop_if_hit.is_some() {
             st.abort = true;
@@ -2698,38 +2740,17 @@ fn is_mangleable(value: &N, cand_name: &str, env: &Env<'_>) -> bool {
 /// The names a candidate of these statements can have: the target of an assignment or
 /// `++` / `--` (the root of a property access), the name of a definition, an IIFE's
 /// parameters. A collapse moves these nodes about; it makes no new target.
-fn candidate_names(stmts: &[N]) -> HashSet<String> {
-    fn root(mut n: &N, out: &mut HashSet<String>) {
-        while let Data::Dot { expr, .. } | Data::Sub { expr, .. } = &n.data {
-            n = expr;
-        }
-        if let Data::Symbol { name, .. } = &n.data {
-            if !out.contains(name) {
-                out.insert(name.clone());
-            }
-        }
-    }
-    fn rec(n: &N, out: &mut HashSet<String>) {
-        match &n.data {
-            Data::Func { .. } => return,
-            Data::Assign { left, .. } => root(left, out),
-            Data::Unary { op, expr, .. } if op == "++" || op == "--" => root(expr, out),
-            Data::VarDef { name, .. } => root(name, out),
-            _ => {}
-        }
-        ast::walk_children(n, &mut |c| rec(c, out));
-    }
-    let mut out = HashSet::default();
-    for s in stmts {
-        rec(s, &mut out);
-    }
+fn candidate_names(stmts: &[N]) -> HashSet<u32> {
+    // Per statement from its summary, which the counts read next anyway.
+    let mut out = crate::summary::target_names(stmts);
     IIFE.with(|i| {
         if let Some(iife) = i.borrow().as_ref() {
             for p in &iife.params {
-                match &p.data {
-                    Data::Spread { expr } => root(expr, &mut out),
-                    _ => root(p, &mut out),
-                }
+                let root = match &p.data {
+                    Data::Spread { expr } => expr,
+                    _ => p,
+                };
+                out.extend(crate::summary::target_root(root));
             }
         }
     });
@@ -2742,10 +2763,13 @@ fn lvalues_of(value: &N) -> HashMap<String, bool> {
     let mut stack = Vec::new();
     fn rec(n: &N, stack: &mut Vec<N>, out: &mut HashMap<String, bool>) {
         if let Some(name) = symbol_root(n) {
-            if modified(n, stack) {
-                out.insert(name, true);
-            } else {
-                out.entry(name).or_insert(false);
+            // A name is only copied for its first entry; one already modified stays so.
+            match out.get_mut(name) {
+                Some(true) => {}
+                Some(m) => *m = modified(n, stack),
+                None => {
+                    out.insert(name.to_string(), modified(n, stack));
+                }
             }
         }
         stack.push(Rc::clone(n));
@@ -2762,12 +2786,17 @@ fn lvalues_of(value: &N) -> HashMap<String, bool> {
 fn inner_lvalue_names(value: &N) -> HashSet<String> {
     fn rec(n: &N, bound: &mut Vec<HashSet<String>>, last: &mut HashMap<String, (bool, bool)>, stack: &mut Vec<N>) {
         if let Some(name) = symbol_root(n) {
-            let inner = bound.iter().any(|b| b.contains(&name));
-            let m = modified(n, stack);
-            match last.get(&name) {
+            // An entry that is neither modified nor inner is the same as none: the next one
+            // replaces either, and neither is in the result.
+            match last.get_mut(name) {
                 Some((true, _)) => {}
-                _ => {
-                    last.insert(name, (m, inner));
+                Some(entry) => *entry = (modified(n, stack), bound.iter().any(|b| b.contains(name))),
+                None => {
+                    let inner = bound.iter().any(|b| b.contains(name));
+                    let m = modified(n, stack);
+                    if m || inner {
+                        last.insert(name.to_string(), (m, inner));
+                    }
                 }
             }
         }
@@ -2797,13 +2826,13 @@ fn inner_lvalue_names(value: &N) -> HashSet<String> {
     last.into_iter().filter(|(_, (_, inner))| *inner).map(|(k, _)| k).collect()
 }
 
-fn symbol_root(n: &N) -> Option<String> {
+fn symbol_root(n: &N) -> Option<&str> {
     match &n.data {
         Data::Symbol {
             name,
             kind: SymKind::Ref,
             ..
-        } => Some(name.clone()),
+        } => Some(name),
         Data::Dot { expr, .. } | Data::Sub { expr, .. } | Data::Chain { expr } => symbol_root(expr),
         _ => None,
     }

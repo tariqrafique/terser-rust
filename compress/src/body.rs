@@ -54,7 +54,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
         // No statement has anything `extract_candidates` could take and there is no IIFE
         // parameter for `extract_args`: collapse would do nothing, so none of what it asks
         // about the scope is made.
-        let candidates = || iife.as_ref().is_some_and(|i| !i.params.is_empty()) || stmts.iter().any(crate::tighten::may_have_candidates);
+        let candidates = || iife.as_ref().is_some_and(|i| !i.params.is_empty()) || stmts.iter().any(|s| crate::tighten::may_have_candidates(s, cx.syms.as_ref()));
         if cx.opts.collapse_vars && !idle_again && !defun_scope_pinned(cx) && candidates() {
             let _x = ast::prof::excl("x.collapse.setup");
             let _xx = ast::prof::excl("x.su.scope");
@@ -78,7 +78,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                         };
                         let bound = cx.cached_names(p, 0, |_| crate::tighten::scope_bindings(args, body));
                         let own = cx.cached_names(p, 2, |_| {
-                            let (d, shadow) = crate::tighten::defun_names(args, body);
+                            let (d, shadow) = crate::tighten::defun_names(args, body, false);
                             d.into_iter().filter(|n| !shadow.contains(n)).collect()
                         });
                         defuns.push(bound, own);
@@ -88,11 +88,11 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                         Some(Data::Func { args, .. }) => args,
                         _ => &[],
                     };
-                    let (d, shadow) = crate::tighten::defun_names(own_args, &stmts);
+                    let (d, shadow) = crate::tighten::defun_names(own_args, &stmts, true);
                     // The same set `collapse_scope` took for a function, the toplevel or a static block.
                     let bound = match own_bound.take() {
                         Some(set) => set,
-                        None => Rc::new(crate::tighten::scope_bindings(own_args, &stmts)),
+                        None => Rc::new(crate::tighten::scope_bindings_summed(own_args, stmts.iter())),
                     };
                     defuns.push(Rc::clone(&bound), Rc::new(d.into_iter().filter(|n| !shadow.contains(n)).collect()));
                     crate::tighten::set_defuns(defuns);
@@ -110,7 +110,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                             if me.as_ref().is_some_and(|m| Rc::ptr_eq(p, m)) {
                                 Rc::clone(&bound)
                             } else {
-                                Rc::new(crate::tighten::scope_bindings(args, &stmts))
+                                Rc::new(crate::tighten::scope_bindings_summed(args, stmts.iter()))
                             }
                         } else {
                             cx.cached_names(p, 0, |_| crate::tighten::scope_bindings(args, body))
@@ -250,7 +250,7 @@ fn defun_scope_pinned(cx: &Cx) -> bool {
 
 fn collapse_scope(stmts: &[N], cx: &Cx, own_bound: &mut Option<Rc<ast::fx::FxHashSet<String>>>) -> Option<(Names, Names, bool, Option<(bool, bool)>)> {
     let mut bindings = |args: &[N]| {
-        let set = Rc::new(crate::tighten::scope_bindings(args, stmts));
+        let set = Rc::new(crate::tighten::scope_bindings_summed(args, stmts.iter()));
         *own_bound = Some(Rc::clone(&set));
         let mut names = Names::new();
         names.push(set);
