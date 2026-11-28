@@ -71,7 +71,8 @@ pub struct SymbolDef {
     pub orig_count: u32,
     /// terser `def.eliminated` and the negative part of `def.replaced`, from
     /// `to_assignments` (`hoist_vars`): each hoisted definition is `eliminated++` and
-    /// `replaced--`.
+    /// `replaced--`. A `value_def` collapse does `value_def.replaced--` for each read
+    /// it rewrote (`unreplaced` only).
     pub eliminated: Cell<u32>,
     pub unreplaced: Cell<u32>,
 }

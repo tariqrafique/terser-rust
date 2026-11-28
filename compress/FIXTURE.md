@@ -90,6 +90,20 @@ Each task owns its files; a cross-file hook goes through the owner. The `compres
 
 Counts add to 562. Overlaps to expect: F2's remaining gates, once the early return is gone, may be in `eval.rs` (T4); F6 consumers may need small edits in `tighten.rs` / `drop_unused.rs` (T6). After T3's two changes, rerun this triage: many F12 and some F10 cases may change cluster.
 
+## The last seven (after T4, 2664/2671)
+
+See `PORT.md` "Fixture round, the last seven".
+
+| Case | Status | Root cause |
+| --- | --- | --- |
+| `collapse_vars/issue_2436_6` | **pass** | Wrong code (`(void 0).b`). A `value_def` collapse (`c=o` into `c.a`, `c.b`) does `value_def.replaced--` per rewritten read; the port kept `o`'s count at 1, so after flatten `get_lhs` took `var o={..}` as single-use and moved it into its first read. `body.rs` now adds the reads to `unreplaced`. |
+| `collapse_vars/unsafe_builtin` | open | |
+| `collapse_vars/issue_2506` | open | |
+| `drop-unused/unused_null_conditional_chain_2` | open | |
+| `hoist_props/undefined_key` | open | |
+| `ie8/reduce_vars` | open | |
+| `blocks/issue_t1155_function_in_other_block` | open | |
+
 ## Reproducing
 
 - `./target/fast/harness board --case compress/<id> --set fixture` prints both outputs.

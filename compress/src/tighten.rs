@@ -53,8 +53,9 @@ fn child_env<'a>(env: &Env<'a>, in_loop: bool, in_try: bool) -> Env<'a> {
     }
 }
 
-/// The values of the `value_def` collapses since the last call (`VALUE_DEFS`).
-pub(crate) fn take_value_defs() -> Vec<N> {
+/// The values of the `value_def` collapses since the last call (`VALUE_DEFS`),
+/// with the number of reads each one replaced.
+pub(crate) fn take_value_defs() -> Vec<(N, usize)> {
     VALUE_DEFS.with(|m| std::mem::take(&mut *m.borrow_mut()))
 }
 
@@ -238,9 +239,10 @@ thread_local! {
     /// Assignments and prefix updates a collapse moved to their use (terser
     /// `clear_flag(candidate, WRITE_ONLY)`); the caller clears their flags.
     static MOVED_WRITES: std::cell::RefCell<Vec<ast::NodeId>> = Default::default();
-    /// The values of `value_def` collapses (terser `value_def.single_use = false`);
-    /// the caller clears their definitions' `single_use`.
-    static VALUE_DEFS: std::cell::RefCell<Vec<N>> = Default::default();
+    /// The values of `value_def` collapses (terser `value_def.single_use = false`)
+    /// and their replaced reads (`value_def.replaced--` each); the caller clears
+    /// their definitions' `single_use` and counts the reads as `unreplaced`.
+    static VALUE_DEFS: std::cell::RefCell<Vec<(N, usize)>> = Default::default();
     static PHANTOM: std::cell::RefCell<HashMap<String, usize>> = Default::default();
     /// `let` / `const` names of the enclosing function: terser `get_lhs`
     /// never takes an assignment to one.
@@ -1322,9 +1324,10 @@ fn apply_candidate(
     if mode == Mode::Move && matches!(cand.kind, Kind::Assign | Kind::Pre) {
         MOVED_WRITES.with(|m| m.borrow_mut().push(cand.node.id()));
     }
-    // terser `value_def.single_use = false` after the multi-replacer.
+    // terser `value_def.single_use = false` after the multi-replacer, which did
+    // `value_def.replaced--` for each read it replaced.
     if mode == Mode::ValueAll {
-        VALUE_DEFS.with(|m| m.borrow_mut().push(Rc::clone(&cand.value)));
+        VALUE_DEFS.with(|m| m.borrow_mut().push((Rc::clone(&cand.value), rw.hit)));
     }
     // terser `remove_candidate` for a funarg: the argument becomes `0`, or the
     // rest parameter's arguments are dropped. A `value_def` collapse counts

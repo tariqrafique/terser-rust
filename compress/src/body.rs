@@ -169,10 +169,13 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                 for id in crate::tighten::take_moved_writes() {
                     cx.write_only.borrow_mut().remove(&id);
                 }
-                for value in crate::tighten::take_value_defs() {
+                for (value, reads) in crate::tighten::take_value_defs() {
                     if let Some(table) = cx.syms.as_mut() {
                         if let Some(id) = table.def_of(&value) {
                             table.defs[id].single_use = crate::syms::SingleUse::No;
+                            // `value_def.replaced--` (`def.replaced` may go negative).
+                            let d = &table.defs[id];
+                            d.unreplaced.set(d.unreplaced.get() + reads as u32);
                         }
                     }
                 }
