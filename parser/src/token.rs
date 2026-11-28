@@ -4,7 +4,29 @@
 use ast::{Comment, Tok};
 use regex::Regex;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::OnceLock;
+
+/// Hashes an address (or any `usize`) by one multiply.
+#[derive(Default, Clone, Copy)]
+pub struct PtrHasher(u64);
+
+impl std::hash::Hasher for PtrHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    fn write_usize(&mut self, v: usize) {
+        self.0 = (v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+pub type PtrMap<V> = HashMap<usize, V, std::hash::BuildHasherDefault<PtrHasher>>;
+pub type PtrSet = std::collections::HashSet<usize, std::hash::BuildHasherDefault<PtrHasher>>;
 
 pub struct PErr {
     pub message: String,
@@ -25,32 +47,12 @@ impl PErr {
 #[derive(Clone, Debug)]
 pub enum TokVal {
     Undef,
-    Str(String),
+    /// Punctuation, an operator, a keyword or an atom.
+    Static(&'static str),
+    /// A slice of the source: byte offset and byte length.
+    Src(u32, u32),
+    Str(Box<str>),
     Num(f64),
-}
-
-impl TokVal {
-    /// JavaScript string concatenation (`+`) of the token value.
-    pub fn error_string(&self) -> String {
-        match self {
-            TokVal::Undef => "undefined".to_string(),
-            TokVal::Str(s) => s.clone(),
-            TokVal::Num(n) => js_num_to_string(*n),
-        }
-    }
-    pub fn ast_string(&self) -> String {
-        match self {
-            TokVal::Undef => String::new(),
-            TokVal::Str(s) => s.clone(),
-            TokVal::Num(n) => js_num_to_string(*n),
-        }
-    }
-    pub fn as_str(&self) -> Option<&str> {
-        match self {
-            TokVal::Str(s) => Some(s),
-            _ => None,
-        }
-    }
 }
 
 /// `Number.prototype.toString(10)`, including `e+` for positive exponents.
@@ -167,10 +169,6 @@ impl JsCh {
     }
     fn code0(self) -> Option<u16> {
         if self.len == 0 { None } else { Some(self.units[0]) }
-    }
-    fn units(self) -> &'static [u16] {
-        // not static — use slice via method below
-        &[]
     }
     fn slice(self) -> [u16; 2] {
         self.units
@@ -426,10 +424,6 @@ pub fn parse_js_number(num: &str, allow_e: bool) -> Option<f64> {
     }
 }
 
-fn is_digit_code(code: Option<u16>) -> bool {
-    matches!(code, Some(c) if (48..=57).contains(&c))
-}
-
 fn is_ws(ch: &JsCh) -> bool {
     match ch.code0() {
         Some(0x20 | 0xa0 | 0x0a | 0x0d | 0x09 | 0x0c | 0x0b | 0x200b | 0x2000 | 0x2001
@@ -441,16 +435,6 @@ fn is_ws(ch: &JsCh) -> bool {
 fn is_nl(ch: &JsCh) -> bool {
     ch.len == 1 && matches!(ch.code0(), Some(0x0a | 0x0d | 0x2028 | 0x2029))
 }
-fn is_punc_ch(ch: &JsCh) -> bool {
-    ch.len == 1 && matches!(ch.units[0] as u8, b'[' | b']' | b'{' | b'}' | b'(' | b')' | b',' | b';' | b':')
-}
-fn is_op_ch(ch: &JsCh) -> bool {
-    ch.len == 1 && matches!(
-        ch.units[0] as u8,
-        b'+' | b'-' | b'*' | b'&' | b'%' | b'=' | b'<' | b'>' | b'!' | b'?' | b'|' | b'~' | b'^'
-    )
-}
-
 fn is_keyword(w: &str) -> bool {
     matches!(
         w,
@@ -486,30 +470,214 @@ fn is_punc_before_expr(w: &str) -> bool {
     matches!(w, "[" | "{" | "(" | "," | ";" | ":")
 }
 
-pub struct CList {
-    pub id: u32,
-    pub comments: Vec<Comment>,
+/// terser's token `type`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum TT {
+    Name,
+    Punc,
+    Operator,
+    Keyword,
+    Atom,
+    Num,
+    BigInt,
+    Str,
+    Regexp,
+    PrivateName,
+    Arrow,
+    Expand,
+    TemplateHead,
+    TemplateCont,
+    Eof,
+}
+
+impl TT {
+    pub fn name(self) -> &'static str {
+        match self {
+            TT::Name => "name",
+            TT::Punc => "punc",
+            TT::Operator => "operator",
+            TT::Keyword => "keyword",
+            TT::Atom => "atom",
+            TT::Num => "num",
+            TT::BigInt => "big_int",
+            TT::Str => "string",
+            TT::Regexp => "regexp",
+            TT::PrivateName => "privatename",
+            TT::Arrow => "arrow",
+            TT::Expand => "expand",
+            TT::TemplateHead => "template_head",
+            TT::TemplateCont => "template_cont",
+            TT::Eof => "eof",
+        }
+    }
+}
+
+/// The punctuation, operator, keyword and atom spellings, as `'static` strings.
+fn static_word(w: &[u8]) -> Option<&'static str> {
+    Some(match w {
+        b"[" => "[",
+        b"]" => "]",
+        b"{" => "{",
+        b"}" => "}",
+        b"(" => "(",
+        b")" => ")",
+        b"," => ",",
+        b";" => ";",
+        b":" => ":",
+        b"." => ".",
+        b"?." => "?.",
+        b"..." => "...",
+        b"=>" => "=>",
+        b"in" => "in",
+        b"instanceof" => "instanceof",
+        b"typeof" => "typeof",
+        b"new" => "new",
+        b"void" => "void",
+        b"delete" => "delete",
+        b"++" => "++",
+        b"--" => "--",
+        b"+" => "+",
+        b"-" => "-",
+        b"!" => "!",
+        b"~" => "~",
+        b"&" => "&",
+        b"|" => "|",
+        b"^" => "^",
+        b"*" => "*",
+        b"**" => "**",
+        b"/" => "/",
+        b"%" => "%",
+        b">>" => ">>",
+        b"<<" => "<<",
+        b">>>" => ">>>",
+        b"<" => "<",
+        b">" => ">",
+        b"<=" => "<=",
+        b">=" => ">=",
+        b"==" => "==",
+        b"===" => "===",
+        b"!=" => "!=",
+        b"!==" => "!==",
+        b"?" => "?",
+        b"=" => "=",
+        b"+=" => "+=",
+        b"-=" => "-=",
+        b"||=" => "||=",
+        b"&&=" => "&&=",
+        b"??=" => "??=",
+        b"/=" => "/=",
+        b"*=" => "*=",
+        b"**=" => "**=",
+        b"%=" => "%=",
+        b">>=" => ">>=",
+        b"<<=" => "<<=",
+        b">>>=" => ">>>=",
+        b"|=" => "|=",
+        b"^=" => "^=",
+        b"&=" => "&=",
+        b"&&" => "&&",
+        b"??" => "??",
+        b"||" => "||",
+        b"break" => "break",
+        b"case" => "case",
+        b"catch" => "catch",
+        b"class" => "class",
+        b"const" => "const",
+        b"continue" => "continue",
+        b"debugger" => "debugger",
+        b"default" => "default",
+        b"do" => "do",
+        b"else" => "else",
+        b"export" => "export",
+        b"extends" => "extends",
+        b"finally" => "finally",
+        b"for" => "for",
+        b"function" => "function",
+        b"if" => "if",
+        b"let" => "let",
+        b"return" => "return",
+        b"switch" => "switch",
+        b"throw" => "throw",
+        b"try" => "try",
+        b"var" => "var",
+        b"while" => "while",
+        b"with" => "with",
+        b"false" => "false",
+        b"null" => "null",
+        b"true" => "true",
+        _ => return None,
+    })
+}
+
+/// `read_word`'s token type for a word that does not follow a dot, with the word as a
+/// `'static` string; `None` for a plain name.
+fn classify_word(w: &[u8]) -> Option<(TT, &'static str)> {
+    if w.len() < 2 || w.len() > 10 || !w[0].is_ascii_lowercase() {
+        return None;
+    }
+    let s = static_word(w)?;
+    let ty = if is_keyword_atom(s) {
+        TT::Atom
+    } else if !is_keyword(s) {
+        return None;
+    } else if is_operator_word(s) {
+        TT::Operator
+    } else {
+        TT::Keyword
+    };
+    Some((ty, s))
+}
+
+fn is_ascii_id_start(u: u16) -> bool {
+    u < 0x80 && ((u as u8).is_ascii_alphabetic() || u == b'$' as u16 || u == b'_' as u16)
+}
+fn is_ascii_id_char(u: u16) -> bool {
+    u < 0x80 && ((u as u8).is_ascii_alphanumeric() || u == b'$' as u16 || u == b'_' as u16)
+}
+fn is_ws_unit(u: u16) -> bool {
+    matches!(
+        u,
+        0x20 | 0xa0 | 0x0a | 0x0d | 0x09 | 0x0c | 0x0b | 0x200b | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff
+    )
+}
+fn is_nl_unit(u: u16) -> bool {
+    matches!(u, 0x0a | 0x0d | 0x2028 | 0x2029)
+}
+
+/// A slice of the source as a string (lone surrogates become U+FFFD).
+fn units_string(units: &[u16]) -> String {
+    if units.iter().all(|&u| u < 0x80) {
+        let bytes: Vec<u8> = units.iter().map(|&u| u as u8).collect();
+        String::from_utf8(bytes).unwrap_or_default()
+    } else {
+        String::from_utf16_lossy(units)
+    }
 }
 
 pub struct LiveTok {
-    pub ty: &'static str,
     pub value: TokVal,
+    pub pos: u32,
     pub line: u32,
     pub col: u32,
-    pub pos: u32,
+    pub comments_before: u32,
+    pub comments_after: u32,
+    pub ty: TT,
     pub nlb: bool,
-    pub comments_before: usize,
-    pub comments_after: usize,
-    pub quote: Option<char>,
     pub template_end: bool,
-    /// Cooked string contents when they contain lone surrogates.
-    pub units: Option<Vec<u16>>,
-    /// Original numeric spelling, including separators.
-    pub raw: String,
+    pub quote: Option<char>,
+    /// The last `ast::Tok` made of this token ([`Tokenizer::tok_rc`]).
+    snap: Option<Rc<Tok>>,
 }
 
-pub struct Tokenizer {
+pub struct Tokenizer<'a> {
+    src: &'a str,
     text: Vec<u16>,
+    /// For each non-ASCII character of the source, the UTF-16 position after it and the
+    /// number of bytes by which byte offsets are ahead of UTF-16 positions from there on.
+    nonascii: Vec<(u32, u32)>,
+    /// The entries of `nonascii` at or before the last position asked for.
+    na_cursor: usize,
     pub pos: usize,
     tokpos: usize,
     line: u32,
@@ -520,25 +688,64 @@ pub struct Tokenizer {
     regex_allowed: bool,
     brace_counter: i32,
     template_braces: Vec<i32>,
-    comments_before: usize,
+    comments_before: u32,
     directives: HashMap<String, i32>,
+    /// `directives["use strict"]`.
+    use_strict: i32,
     directive_stack: Vec<Vec<String>>,
     prev_was_dot: bool,
     previous_token: Option<usize>,
-    pub latest_raw: String,
-    pub template_raws: HashMap<usize, String>,
+    /// terser `LATEST_RAW`, as a range of the source.
+    latest_raw: (usize, usize),
+    pub template_raws: PtrMap<String>,
+    /// Cooked string contents that contain lone surrogates, by token.
+    units: PtrMap<Vec<u16>>,
     pub tokens: Vec<LiveTok>,
-    pub lists: Vec<CList>,
+    /// The comment lists (JS arrays, shared between tokens); a list's identity is its index.
+    pub lists: Vec<Vec<Comment>>,
+    /// The first token that starts at each source position, plus one; 0 for none.
+    pos_index: Vec<u32>,
+    /// Snapshots that [`Tokenizer::tok_rc`] replaced, with their token.
+    stale: Vec<(Rc<Tok>, usize)>,
     next_comment_id: u32,
-    next_list_id: u32,
     html5_comments: bool,
     shebang: bool,
 }
 
-impl Tokenizer {
-    pub fn new(src: &str, html5_comments: bool, shebang: bool) -> Self {
+impl<'a> Tokenizer<'a> {
+    pub fn new(src: &'a str, html5_comments: bool, shebang: bool) -> Self {
+        let bytes = src.as_bytes();
+        let mut text: Vec<u16> = Vec::with_capacity(bytes.len());
+        let mut nonascii = Vec::new();
+        let mut i = 0;
+        let mut delta = 0u32;
+        while i < bytes.len() {
+            let mut run = 0;
+            for chunk in bytes[i..].chunks(64) {
+                if chunk.is_ascii() {
+                    run += chunk.len();
+                } else {
+                    run += chunk.iter().position(|&b| b >= 0x80).unwrap_or(0);
+                    break;
+                }
+            }
+            text.extend(bytes[i..i + run].iter().map(|&b| u16::from(b)));
+            i += run;
+            if let Some(ch) = src[i..].chars().next() {
+                let mut buf = [0u16; 2];
+                let units = ch.encode_utf16(&mut buf);
+                text.extend_from_slice(units);
+                delta += (ch.len_utf8() - units.len()) as u32;
+                nonascii.push((text.len() as u32, delta));
+                i += ch.len_utf8();
+            }
+        }
+        let n = text.len();
         let mut tz = Self {
-            text: src.encode_utf16().collect(),
+            src,
+            text,
+            nonascii,
+            na_cursor: 0,
             pos: 0,
             tokpos: 0,
             line: 1,
@@ -551,15 +758,18 @@ impl Tokenizer {
             template_braces: Vec::new(),
             comments_before: 0,
             directives: HashMap::new(),
+            use_strict: 0,
             directive_stack: Vec::new(),
             prev_was_dot: false,
             previous_token: None,
-            latest_raw: String::new(),
-            template_raws: HashMap::new(),
-            tokens: Vec::new(),
-            lists: Vec::new(),
+            latest_raw: (0, 0),
+            template_raws: PtrMap::default(),
+            units: PtrMap::default(),
+            tokens: Vec::with_capacity(n / 5 + 16),
+            lists: Vec::with_capacity(n / 5 + 16),
+            pos_index: vec![0; n + 2],
+            stale: Vec::new(),
             next_comment_id: 1,
-            next_list_id: 1,
             html5_comments,
             shebang,
         };
@@ -567,92 +777,177 @@ impl Tokenizer {
         tz
     }
 
-    fn fresh_list(&mut self) -> usize {
-        let id = self.next_list_id;
-        self.next_list_id += 1;
-        self.lists.push(CList { id, comments: Vec::new() });
-        self.lists.len() - 1
+    /// The byte offset in the source of the UTF-16 position `pos` (a character boundary).
+    fn byte_of(&mut self, pos: usize) -> usize {
+        if self.nonascii.is_empty() {
+            return pos;
+        }
+        let mut c = self.na_cursor;
+        if c > 0 && self.nonascii[c - 1].0 as usize > pos {
+            c = self.nonascii.partition_point(|e| e.0 as usize <= pos);
+        } else {
+            while c < self.nonascii.len() && self.nonascii[c].0 as usize <= pos {
+                c += 1;
+            }
+        }
+        self.na_cursor = c;
+        pos + if c == 0 { 0 } else { self.nonascii[c - 1].1 as usize }
     }
 
-    pub fn snap(&self, idx: usize) -> Tok {
-        let t = &self.tokens[idx];
-        Tok {
-            ty: t.ty,
-            value: t.value.ast_string(),
-            line: t.line,
-            col: t.col,
-            pos: t.pos,
-            nlb: t.nlb,
-            comments_before: Vec::new(),
-            comments_id: idx as u32,
-            comments_after: Vec::new(),
-            comments_after_id: 0,
-            quote: t.quote,
+    /// The source between two UTF-16 positions as a token value.
+    fn src_val(&mut self, start: usize, end: usize) -> TokVal {
+        let a = self.byte_of(start);
+        let b = self.byte_of(end);
+        TokVal::Src(a as u32, (b - a) as u32)
+    }
+
+    fn val_of<'t>(&'t self, value: &'t TokVal) -> Option<&'t str> {
+        match value {
+            TokVal::Static(s) => Some(s),
+            TokVal::Src(at, len) => Some(self.src.get(*at as usize..(*at + *len) as usize).unwrap_or("")),
+            TokVal::Str(s) => Some(s),
+            TokVal::Undef | TokVal::Num(_) => None,
         }
     }
 
-    pub fn freeze_tok(&self, tok: &mut Tok) {
-        let idx = tok.comments_id as usize;
-        if idx >= self.tokens.len() {
-            return;
+    /// The token's value as the `ast::Tok` holds it.
+    fn ast_string(&self, value: &TokVal) -> String {
+        match value {
+            TokVal::Undef => String::new(),
+            TokVal::Num(n) => js_num_to_string(*n),
+            other => self.val_of(other).unwrap_or("").to_string(),
         }
-        let live = &self.tokens[idx];
-        let list = &self.lists[live.comments_before];
-        tok.nlb = live.nlb;
-        tok.quote = live.quote;
-        tok.value = live.value.ast_string();
-        tok.ty = live.ty;
-        tok.line = live.line;
-        tok.col = live.col;
-        tok.pos = live.pos;
-        tok.comments_before = list.comments.clone();
-        tok.comments_id = list.id;
-        let after = &self.lists[live.comments_after];
-        tok.comments_after = after.comments.clone();
-        tok.comments_after_id = after.id;
     }
 
-    /// Snapshot a token after comment-list aliasing has settled.
+    fn fresh_list(&mut self) -> u32 {
+        self.lists.push(Vec::new());
+        (self.lists.len() - 1) as u32
+    }
+
+    fn copy_list(list: &[Comment]) -> Vec<Comment> {
+        if list.is_empty() {
+            Vec::new()
+        } else {
+            list.to_vec()
+        }
+    }
+
+    /// The token as an `ast::Tok`, with its comments as they are now.
     pub fn materialize(&self, idx: usize) -> Tok {
         let t = &self.tokens[idx];
-        let before = &self.lists[t.comments_before];
-        let after = &self.lists[t.comments_after];
         Tok {
-            ty: t.ty,
-            value: t.value.ast_string(),
+            ty: t.ty.name(),
+            value: self.ast_string(&t.value),
             line: t.line,
             col: t.col,
             pos: t.pos,
             nlb: t.nlb,
-            comments_before: before.comments.clone(),
-            comments_id: before.id,
-            comments_after: after.comments.clone(),
-            comments_after_id: after.id,
+            comments_before: Self::copy_list(&self.lists[t.comments_before as usize]),
+            comments_id: t.comments_before + 1,
+            comments_after: Self::copy_list(&self.lists[t.comments_after as usize]),
+            comments_after_id: t.comments_after + 1,
             quote: t.quote,
         }
+    }
+
+    /// Whether `snap` is what [`Tokenizer::materialize`] would make of the token now.
+    fn snap_valid(&self, t: &LiveTok, snap: &Tok) -> bool {
+        let same = |list: u32, id: u32, had: &[Comment]| {
+            let now = &self.lists[list as usize];
+            id == list + 1 && now.len() == had.len() && now.first().map(|c| c.nlb) == had.first().map(|c| c.nlb)
+        };
+        snap.nlb == t.nlb
+            && same(t.comments_before, snap.comments_id, &snap.comments_before)
+            && same(t.comments_after, snap.comments_after_id, &snap.comments_after)
+    }
+
+    /// [`Tokenizer::materialize`], shared: the nodes that start or end at a token hold one
+    /// `ast::Tok` for as long as the token and its comment lists do not change.
+    pub fn tok_rc(&mut self, idx: usize) -> Rc<Tok> {
+        let t = &self.tokens[idx];
+        if let Some(snap) = &t.snap {
+            if self.snap_valid(t, snap) {
+                return Rc::clone(snap);
+            }
+        }
+        let rc = Rc::new(self.materialize(idx));
+        if let Some(old) = self.tokens[idx].snap.replace(Rc::clone(&rc)) {
+            self.stale.push((old, idx));
+        }
+        rc
+    }
+
+    /// The snapshots that nodes hold and that no longer show their token as the table holds
+    /// it, by address, with the token a node holding one should show (the first token at its
+    /// position); and the sorted source positions of those tokens.
+    pub fn stale_snaps(&self) -> (PtrMap<usize>, Vec<u32>) {
+        let mut out = PtrMap::default();
+        let mut at = Vec::new();
+        for (old, idx) in &self.stale {
+            // One count is the `stale` list's own.
+            if Rc::strong_count(old) > 1 {
+                let pos = self.tokens[*idx].pos;
+                out.insert(Rc::as_ptr(old) as usize, self.index_of_pos(pos).unwrap_or(*idx));
+                at.push(pos);
+            }
+        }
+        for (idx, t) in self.tokens.iter().enumerate() {
+            let Some(snap) = &t.snap else { continue };
+            if Rc::strong_count(snap) == 1 {
+                continue;
+            }
+            let target = self.index_of_pos(t.pos).unwrap_or(idx);
+            if target != idx || !self.snap_valid(t, snap) {
+                out.insert(Rc::as_ptr(snap) as usize, target);
+                at.push(t.pos);
+            }
+        }
+        at.sort_unstable();
+        at.dedup();
+        (out, at)
     }
 
     pub fn units_of(&self, idx: usize) -> Option<Vec<u16>> {
-        self.tokens[idx].units.clone()
+        if self.units.is_empty() {
+            return None;
+        }
+        self.units.get(&idx).cloned()
     }
 
-    pub fn raw_of(&self, idx: usize) -> String {
-        let t = &self.tokens[idx];
-        if t.raw.is_empty() {
-            self.latest_raw.clone()
-        } else {
-            t.raw.clone()
+    /// terser `LATEST_RAW`.
+    pub fn latest_raw(&self) -> String {
+        units_string(&self.text[self.latest_raw.0..self.latest_raw.1])
+    }
+    pub fn latest_raw_has_backslash(&self) -> bool {
+        self.text[self.latest_raw.0..self.latest_raw.1].contains(&(b'\\' as u16))
+    }
+
+    /// JavaScript string concatenation (`+`) of the token value.
+    pub fn val_str(&self, idx: usize) -> String {
+        match &self.tokens[idx].value {
+            TokVal::Undef => "undefined".to_string(),
+            TokVal::Num(n) => js_num_to_string(*n),
+            other => self.val_of(other).unwrap_or("").to_string(),
         }
     }
-
-    pub fn val_str(&self, idx: usize) -> String {
-        self.tokens[idx].value.error_string()
-    }
     pub fn ty(&self, idx: usize) -> &'static str {
+        self.tokens[idx].ty.name()
+    }
+    pub fn kind(&self, idx: usize) -> TT {
         self.tokens[idx].ty
     }
-    pub fn str_val<'a>(&'a self, idx: usize) -> Option<&'a str> {
-        self.tokens[idx].value.as_str()
+    pub fn str_val(&self, idx: usize) -> Option<&str> {
+        self.val_of(&self.tokens[idx].value)
+    }
+    /// Whether the token's value is the string `v`.
+    #[inline(always)]
+    pub fn val_is(&self, idx: usize, v: &str) -> bool {
+        match &self.tokens[idx].value {
+            TokVal::Static(s) => *s == v,
+            TokVal::Src(at, len) => *len as usize == v.len() && self.src.as_bytes().get(*at as usize..(*at + *len) as usize) == Some(v.as_bytes()),
+            TokVal::Str(s) => **s == *v,
+            TokVal::Undef | TokVal::Num(_) => false,
+        }
     }
     pub fn nlb(&self, idx: usize) -> bool {
         self.tokens[idx].nlb
@@ -679,7 +974,7 @@ impl Tokenizer {
         if t.nlb {
             return true;
         }
-        self.lists[t.comments_before].comments.iter().any(|c| c.nlb)
+        self.lists[t.comments_before as usize].iter().any(|c| c.nlb)
     }
 
     fn full_char_at(&self, pos: usize) -> JsCh {
@@ -699,6 +994,18 @@ impl Tokenizer {
 
     fn peek_ch(&self) -> JsCh {
         self.full_char_at(self.pos)
+    }
+
+    /// The unit at the tokenizer's position, 0 at the end of the input. Only for comparing
+    /// with ASCII characters.
+    fn peek_unit(&self) -> u16 {
+        self.text.get(self.pos).copied().unwrap_or(0)
+    }
+
+    /// `next()` for a character known to be ASCII and not a line terminator.
+    fn bump_ascii(&mut self) {
+        self.pos += 1;
+        self.col += 1;
     }
 
     fn next_ch(&mut self, signal_eof: bool, in_string: bool) -> Result<JsCh, PErr> {
@@ -727,7 +1034,12 @@ impl Tokenizer {
 
     fn forward(&mut self, mut i: usize) -> Result<(), PErr> {
         while i > 0 {
-            self.next_ch(false, false)?;
+            match self.text.get(self.pos) {
+                Some(&u) if u < 0x80 && u != 0x0a && u != 0x0d => self.bump_ascii(),
+                _ => {
+                    self.next_ch(false, false)?;
+                }
+            }
             i -= 1;
         }
         Ok(())
@@ -738,15 +1050,8 @@ impl Tokenizer {
     }
 
     fn find_eol(&self) -> Option<usize> {
-        let mut i = self.pos;
-        while i < self.text.len() {
-            let ch = JsCh::one(self.text[i]);
-            if is_nl(&ch) {
-                return Some(i);
-            }
-            i += 1;
-        }
-        None
+        let from = self.pos.min(self.text.len());
+        self.text[from..].iter().position(|&u| is_nl_unit(u)).map(|i| i + from)
     }
 
     fn find_str(&self, what: &str) -> Option<usize> {
@@ -756,7 +1061,7 @@ impl Tokenizer {
         }
         let mut i = self.pos;
         while i + enc.len() <= self.text.len() {
-            if self.text[i..i + enc.len()] == enc[..] {
+            if self.text[i] == enc[0] && self.text[i..i + enc.len()] == enc[..] {
                 return Some(i);
             }
             i += 1;
@@ -774,56 +1079,64 @@ impl Tokenizer {
         PErr::msg(msg, self.tok_line, self.tok_col)
     }
 
-    fn make_token(&mut self, ty: &'static str, value: TokVal, is_comment: bool) -> usize {
-        let regex_allowed = (ty == "operator" && !is_unary_postfix(value.as_str().unwrap_or("")))
-            || (ty == "keyword" && is_kw_before_expr(value.as_str().unwrap_or("")))
-            || (ty == "punc" && is_punc_before_expr(value.as_str().unwrap_or("")))
-            || ty == "arrow";
+    /// terser `token(type, value)` for a non-comment token. `regex_allowed` is what terser
+    /// derives from the type and value; `dot` is `type == "punc" && (value == "." || value == "?.")`.
+    fn push_token(&mut self, ty: TT, value: TokVal, regex_allowed: bool, dot: bool) -> usize {
         self.regex_allowed = regex_allowed;
-        if ty == "punc" && matches!(value.as_str(), Some("." | "?.")) {
-            self.prev_was_dot = true;
-        } else if !is_comment {
-            self.prev_was_dot = false;
-        }
-        let (comments_before, comments_after) = if !is_comment {
-            let before = self.comments_before;
-            let after = self.fresh_list();
-            self.comments_before = after;
-            (before, after)
-        } else {
-            let a = self.fresh_list();
-            let b = self.fresh_list();
-            (a, b)
-        };
+        self.prev_was_dot = dot;
+        let comments_before = self.comments_before;
+        let comments_after = self.fresh_list();
+        self.comments_before = comments_after;
         let nlb = self.newline_before;
         self.newline_before = false;
-        let tok = LiveTok {
-            ty,
+        let idx = self.tokens.len();
+        self.tokens.push(LiveTok {
             value,
+            pos: self.tokpos as u32,
             line: self.tok_line,
             col: self.tok_col,
-            pos: self.tokpos as u32,
-            nlb,
             comments_before,
             comments_after,
-            quote: None,
+            ty,
+            nlb,
             template_end: false,
-            units: None,
-            raw: String::new(),
-        };
-        self.tokens.push(tok);
-        let idx = self.tokens.len() - 1;
-        if !is_comment {
-            self.previous_token = Some(idx);
+            quote: None,
+            snap: None,
+        });
+        if let Some(slot) = self.pos_index.get_mut(self.tokpos) {
+            if *slot == 0 {
+                *slot = idx as u32 + 1;
+            }
         }
+        self.previous_token = Some(idx);
         idx
     }
 
-    fn skip_whitespace(&mut self) -> Result<(), PErr> {
-        while is_ws(&self.peek_ch()) {
-            self.next_ch(false, false)?;
+    /// terser `token(type, value, true)` for a comment: the token is only its `nlb`, and
+    /// `regex_allowed` (which the caller restores) and `prev_was_dot` stay.
+    fn push_comment(&mut self, ty: &'static str, value: String) {
+        let nlb = self.newline_before;
+        self.newline_before = false;
+        self.lists[self.comments_before as usize].push(Comment { id: self.next_comment_id, ty, value, nlb });
+        self.next_comment_id += 1;
+    }
+
+    fn skip_whitespace(&mut self) {
+        loop {
+            let Some(&u) = self.text.get(self.pos) else { break };
+            if u == 0x20 || u == 0x09 {
+                self.bump_ascii();
+            } else if u == 0x0a {
+                self.pos += 1;
+                self.newline_before = true;
+                self.line += 1;
+                self.col = 0;
+            } else if is_ws_unit(u) {
+                let _ = self.next_ch(false, false);
+            } else {
+                break;
+            }
         }
-        Ok(())
     }
 
     pub fn peek_next_token_start_or_newline(&self) -> (Option<String>, usize) {
@@ -834,11 +1147,7 @@ impl Tokenizer {
             if is_nl(&ch) {
                 return (Some(ch.as_string()), pos);
             } else if in_ml {
-                let n1 = if pos + 1 < self.text.len() {
-                    self.full_char_at(pos + 1)
-                } else {
-                    JsCh::empty()
-                };
+                let n1 = if pos + 1 < self.text.len() { self.full_char_at(pos + 1) } else { JsCh::empty() };
                 if ch.eq("*") && n1.eq("/") {
                     pos += 2;
                     in_ml = false;
@@ -847,44 +1156,13 @@ impl Tokenizer {
                 }
             } else if !is_ws(&ch) {
                 if ch.eq("/") {
-                    let next = if pos + 1 < self.text.len() {
-                        self.full_char_at(pos + 1)
-                    } else {
-                        JsCh::empty()
-                    };
+                    let next = if pos + 1 < self.text.len() { self.full_char_at(pos + 1) } else { JsCh::empty() };
                     if next.eq("/") {
-                        // find eol from pos... the JS find_eol uses S.pos, NOT the local pos!
-                        // Wait, look at the source again.
-                        // pos = find_eol(); which uses S.pos, the tokenizer position, NOT the scan pos.
-                        // That's a quirk. Let me re-read.
-                        //
-                        // function peek_next_token_start_or_newline() {
-                        //     var pos = S.pos;
-                        //     for (...) {
-                        //         ...
-                        //         if (next_ch == "/") {
-                        //             pos = find_eol();
-                        //             return { char: get_full_char(S.text, pos), pos: pos };
-                        //         }
-                        //
-                        // find_eol uses S.pos, not the local pos. If we've only skipped whitespace
-                        // from S.pos, and the first non-ws is //, S.pos still points at the start
-                        // (before whitespace)! find_eol searches from S.pos, which might find a
-                        // newline in the whitespace we skipped, or if no newline before the comment,
-                        // the newline after the comment... or an earlier newline? S.pos is the
-                        // current tokenizer position which is BEFORE the whitespace this function
-                        // is scanning. If S.pos is at whitespace that includes a newline, find_eol
-                        // returns that newline, not the end of the comment.
-                        //
-                        // This function is only used in specific places. I'll replicate exactly:
-                        // find_eol uses self.pos (S.pos), not the local scan position.
+                        // terser: `pos = find_eol()`, which searches from `S.pos`, the
+                        // tokenizer's position, not from this scan's.
                         let eol = self.find_eol();
                         let p = eol.unwrap_or(usize::MAX);
-                        let ch = if eol.is_some() {
-                            Some(self.full_char_at(p).as_string())
-                        } else {
-                            Some(String::new())
-                        };
+                        let ch = if eol.is_some() { Some(self.full_char_at(p).as_string()) } else { Some(String::new()) };
                         return (ch, if eol.is_some() { p } else { usize::MAX });
                     } else if next.eq("*") {
                         in_ml = true;
@@ -911,21 +1189,10 @@ impl Tokenizer {
         } else {
             return false;
         };
-        // The caller passes the char string; we re-read from pos to match get_full_char.
-        if !is_identifier_start_broad(&jsch) && ch != "\\" {
-            // If the provided ch was reconstructed and doesn't match, still use jsch.
-            if !is_identifier_start_broad(&jsch) {
-                return false;
-            }
-        }
         if is_identifier_start_broad(&jsch) {
             // sticky /in(?:stanceof)?/y at pos
-            if self.starts_with_kw_rel(pos) {
-                let after_pos = if self.looking_at_from(pos, "instanceof") {
-                    pos + "instanceof".encode_utf16().count()
-                } else {
-                    pos + "in".encode_utf16().count()
-                };
+            if self.looking_at_from(pos, "in") {
+                let after_pos = if self.looking_at_from(pos, "instanceof") { pos + "instanceof".len() } else { pos + "in".len() };
                 let after = self.full_char_at(after_pos);
                 if !is_identifier_char_broad(&after) && !after.eq("\\") {
                     return false;
@@ -950,193 +1217,23 @@ impl Tokenizer {
         true
     }
 
-    fn starts_with_kw_rel(&self, pos: usize) -> bool {
-        if self.looking_at_from(pos, "instanceof") || self.looking_at_from(pos, "in") {
-            // The regex is /in(?:stanceof)?/y which matches "in" or "instanceof" at pos.
-            // "in" is a prefix of "instanceof", so either match means true if the text starts with "in".
-            return self.looking_at_from(pos, "in");
-        }
-        false
-    }
-
-    fn read_while<F>(&mut self, mut pred: F) -> Result<String, PErr>
-    where
-        F: FnMut(&JsCh, usize) -> bool,
-    {
-        let mut ret = String::new();
-        let mut i = 0;
-        loop {
-            let ch = self.peek_ch();
-            if ch.is_empty() || !pred(&ch, i) {
-                break;
-            }
-            ret.push_str(&self.next_ch(false, false)?.as_string());
-            i += 1;
-        }
-        Ok(ret)
-    }
-
-    fn read_num(&mut self, prefix: Option<&str>) -> Result<usize, PErr> {
+    fn read_num(&mut self, prefix_dot: bool) -> Result<usize, PErr> {
         let mut has_e = false;
         let mut after_e = false;
         let mut has_x = false;
-        let mut has_dot = prefix == Some(".");
+        let mut has_dot = prefix_dot;
         let mut is_big_int = false;
         let mut numeric_separator = false;
-        let mut num = String::new();
+        // `num` is the source from the token's start: the `.` prefix, then what is read here.
+        let start = self.tokpos;
         let mut i = 0usize;
         loop {
-            let ch = self.peek_ch();
-            if ch.is_empty() {
-                break;
-            }
+            let Some(&code) = self.text.get(self.pos) else { break };
             if is_big_int {
                 break;
             }
-            let code = ch.code0().unwrap_or(0);
-            let take = match code {
-                95 => {
-                    numeric_separator = true;
-                    true
-                }
-                98 | 66 => {
-                    has_x = true;
-                    true
-                }
-                111 | 79 | 120 | 88 => {
-                    if has_x {
-                        false
-                    } else {
-                        has_x = true;
-                        true
-                    }
-                }
-                101 | 69 => {
-                    if has_x {
-                        true
-                    } else if has_e {
-                        false
-                    } else {
-                        has_e = true;
-                        after_e = true;
-                        true
-                    }
-                }
-                45 => after_e || (i == 0 && prefix.is_none()),
-                43 => after_e,
-                46 => {
-                    after_e = false;
-                    if !has_dot && !has_x && !has_e {
-                        has_dot = true;
-                        true
-                    } else {
-                        false
-                    }
-                }
-                110 => {
-                    is_big_int = true;
-                    true
-                }
-                c if (48..=57).contains(&c) || (97..=102).contains(&c) || (65..=70).contains(&c) => {
-                    after_e = false;
-                    true
-                }
-                _ => false,
-            };
-            // The JS switch falls through with `after_e = false` only in the dot case
-            // via `case (after_e = false, 46)`. Other cases don't clear after_e except
-            // the default digit path which does NOT clear after_e!
-            // Wait, look again:
-            //   case 45: return after_e || ...
-            //   case 43: return after_e;
-            //   case (after_e = false, 46): return ...
-            //   case 110: is_big_int = true; return true;
-            //   default digits: return true;
-            //
-            // The comma operator `after_e = false` only runs when we ENTER the dot case,
-            // i.e. when code is 46. For other cases, after_e stays as it was.
-            // But for digits AFTER e, after_e should become false so a second sign isn't
-            // accepted... LOOK: the digit case does NOT set after_e = false!
-            //
-            // case (after_e = false, 46) is only for code 46. Digits don't clear after_e.
-            // So "1e+1" : e sets after_e, + is accepted because after_e, then digit 1
-            // does NOT clear after_e. That's OK because we don't need another sign.
-            // "1e++1" would accept the second + because after_e is still true!
-            // Is that possible? After e, + is consumed, after_e still true, another +
-            // is accepted. Then we'd have "1e++1" in the number. The regex would fail.
-            // I'll match the JS: only the dot case clears after_e, and it clears it
-            // WHEN the character is a dot (before the return decision).
-            //
-            // CORRECTION: `case (after_e = false, 46)` evaluates `after_e = false` as the
-            // case label expression. In a switch, the case expression is evaluated to
-            // compare with `code`. The assignment `after_e = false` happens when that
-            // case label is evaluated, which is when we reach that case in the switch
-            // (case labels are evaluated in order until one matches... actually in JS,
-            // case expressions are evaluated sequentially until one equals the switch
-            // value). So for EVERY character, the switch evaluates case labels until
-            // a match!
-            //
-            // Order of cases:
-            // 95, 98/66, 111/79, 120/88, 101/69, 45, 43, then (after_e = false, 46).
-            // If code is NOT 46, we still evaluate the case label `(after_e = false, 46)`
-            // only if no earlier case matched. So for a digit (no earlier match), we
-            // evaluate `after_e = false` THEN compare 46 with the digit code, no match,
-            // then fall to default. So after_e IS cleared for digits and for any code
-            // that doesn't match an earlier case!
-            //
-            // For code 46 (dot): earlier cases don't match, we set after_e = false, then
-            // the case matches.
-            // For code 43 (+): the case 43 matches BEFORE we reach the dot case, so
-            // after_e is NOT cleared by the dot case label.
-            // For code 45 (-): same, matches earlier.
-            // For e: matches earlier, sets after_e = true, doesn't reach dot case.
-            // For digits: no earlier match, dot case label runs `after_e = false`, then
-            // doesn't match, default returns true.
-            //
-            // So digits DO clear after_e because the case label is evaluated!
-            // And any unmatched character (like 'g') also clears after_e before returning
-            // false from default. That doesn't matter since we stop.
-            //
-            // I need to replicate: after_e is cleared when we evaluate the dot case,
-            // which happens when code isn't one of the earlier cases.
-            let _ = take;
-            let earlier = matches!(code, 95 | 98 | 66 | 111 | 79 | 120 | 88 | 101 | 69 | 45 | 43);
-            if !earlier {
-                after_e = false;
-            }
-            let accept = match code {
-                95 => true,
-                98 | 66 => true,
-                111 | 79 | 120 | 88 => !has_x || {
-                    // has_x was set inside the first computation. I messed up the order.
-                    // Let me redo this loop more faithfully below.
-                    true
-                },
-                _ => take,
-            };
-            let _ = accept;
-            break;
-        }
-        let _ = (has_e, has_x, has_dot, is_big_int, numeric_separator, i, num);
-        self.read_num_faithful(prefix)
-    }
-
-    fn read_num_faithful(&mut self, prefix: Option<&str>) -> Result<usize, PErr> {
-        let mut has_e = false;
-        let mut after_e = false;
-        let mut has_x = false;
-        let mut has_dot = prefix == Some(".");
-        let mut is_big_int = false;
-        let mut numeric_separator = false;
-        let mut num = String::new();
-        let mut i = 0usize;
-        loop {
-            let ch = self.peek_ch();
-            if ch.is_empty() || is_big_int {
-                break;
-            }
-            let code = ch.code0().unwrap_or(0) as u32;
-            // Evaluate cases in order, including the side effect on after_e.
+            // terser's `switch` evaluates its case labels in order, and one of them is
+            // `(after_e = false, 46)`: every character that reaches it clears `after_e`.
             let accept = if code == 95 {
                 numeric_separator = true;
                 true
@@ -1161,11 +1258,10 @@ impl Tokenizer {
                     true
                 }
             } else if code == 45 {
-                after_e || (i == 0 && prefix.is_none())
+                after_e || (i == 0 && !prefix_dot)
             } else if code == 43 {
                 after_e
             } else {
-                // case (after_e = false, 46) — side effect runs
                 after_e = false;
                 if code == 46 {
                     if !has_dot && !has_x && !has_e {
@@ -1184,13 +1280,26 @@ impl Tokenizer {
             if !accept {
                 break;
             }
-            num.push_str(&self.next_ch(false, false)?.as_string());
+            self.bump_ascii();
             i += 1;
         }
-        if let Some(p) = prefix {
-            num.insert_str(0, p);
+        self.latest_raw = (start, self.pos);
+        let digits = &self.text[start..self.pos];
+        // The plain decimal `0`, `12`, `1.5`: none of the other spellings, and `parseFloat`
+        // reads all of it.
+        let plain = !has_e && !has_x && !is_big_int && !numeric_separator && !prefix_dot && {
+            let int_len = digits.iter().position(|&u| u == 46).unwrap_or(digits.len());
+            int_len > 0
+                && (int_len == 1 || digits[0] != 48)
+                && (int_len == digits.len() || int_len + 1 < digits.len())
+                && digits.iter().all(|&u| (48..=57).contains(&u) || u == 46)
+        };
+        let mut num = units_string(digits);
+        if plain {
+            if let Ok(v) = num.parse::<f64>() {
+                return Ok(self.push_token(TT::Num, TokVal::Num(v), false, false));
+            }
         }
-        self.latest_raw = num.clone();
         if re_oct().is_match(&num) && self.has_directive("use strict") {
             return Err(self.parse_error("Legacy octal literals are not allowed in strict mode"));
         }
@@ -1207,16 +1316,12 @@ impl Tokenizer {
             let allow_e = re_hex().is_match(without_n);
             let valid = parse_js_number(without_n, allow_e);
             if !has_dot && re_bigint().is_match(&num) && valid.is_some() {
-                return Ok(self.make_token("big_int", TokVal::Str(without_n.to_string()), false));
+                return Ok(self.push_token(TT::BigInt, TokVal::Str(without_n.into()), false, false));
             }
             return Err(self.parse_error("Invalid or unexpected token"));
         }
         match parse_js_number(&num, true) {
-            Some(v) => {
-                let idx = self.make_token("num", TokVal::Num(v), false);
-                self.tokens[idx].raw = self.latest_raw.clone();
-                Ok(idx)
-            }
+            Some(v) => Ok(self.push_token(TT::Num, TokVal::Num(v), false, false)),
             None => Err(self.parse_error(format!("Invalid syntax: {num}"))),
         }
     }
@@ -1226,17 +1331,17 @@ impl Tokenizer {
     }
 
     /// `String.fromCharCode` — the low 16 bits, including lone surrogates.
-    fn from_char_code_units(code: u32) -> Vec<u16> {
-        vec![(code & 0xffff) as u16]
+    fn from_char_code_units(code: u32) -> JsCh {
+        JsCh::one((code & 0xffff) as u16)
     }
 
     /// `from_char_code` in unicode.js — full code point, possibly a surrogate pair.
-    fn from_code_point_units(code: u32) -> Vec<u16> {
+    fn from_code_point_units(code: u32) -> JsCh {
         if code > 0xffff {
             let c = code - 0x10000;
-            vec![((c >> 10) + 0xd800) as u16, ((c & 0x3ff) + 0xdc00) as u16]
+            JsCh::two(((c >> 10) + 0xd800) as u16, ((c & 0x3ff) + 0xdc00) as u16)
         } else {
-            vec![code as u16]
+            JsCh::one(code as u16)
         }
     }
 
@@ -1244,16 +1349,16 @@ impl Tokenizer {
         String::from_utf16(units).unwrap_or_else(|_| String::from_utf16_lossy(units))
     }
 
-    fn read_escaped_char(&mut self, in_string: bool, strict_hex: bool, template_string: bool) -> Result<Vec<u16>, PErr> {
+    fn read_escaped_char(&mut self, in_string: bool, strict_hex: bool, template_string: bool) -> Result<JsCh, PErr> {
         let ch = self.next_ch(true, in_string)?;
         let code = ch.code0().unwrap_or(0);
         match code {
-            110 => return Ok(vec![0x0a]),
-            114 => return Ok(vec![0x0d]),
-            116 => return Ok(vec![0x09]),
-            98 => return Ok(vec![0x08]),
-            118 => return Ok(vec![0x0b]),
-            102 => return Ok(vec![0x0c]),
+            110 => return Ok(JsCh::one(0x0a)),
+            114 => return Ok(JsCh::one(0x0d)),
+            116 => return Ok(JsCh::one(0x09)),
+            98 => return Ok(JsCh::one(0x08)),
+            118 => return Ok(JsCh::one(0x0b)),
+            102 => return Ok(JsCh::one(0x0c)),
             120 => {
                 let n = self.hex_bytes(2, strict_hex)?;
                 return Ok(Self::from_char_code_units(n));
@@ -1282,11 +1387,11 @@ impl Tokenizer {
                 let n = self.hex_bytes(4, strict_hex)?;
                 return Ok(Self::from_char_code_units(n));
             }
-            10 => return Ok(Vec::new()),
+            10 => return Ok(JsCh::empty()),
             13 => {
                 if self.peek_ch().eq("\n") {
                     self.next_ch(true, in_string)?;
-                    return Ok(Vec::new());
+                    return Ok(JsCh::empty());
                 }
             }
             _ => {}
@@ -1300,10 +1405,10 @@ impl Tokenizer {
             }
             return self.read_octal_escape_sequence(ch.as_string(), strict_hex);
         }
-        Ok(ch.slice()[..ch.len as usize].to_vec())
+        Ok(ch)
     }
 
-    fn read_octal_escape_sequence(&mut self, mut ch: String, strict_octal: bool) -> Result<Vec<u16>, PErr> {
+    fn read_octal_escape_sequence(&mut self, mut ch: String, strict_octal: bool) -> Result<JsCh, PErr> {
         let p = self.peek_ch();
         if Self::is_octal_ch(&p) {
             ch.push_str(&self.next_ch(true, false)?.as_string());
@@ -1313,7 +1418,7 @@ impl Tokenizer {
             }
         }
         if ch == "0" {
-            return Ok(vec![0]);
+            return Ok(JsCh::one(0));
         }
         if !ch.is_empty() && self.has_directive("use strict") && strict_octal {
             return Err(self.parse_error("Legacy octal escape sequences are not allowed in strict mode"));
@@ -1323,76 +1428,106 @@ impl Tokenizer {
     }
 
     fn hex_bytes(&mut self, mut n: usize, strict_hex: bool) -> Result<u32, PErr> {
-        let mut num = String::new();
-        let mut first = true;
+        let hex = |u: u16| if u < 0x80 { (u as u8 as char).to_digit(16) } else { None };
+        let mut num: u32 = 0;
         while n > 0 {
-            if !strict_hex {
-                let peek = self.peek_ch().as_string();
-                if u32::from_str_radix(&peek, 16).is_err() {
-                    if num.is_empty() {
-                        return Ok(0);
-                    }
-                    return Ok(u32::from_str_radix(&num, 16).unwrap_or(0));
-                }
+            if !strict_hex && self.text.get(self.pos).and_then(|&u| hex(u)).is_none() {
+                return Ok(num);
             }
-            let digit = self.next_ch(true, false)?.as_string();
-            if u32::from_str_radix(&digit, 16).is_err() {
+            let ch = self.next_ch(true, false)?;
+            let Some(digit) = (ch.len == 1).then(|| hex(ch.units[0])).flatten() else {
                 return Err(self.parse_error("Invalid hex-character pattern in string"));
-            }
-            if first {
-                // JS: num starts as number 0; num += digit coerces to string.
-                num = digit;
-                first = false;
-            } else {
-                num.push_str(&digit);
-            }
+            };
+            num = num.wrapping_mul(16).wrapping_add(digit);
             n -= 1;
         }
-        if num.is_empty() {
-            Ok(0)
-        } else {
-            Ok(u32::from_str_radix(&num, 16).unwrap_or(0))
-        }
+        Ok(num)
     }
 
     fn finish_units(units: Vec<u16>) -> (TokVal, Option<Vec<u16>>) {
+        if units.iter().all(|&u| u < 0x80) {
+            let bytes: Vec<u8> = units.iter().map(|&u| u as u8).collect();
+            return (TokVal::Str(String::from_utf8(bytes).unwrap_or_default().into()), None);
+        }
         match String::from_utf16(&units) {
-            Ok(s) => (TokVal::Str(s), None),
-            Err(_) => (TokVal::Str(String::from_utf16_lossy(&units)), Some(units)),
+            Ok(s) => (TokVal::Str(s.into()), None),
+            Err(_) => (TokVal::Str(String::from_utf16_lossy(&units).into()), Some(units)),
         }
     }
 
     fn read_string(&mut self) -> Result<usize, PErr> {
         let start_pos = self.pos;
-        let quote = self.next_ch(false, false)?;
-        let mut ret: Vec<u16> = Vec::new();
-        loop {
-            let ch = self.next_ch(true, true).map_err(|e| {
-                if e.eof {
-                    self.parse_error("Unterminated string constant")
-                } else {
-                    e
+        let quote_unit = self.text[start_pos];
+        // A string without escapes, line terminators or surrogates is a slice of the source.
+        let body = &self.text[start_pos + 1..];
+        let mut len = None;
+        for (i, &u) in body.iter().enumerate() {
+            if u == quote_unit {
+                len = Some(i);
+                break;
+            }
+            if u >= 0x80 {
+                if (0xd800..=0xdfff).contains(&u) || u == 0x2028 || u == 0x2029 {
+                    break;
                 }
-            })?;
+            } else if u == b'\\' as u16 || u == 0x0a || u == 0x0d {
+                break;
+            }
+        }
+        if let Some(len) = len {
+            let value = self.src_val(start_pos + 1, start_pos + 1 + len);
+            self.pos += len + 2;
+            self.col += len as u32 + 2;
+            let idx = self.push_token(TT::Str, value, false, false);
+            self.latest_raw = (start_pos, self.pos);
+            self.tokens[idx].quote = Some(quote_unit as u8 as char);
+            return Ok(idx);
+        }
+        self.bump_ascii();
+        // An upper bound of the cooked length: up to the closing quote.
+        let mut bound = 0;
+        let rest = &self.text[self.pos..];
+        while bound < rest.len() && rest[bound] != quote_unit && rest[bound] != 0x0a {
+            bound += if rest[bound] == b'\\' as u16 { 2 } else { 1 };
+        }
+        let mut ret: Vec<u16> = Vec::with_capacity(bound.min(rest.len()));
+        loop {
+            // The characters up to the next quote, escape, line terminator or surrogate.
+            let from = self.pos;
+            let run = self.text[from..]
+                .iter()
+                .position(|&u| {
+                    if u < 0x80 {
+                        u == quote_unit || u == b'\\' as u16 || u == 0x0a || u == 0x0d
+                    } else {
+                        (0xd800..=0xdfff).contains(&u) || u == 0x2028 || u == 0x2029
+                    }
+                })
+                .unwrap_or(self.text.len() - from);
+            ret.extend_from_slice(&self.text[from..from + run]);
+            self.pos += run;
+            self.col += run as u32;
+            let ch = self.next_ch(true, true).map_err(|e| if e.eof { self.parse_error("Unterminated string constant") } else { e })?;
             if ch.eq("\\") {
-                let esc = self.read_escaped_char(true, true, false).map_err(|e| {
-                    if e.eof { self.parse_error("Unterminated string constant") } else { e }
-                })?;
-                ret.extend(esc);
+                let esc = self
+                    .read_escaped_char(true, true, false)
+                    .map_err(|e| if e.eof { self.parse_error("Unterminated string constant") } else { e })?;
+                ret.extend_from_slice(&esc.units[..esc.len as usize]);
             } else if ch.eq("\r") || ch.eq("\n") {
                 return Err(self.parse_error("Unterminated string constant"));
-            } else if ch.eq(&quote.as_string()) {
+            } else if ch.is_u(quote_unit) {
                 break;
             } else {
                 ret.extend_from_slice(&ch.slice()[..ch.len as usize]);
             }
         }
         let (val, units) = Self::finish_units(ret);
-        let idx = self.make_token("string", val, false);
-        self.tokens[idx].units = units;
-        self.latest_raw = String::from_utf16_lossy(&self.text[start_pos..self.pos.min(self.text.len())]);
-        let q = quote.as_string().chars().next();
-        self.tokens[idx].quote = q;
+        let idx = self.push_token(TT::Str, val, false, false);
+        if let Some(units) = units {
+            self.units.insert(idx, units);
+        }
+        self.latest_raw = (start_pos, self.pos.min(self.text.len()));
+        self.tokens[idx].quote = Some(quote_unit as u8 as char);
         Ok(idx)
     }
 
@@ -1401,159 +1536,124 @@ impl Tokenizer {
             self.template_braces.push(self.brace_counter);
         }
         let mut content: Vec<u16> = Vec::new();
-        let mut raw = String::new();
+        let mut raw: Vec<u16> = Vec::new();
+        let ty = if begin { TT::TemplateHead } else { TT::TemplateCont };
         self.next_ch(true, true).map_err(|e| if e.eof { self.parse_error("Unterminated template") } else { e })?;
         loop {
+            // The characters up to the next backquote, `$`, escape, line terminator or surrogate.
+            let from = self.pos.min(self.text.len());
+            let run = self.text[from..]
+                .iter()
+                .position(|&u| {
+                    if u < 0x80 {
+                        u == b'`' as u16 || u == b'$' as u16 || u == b'\\' as u16 || u == 0x0a || u == 0x0d
+                    } else {
+                        (0xd800..=0xdfff).contains(&u) || u == 0x2028 || u == 0x2029
+                    }
+                })
+                .unwrap_or(self.text.len() - from);
+            if run > 0 {
+                content.extend_from_slice(&self.text[from..from + run]);
+                raw.extend_from_slice(&self.text[from..from + run]);
+                self.pos += run;
+                self.col += run as u32;
+            }
             let mut ch = self.next_ch(true, true).map_err(|e| if e.eof { self.parse_error("Unterminated template") } else { e })?;
-            if ch.eq("`") {
+            if ch.is_u(b'`' as u16) {
                 break;
             }
-            if ch.eq("\r") {
-                if self.peek_ch().eq("\n") {
+            if ch.is_u(b'\r' as u16) {
+                if self.peek_unit() == b'\n' as u16 {
                     self.pos += 1;
                 }
                 ch = JsCh::one(b'\n' as u16);
-            } else if ch.eq("$") && self.peek_ch().eq("{") {
+            } else if ch.is_u(b'$' as u16) && self.peek_unit() == b'{' as u16 {
                 self.next_ch(true, true)?;
                 self.brace_counter += 1;
-                let ty = if begin { "template_head" } else { "template_cont" };
                 let (val, units) = Self::finish_units(content);
-                let idx = self.make_token(ty, val, false);
-                self.tokens[idx].units = units;
-                self.template_raws.insert(idx, raw);
+                let idx = self.push_token(ty, val, false, false);
+                if let Some(units) = units {
+                    self.units.insert(idx, units);
+                }
+                self.template_raws.insert(idx, String::from_utf16_lossy(&raw));
                 self.tokens[idx].template_end = false;
                 return Ok(idx);
             }
-            raw.push_str(&ch.as_string());
-            if ch.eq("\\") {
+            raw.extend_from_slice(&ch.slice()[..ch.len as usize]);
+            if ch.is_u(b'\\' as u16) {
                 let tmp = self.pos;
-                let prev_is_tag = self.previous_token.map(|p| {
-                    let t = &self.tokens[p];
-                    t.ty == "name" || (t.ty == "punc" && matches!(t.value.as_str(), Some(")" | "]")))
-                }).unwrap_or(false);
-                let escaped = self.read_escaped_char(true, !prev_is_tag, true).map_err(|e| {
-                    if e.eof { self.parse_error("Unterminated template") } else { e }
-                })?;
+                let prev_is_tag = self
+                    .previous_token
+                    .map(|p| {
+                        let t = &self.tokens[p];
+                        t.ty == TT::Name || (t.ty == TT::Punc && matches!(t.value, TokVal::Static(")" | "]")))
+                    })
+                    .unwrap_or(false);
+                let escaped = self
+                    .read_escaped_char(true, !prev_is_tag, true)
+                    .map_err(|e| if e.eof { self.parse_error("Unterminated template") } else { e })?;
                 let end = self.pos.min(self.text.len());
                 if tmp <= end {
-                    raw.push_str(&String::from_utf16_lossy(&self.text[tmp..end]));
+                    raw.extend_from_slice(&self.text[tmp..end]);
                 }
-                content.extend(escaped);
+                content.extend_from_slice(&escaped.units[..escaped.len as usize]);
             } else {
                 content.extend_from_slice(&ch.slice()[..ch.len as usize]);
             }
         }
         self.template_braces.pop();
-        let ty = if begin { "template_head" } else { "template_cont" };
         let (val, units) = Self::finish_units(content);
-        let idx = self.make_token(ty, val, false);
-        self.tokens[idx].units = units;
-        self.template_raws.insert(idx, raw);
+        let idx = self.push_token(ty, val, false, false);
+        if let Some(units) = units {
+            self.units.insert(idx, units);
+        }
+        self.template_raws.insert(idx, String::from_utf16_lossy(&raw));
         self.tokens[idx].template_end = true;
         Ok(idx)
     }
 
-    fn skip_line_comment(&mut self, ty: &'static str) -> Result<usize, PErr> {
-        let regex_allowed = self.regex_allowed;
-        let (ret, end) = if let Some(i) = self.find_eol() {
-            let s = String::from_utf16_lossy(&self.text[self.pos..i]);
-            (s, i)
-        } else {
-            let s = String::from_utf16_lossy(&self.text[self.pos..]);
-            let n = self.text.len();
-            (s, n)
-        };
-        self.pos = end;
-        self.col = self.tok_col + (self.pos as u32).saturating_sub(self.tokpos as u32);
-        let idx = self.make_token(ty, TokVal::Str(ret), true);
-        self.lists[self.comments_before].comments.push(Comment {
-            id: self.next_comment_id,
-            ty,
-            value: match &self.tokens[idx].value {
-                TokVal::Str(s) => s.clone(),
-                _ => String::new(),
-            },
-            nlb: self.tokens[idx].nlb,
-        });
-        self.next_comment_id += 1;
-        self.regex_allowed = regex_allowed;
-        self.next_token(None)
-    }
-
-    fn skip_multiline_comment(&mut self) -> Result<usize, PErr> {
-        let regex_allowed = self.regex_allowed;
-        let i = self.find_str("*/").ok_or_else(PErr::eof).map_err(|_| self.parse_error("Unterminated multiline comment"))?;
-        let raw = String::from_utf16_lossy(&self.text[self.pos..i]);
-        let text = raw.replace("\r\n", "\n").replace('\r', "\n").replace('\u{2028}', "\n").replace('\u{2029}', "\n");
-        let n = full_char_length(&text) + 2;
-        self.forward(n).map_err(|e| if e.eof { self.parse_error("Unterminated multiline comment") } else { e })?;
-        let idx = self.make_token("comment2", TokVal::Str(text.clone()), true);
-        self.lists[self.comments_before].comments.push(Comment {
-            id: self.next_comment_id,
-            ty: "comment2",
-            value: text.clone(),
-            nlb: self.tokens[idx].nlb,
-        });
-        self.next_comment_id += 1;
-        self.newline_before = self.newline_before || text.contains('\n');
-        self.regex_allowed = regex_allowed;
-        self.next_token(None)
+    /// terser `read_name`. The plain case, ASCII identifier characters that end at another
+    /// ASCII character, is a slice of the source: the range is returned and `Err` holds the
+    /// name of every other case.
+    fn read_name_range(&mut self) -> Result<Result<(usize, usize), String>, PErr> {
+        let start = self.pos;
+        let text = &self.text;
+        if start < text.len() && is_ascii_id_start(text[start]) {
+            let mut end = start + 1;
+            while end < text.len() && is_ascii_id_char(text[end]) {
+                end += 1;
+            }
+            if end >= text.len() || (text[end] < 0x80 && text[end] != b'\\' as u16) {
+                self.pos = end;
+                self.col += (end - start) as u32;
+                return Ok(Ok((start, end)));
+            }
+        }
+        Ok(Err(self.read_name_hard()?))
     }
 
     fn read_name(&mut self) -> Result<String, PErr> {
-        let start = self.pos;
-        let mut end = start.wrapping_sub(1);
-        let mut ch_u: u16 = b'c' as u16;
-        loop {
-            end = end.wrapping_add(1);
-            if end >= self.text.len() {
-                ch_u = 0;
-                break;
-            }
-            ch_u = self.text[end];
-            let is_letter = (b'a' as u16..=b'z' as u16).contains(&ch_u) || (b'A' as u16..=b'Z' as u16).contains(&ch_u);
-            if !is_letter {
-                break;
-            }
-        }
-        let ch = if end >= self.text.len() { JsCh::empty() } else { JsCh::one(ch_u) };
-        if end > start + 1 && !ch.is_empty() && !ch.eq("\\") && !is_identifier_char_broad(&ch) && ch.le_tilde() {
-            self.pos += end - start;
-            self.col += (end - start) as u32;
-            return Ok(String::from_utf16_lossy(&self.text[start..self.pos]));
-        }
-        self.read_name_hard()
+        Ok(match self.read_name_range()? {
+            Ok((start, end)) => units_string(&self.text[start..end]),
+            Err(name) => name,
+        })
     }
 
     fn read_name_hard(&mut self) -> Result<String, PErr> {
         let mut name = String::new();
         let mut escaped = false;
-        let mut ch = self.peek_ch();
+        let ch = self.peek_ch();
         if ch.eq("\\") {
             escaped = true;
-            self.next_ch(false, false).map_err(|e| if e.eof { self.parse_error("Unterminated identifier name") } else { e })?;
+            self.next_ch(false, false)?;
             if !self.peek_ch().eq("u") {
                 return Err(self.parse_error("Expecting UnicodeEscapeSequence -- uXXXX or u{XXXX}"));
             }
-            ch = {
-                let s = Self::units_to_string(&self.read_escaped_char(false, true, false).map_err(|e| {
-                    if e.eof { self.parse_error("Unterminated identifier name") } else { e }
-                })?);
-                // represent as JsCh from the string — identifier chars are scalars
-                let units: Vec<u16> = s.encode_utf16().collect();
-                if units.len() == 1 {
-                    JsCh::one(units[0])
-                } else if units.len() >= 2 {
-                    JsCh::two(units[0], units[1])
-                } else {
-                    JsCh::empty()
-                }
-            };
-            // The escaped char is a decoded string, not a source JsCh. Check via string.
-            let s = ch.as_string();
-            // We stored the decoded char in JsCh via its utf16. is_identifier_start needs the scalar.
-            let tmp = string_to_jsch(&s);
-            if !is_identifier_start_broad(&tmp) {
+            let esc = self
+                .read_escaped_char(false, true, false)
+                .map_err(|e| if e.eof { self.parse_error("Unterminated identifier name") } else { e })?;
+            let s = Self::units_to_string(&esc.units[..esc.len as usize]);
+            if !is_identifier_start_broad(&string_to_jsch(&s)) {
                 return Err(self.parse_error("First identifier char is an invalid identifier char"));
             }
             name.push_str(&s);
@@ -1564,21 +1664,27 @@ impl Tokenizer {
             return Ok(String::new());
         }
         loop {
-            let pk = self.peek_ch();
-            if pk.is_empty() {
-                break;
+            let Some(&u) = self.text.get(self.pos) else { break };
+            if u < 0x80 && u != b'\\' as u16 {
+                if !is_ascii_id_char(u) {
+                    break;
+                }
+                name.push(u as u8 as char);
+                self.bump_ascii();
+                continue;
             }
+            let pk = self.peek_ch();
             if pk.eq("\\") {
                 escaped = true;
-                self.next_ch(false, false).map_err(|e| if e.eof { self.parse_error("Unterminated identifier name") } else { e })?;
+                self.next_ch(false, false)?;
                 if !self.peek_ch().eq("u") {
                     return Err(self.parse_error("Expecting UnicodeEscapeSequence -- uXXXX or u{XXXX}"));
                 }
-                let s = Self::units_to_string(&self.read_escaped_char(false, true, false).map_err(|e| {
-                    if e.eof { self.parse_error("Unterminated identifier name") } else { e }
-                })?);
-                let tmp = string_to_jsch(&s);
-                if !is_identifier_char_broad(&tmp) {
+                let esc = self
+                    .read_escaped_char(false, true, false)
+                    .map_err(|e| if e.eof { self.parse_error("Unterminated identifier name") } else { e })?;
+                let s = Self::units_to_string(&esc.units[..esc.len as usize]);
+                if !is_identifier_char_broad(&string_to_jsch(&s)) {
                     return Err(self.parse_error("Invalid escaped identifier char"));
                 }
                 name.push_str(&s);
@@ -1598,9 +1704,7 @@ impl Tokenizer {
         let mut prev_backslash = false;
         let mut in_class = false;
         loop {
-            let ch = self.next_ch(true, false).map_err(|e| {
-                if e.eof { self.parse_error("Unterminated regular expression") } else { e }
-            })?;
+            let ch = self.next_ch(true, false).map_err(|e| if e.eof { self.parse_error("Unterminated regular expression") } else { e })?;
             if is_nl(&ch) {
                 return Err(self.parse_error("Unexpected line terminator"));
             } else if prev_backslash {
@@ -1627,94 +1731,104 @@ impl Tokenizer {
         }
         let flags = self.read_name()?;
         let value = format!("/{source}/{flags}");
-        Ok(self.make_token("regexp", TokVal::Str(value), false))
+        Ok(self.push_token(TT::Regexp, TokVal::Str(value.into()), false, false))
     }
 
-    fn read_operator(&mut self, prefix: Option<String>) -> Result<usize, PErr> {
-        fn grow(tz: &mut Tokenizer, op: String) -> Result<String, PErr> {
-            let pk = tz.peek_ch();
-            if pk.is_empty() {
-                return Ok(op);
+    /// terser `read_operator`: `op` grows while the next character makes a longer operator.
+    fn read_operator(&mut self, prefix: Option<&'static str>) -> Result<usize, PErr> {
+        let mut op: &'static str = match prefix {
+            Some(p) => p,
+            None => {
+                let u = self.text[self.pos];
+                self.bump_ascii();
+                static_word(&[u as u8]).unwrap_or("")
             }
-            let bigger = format!("{op}{}", pk.as_string());
-            if is_operator_word(&bigger) {
-                tz.next_ch(false, false)?;
-                grow(tz, bigger)
-            } else {
-                Ok(op)
-            }
-        }
-        let op = if let Some(p) = prefix {
-            p
-        } else {
-            self.next_ch(false, false)?.as_string()
         };
-        let op = grow(self, op)?;
-        Ok(self.make_token("operator", TokVal::Str(op), false))
-    }
-
-    fn handle_slash(&mut self) -> Result<Option<usize>, PErr> {
-        self.next_ch(false, false)?;
-        let pk = self.peek_ch();
-        if pk.eq("/") {
-            self.next_ch(false, false)?;
-            return Ok(Some(self.skip_line_comment("comment1")?));
+        loop {
+            let u = self.peek_unit();
+            if u == 0 || u >= 0x80 || op.len() >= 4 {
+                break;
+            }
+            let mut buf = [0u8; 5];
+            buf[..op.len()].copy_from_slice(op.as_bytes());
+            buf[op.len()] = u as u8;
+            match static_word(&buf[..op.len() + 1]) {
+                Some(bigger) if is_operator_word(bigger) => {
+                    self.bump_ascii();
+                    op = bigger;
+                }
+                _ => break,
+            }
         }
-        if pk.eq("*") {
-            self.next_ch(false, false)?;
-            return Ok(Some(self.skip_multiline_comment()?));
-        }
-        if self.regex_allowed {
-            Ok(Some(self.read_regexp(String::new())?))
-        } else {
-            Ok(Some(self.read_operator(Some("/".into()))?))
-        }
+        Ok(self.push_token(TT::Operator, TokVal::Static(op), !is_unary_postfix(op), false))
     }
 
     fn handle_eq_sign(&mut self) -> Result<usize, PErr> {
-        self.next_ch(false, false)?;
-        if self.peek_ch().eq(">") {
-            self.next_ch(false, false)?;
-            Ok(self.make_token("arrow", TokVal::Str("=>".into()), false))
+        self.bump_ascii();
+        if self.peek_unit() == b'>' as u16 {
+            self.bump_ascii();
+            Ok(self.push_token(TT::Arrow, TokVal::Static("=>"), true, false))
         } else {
-            self.read_operator(Some("=".into()))
+            self.read_operator(Some("="))
         }
     }
 
     fn handle_dot(&mut self) -> Result<usize, PErr> {
-        self.next_ch(false, false)?;
-        if is_digit_code(self.peek_ch().code0()) {
-            return self.read_num_faithful(Some("."));
+        self.bump_ascii();
+        let pk = self.peek_unit();
+        if (48..=57).contains(&pk) {
+            return self.read_num(true);
         }
-        if self.peek_ch().eq(".") {
+        if pk == b'.' as u16 {
+            self.bump_ascii();
+            // terser: `next(); next();`, whatever the second character is.
             self.next_ch(false, false)?;
-            self.next_ch(false, false)?;
-            return Ok(self.make_token("expand", TokVal::Str("...".into()), false));
+            return Ok(self.push_token(TT::Expand, TokVal::Static("..."), false, false));
         }
-        Ok(self.make_token("punc", TokVal::Str(".".into()), false))
+        Ok(self.push_token(TT::Punc, TokVal::Static("."), false, true))
+    }
+
+    fn word_token(&mut self, word: Result<(usize, usize), String>) -> usize {
+        let mut buf = [0u8; 10];
+        let bytes: &[u8] = match &word {
+            Ok((start, end)) => {
+                let units = &self.text[*start..*end];
+                if units.len() <= buf.len() {
+                    for (b, &u) in buf.iter_mut().zip(units) {
+                        *b = u as u8;
+                    }
+                    &buf[..units.len()]
+                } else {
+                    &[]
+                }
+            }
+            Err(name) => name.as_bytes(),
+        };
+        if !self.prev_was_dot {
+            if let Some((ty, s)) = classify_word(bytes) {
+                let regex_allowed = ty == TT::Operator || (ty == TT::Keyword && is_kw_before_expr(s));
+                return self.push_token(ty, TokVal::Static(s), regex_allowed, false);
+            }
+        }
+        let name = match word {
+            Ok((start, end)) => self.src_val(start, end),
+            Err(name) => TokVal::Str(name.into()),
+        };
+        self.push_token(TT::Name, name, false, false)
     }
 
     fn read_word(&mut self) -> Result<usize, PErr> {
-        let word = self.read_name()?;
-        if self.prev_was_dot {
-            return Ok(self.make_token("name", TokVal::Str(word), false));
-        }
-        let ty = if is_keyword_atom(&word) {
-            "atom"
-        } else if !is_keyword(&word) {
-            "name"
-        } else if is_operator_word(&word) {
-            "operator"
-        } else {
-            "keyword"
-        };
-        Ok(self.make_token(ty, TokVal::Str(word), false))
+        let word = self.read_name_range()?;
+        Ok(self.word_token(word))
     }
 
     fn read_private_word(&mut self) -> Result<usize, PErr> {
-        self.next_ch(false, false)?;
-        let name = self.read_name()?;
-        Ok(self.make_token("privatename", TokVal::Str(name), false))
+        self.bump_ascii();
+        let name = match self.read_name_range()? {
+            Ok((start, end)) => self.src_val(start, end),
+            Err(name) => TokVal::Str(name.into()),
+        };
+        Ok(self.push_token(TT::PrivateName, name, false, false))
     }
 
     fn is_option_chain_op(&self) -> bool {
@@ -1722,123 +1836,153 @@ impl Tokenizer {
         if b != b'.' as u16 {
             return false;
         }
-        let c = if self.pos + 2 < self.text.len() { self.text[self.pos + 2] } else {
+        let c = if self.pos + 2 < self.text.len() {
+            self.text[self.pos + 2]
+        } else {
             // charCodeAt past end is NaN; NaN < 48 || NaN > 57 is false
             return false;
         };
-        c < 48 || c > 57
+        !(48..=57).contains(&c)
     }
 
+    /// terser `next_token(force_regexp)` with a regexp source: the rest of the literal.
     pub fn next_token(&mut self, force_regexp: Option<String>) -> Result<usize, PErr> {
+        self.next_token_outer(force_regexp)
+    }
+
+    pub fn next_token_outer(&mut self, force_regexp: Option<String>) -> Result<usize, PErr> {
         if let Some(src) = force_regexp {
             return self.read_regexp(src);
         }
         if self.shebang && self.pos == 0 && self.looking_at("#!") {
             self.start_token();
             self.forward(2)?;
-            return self.skip_line_comment("comment5");
+            self.skip_line_comment("comment5");
         }
         loop {
-            self.skip_whitespace()?;
+            self.skip_whitespace();
             self.start_token();
-            if self.html5_comments {
+            let Some(&u) = self.text.get(self.pos) else {
+                return Ok(self.push_token(TT::Eof, TokVal::Undef, false, false));
+            };
+            if self.html5_comments && (u == b'<' as u16 || u == b'-' as u16) {
                 if self.looking_at("<!--") {
                     self.forward(4)?;
-                    return self.skip_line_comment("comment3");
+                    self.skip_line_comment("comment3");
+                    continue;
                 }
                 if self.looking_at("-->") && self.newline_before {
                     self.forward(3)?;
-                    return self.skip_line_comment("comment4");
+                    self.skip_line_comment("comment4");
+                    continue;
                 }
             }
-            let ch = self.peek_ch();
-            if ch.is_empty() {
-                return Ok(self.make_token("eof", TokVal::Undef, false));
+            if u >= 0x80 {
+                let ch = self.peek_ch();
+                if is_identifier_start_broad(&ch) {
+                    return self.read_word();
+                }
+                return Err(self.parse_error(format!("Unexpected character '{}'", ch.as_string())));
             }
-            let code = ch.code0().unwrap_or(0) as u32;
-            match code {
-                34 | 39 => return self.read_string(),
-                46 => return self.handle_dot(),
-                47 => {
-                    if let Some(tok) = self.handle_slash()? {
-                        // handle_slash for comments recurses into next_token and returns the real token.
-                        // For a comment, skip_line_comment already returned the following token.
-                        // The JS code: if (tok === next_token) continue; else return tok.
-                        // skip_line_comment returns next_token(...) which is a token, NOT the function.
-                        // So tok === next_token is FALSE (token object vs function). The continue
-                        // never happens from a successful comment skip!
-                        //
-                        // WAIT. Look again:
-                        //   case 47: {
-                        //       var tok = handle_slash();
-                        //       if (tok === next_token) continue;
-                        //       return tok;
-                        //   }
-                        // And skip_line_comment ends with `return next_token;` which CALLS next_token
-                        // because next_token is a function and `return next_token` without call
-                        // returns the function itself!!!
-                        //
-                        // `return next_token;` returns the FUNCTION, not a token!
-                        // Then `tok === next_token` is TRUE, and we `continue` the loop!
-                        //
-                        // That's why comments are skipped and we loop to the next real token.
-                        // The comment was pushed onto comments_before as a side effect.
-                        //
-                        // I incorrectly called next_token recursively inside skip_line_comment.
-                        // I need to NOT recurse, and signal "continue".
-                        //
-                        // Let me fix skip_* to return a sentinel. I'll handle it here by
-                        // restructuring. For now, if I already recursed, I'd double-tokenize.
-                        // I must fix skip_line_comment and skip_multiline_comment to return
-                        // a Continue signal instead of calling next_token.
-                        //
-                        // SEE FIX BELOW — this branch is rewritten in the corrected methods.
-                        return Ok(tok);
+            let c = u as u8;
+            match c {
+                b'a'..=b'z' | b'A'..=b'Z' | b'$' | b'_' | b'\\' => return self.read_word(),
+                b'"' | b'\'' => return self.read_string(),
+                b'.' => return self.handle_dot(),
+                b'/' => {
+                    self.bump_ascii();
+                    let pk = self.peek_unit();
+                    if pk == b'/' as u16 {
+                        self.bump_ascii();
+                        self.skip_line_comment("comment1");
+                        continue;
+                    } else if pk == b'*' as u16 {
+                        self.bump_ascii();
+                        self.skip_multiline_comment()?;
+                        continue;
+                    } else if self.regex_allowed {
+                        return self.read_regexp(String::new());
+                    } else {
+                        return self.read_operator(Some("/"));
                     }
                 }
-                61 => return self.handle_eq_sign(),
-                63 => {
+                b'=' => return self.handle_eq_sign(),
+                b'?' => {
                     if self.is_option_chain_op() {
-                        self.next_ch(false, false)?;
-                        self.next_ch(false, false)?;
-                        return Ok(self.make_token("punc", TokVal::Str("?.".into()), false));
+                        self.bump_ascii();
+                        self.bump_ascii();
+                        return Ok(self.push_token(TT::Punc, TokVal::Static("?."), false, true));
                     }
+                    return self.read_operator(None);
                 }
-                96 => return self.read_template(true),
-                123 => {
+                b'`' => return self.read_template(true),
+                b'0'..=b'9' => return self.read_num(false),
+                b'{' => {
                     self.brace_counter += 1;
+                    self.bump_ascii();
+                    return Ok(self.push_token(TT::Punc, TokVal::Static("{"), true, false));
                 }
-                125 => {
+                b'}' => {
                     self.brace_counter -= 1;
                     if self.template_braces.last().copied() == Some(self.brace_counter) {
                         return self.read_template(false);
                     }
+                    self.bump_ascii();
+                    return Ok(self.push_token(TT::Punc, TokVal::Static("}"), false, false));
                 }
-                _ => {}
+                b'[' | b']' | b'(' | b')' | b',' | b';' | b':' => {
+                    self.bump_ascii();
+                    let s = static_word(&[c]).unwrap_or("");
+                    return Ok(self.push_token(TT::Punc, TokVal::Static(s), !matches!(c, b']' | b')'), false));
+                }
+                b'+' | b'-' | b'*' | b'&' | b'%' | b'<' | b'>' | b'!' | b'|' | b'~' | b'^' => return self.read_operator(None),
+                b'#' => return self.read_private_word(),
+                _ => {
+                    let ch = self.peek_ch();
+                    return Err(self.parse_error(format!("Unexpected character '{}'", ch.as_string())));
+                }
             }
-            if is_digit_code(ch.code0()) {
-                return self.read_num_faithful(None);
-            }
-            if is_punc_ch(&ch) {
-                let s = self.next_ch(false, false)?.as_string();
-                return Ok(self.make_token("punc", TokVal::Str(s), false));
-            }
-            if is_op_ch(&ch) {
-                return self.read_operator(None);
-            }
-            if code == 92 || is_identifier_start_broad(&ch) {
-                return self.read_word();
-            }
-            if code == 35 {
-                return self.read_private_word();
-            }
-            return Err(self.parse_error(format!("Unexpected character '{}'", ch.as_string())));
         }
+    }
+
+    fn skip_line_comment(&mut self, ty: &'static str) {
+        let regex_allowed = self.regex_allowed;
+        let end = self.find_eol().unwrap_or(self.text.len());
+        let ret = units_string(&self.text[self.pos.min(end)..end]);
+        self.pos = end;
+        self.col = self.tok_col + (self.pos as u32).saturating_sub(self.tokpos as u32);
+        self.push_comment(ty, ret);
+        self.regex_allowed = regex_allowed;
+    }
+
+    fn skip_multiline_comment(&mut self) -> Result<(), PErr> {
+        let regex_allowed = self.regex_allowed;
+        let i = match self.find_str("*/") {
+            Some(i) => i,
+            None => return Err(self.parse_error("Unterminated multiline comment")),
+        };
+        let raw = &self.text[self.pos..i];
+        let mut text = units_string(raw);
+        if raw.iter().any(|&u| u == 0x0d || u == 0x2028 || u == 0x2029) {
+            text = text.replace("\r\n", "\n").replace('\r', "\n").replace('\u{2028}', "\n").replace('\u{2029}', "\n");
+        }
+        let n = full_char_length(&text) + 2;
+        if self.forward(n).is_err() {
+            return Err(self.parse_error("Unterminated multiline comment"));
+        }
+        let has_nl = text.contains('\n');
+        self.push_comment("comment2", text);
+        self.newline_before = self.newline_before || has_nl;
+        self.regex_allowed = regex_allowed;
+        Ok(())
     }
 
     pub fn add_directive(&mut self, directive: &str) {
         if let Some(frame) = self.directive_stack.last_mut() {
             frame.push(directive.to_string());
+        }
+        if directive == "use strict" {
+            self.use_strict += 1;
         }
         *self.directives.entry(directive.to_string()).or_insert(0) += 1;
     }
@@ -1848,6 +1992,9 @@ impl Tokenizer {
     pub fn pop_directives_stack(&mut self) {
         if let Some(frame) = self.directive_stack.pop() {
             for d in frame {
+                if d == "use strict" {
+                    self.use_strict -= 1;
+                }
                 if let Some(c) = self.directives.get_mut(&d) {
                     *c -= 1;
                 }
@@ -1855,6 +2002,9 @@ impl Tokenizer {
         }
     }
     pub fn has_directive(&self, directive: &str) -> bool {
+        if directive == "use strict" {
+            return self.use_strict > 0;
+        }
         self.directives.get(directive).copied().unwrap_or(0) > 0
     }
 
@@ -1869,24 +2019,27 @@ impl Tokenizer {
     }
     /// `inner.comments_before.unshift(...paren.comments_before); paren.comments_before = inner.comments_before`
     pub fn merge_comments_before(&mut self, paren: usize, inner: usize) -> usize {
-        let paren_list = self.tokens[paren].comments_before;
-        let inner_list = self.tokens[inner].comments_before;
-        let extra = self.lists[paren_list].comments.clone();
-        let n = extra.len();
-        let mut merged = extra;
-        merged.append(&mut self.lists[inner_list].comments);
-        self.lists[inner_list].comments = merged;
-        self.tokens[paren].comments_before = inner_list;
+        let paren_list = self.tokens[paren].comments_before as usize;
+        let inner_list = self.tokens[inner].comments_before as usize;
+        let n = self.lists[paren_list].len();
+        if n > 0 {
+            let mut merged = self.lists[paren_list].clone();
+            merged.append(&mut self.lists[inner_list]);
+            self.lists[inner_list] = merged;
+        }
+        self.tokens[paren].comments_before = inner_list as u32;
         n
     }
 
     /// `inner.comments_after.push(...end.comments_after); end.comments_after = inner.comments_after`
     pub fn merge_comments_after(&mut self, end_tok: usize, inner_tok: usize) {
-        let end_list = self.tokens[end_tok].comments_after;
-        let inner_list = self.tokens[inner_tok].comments_after;
-        let extra = self.lists[end_list].comments.clone();
-        self.lists[inner_list].comments.extend(extra);
-        self.tokens[end_tok].comments_after = inner_list;
+        let end_list = self.tokens[end_tok].comments_after as usize;
+        let inner_list = self.tokens[inner_tok].comments_after as usize;
+        if !self.lists[end_list].is_empty() {
+            let extra = self.lists[end_list].clone();
+            self.lists[inner_list].extend(extra);
+        }
+        self.tokens[end_tok].comments_after = inner_list as u32;
     }
     /// `next_token.typescript_is_type_parameters_before_call`: from the tokenizer's
     /// position (just after a `<`), skip to the matching `>` and say whether `(` or
@@ -1979,7 +2132,7 @@ impl Tokenizer {
             }
             i += 1;
         }
-        while at(i).is_some_and(|u| is_ws(&JsCh::one(u))) {
+        while at(i).is_some_and(is_ws_unit) {
             i += 1;
         }
         at(i) == c(b'(') || (at(i) == c(b'?') && at(i + 1) == c(b'.'))
@@ -1987,49 +2140,60 @@ impl Tokenizer {
 
     /// `_ts_gt_operator`'s `S.token.value = S.token.value.slice(1)`.
     pub fn drop_first_char(&mut self, tok: usize) {
-        if let TokVal::Str(s) = &mut self.tokens[tok].value {
-            s.remove(0);
+        match &mut self.tokens[tok].value {
+            TokVal::Str(s) => *s = s[1..].into(),
+            TokVal::Static(s) => *s = &s[1..],
+            TokVal::Src(at, len) => {
+                *at += 1;
+                *len -= 1;
+            }
+            _ => {}
+        }
+        if let Some(old) = self.tokens[tok].snap.take() {
+            self.stale.push((old, tok));
         }
     }
 
-    /// The (non-comment) token that starts at `pos`. Tokens are pushed in source order.
+    /// The first token that starts at `pos`.
     pub fn index_of_pos(&self, pos: u32) -> Option<usize> {
-        let first = self.tokens.partition_point(|t| t.pos < pos);
-        (first..self.tokens.len())
-            .take_while(|&i| self.tokens[i].pos == pos)
-            .find(|&i| !self.tokens[i].ty.starts_with("comment"))
+        match self.pos_index.get(pos as usize) {
+            Some(&i) if i > 0 => Some(i as usize - 1),
+            _ => None,
+        }
     }
     pub fn pos_of(&self, tok: usize) -> u32 {
         self.tokens[tok].pos
     }
+    pub fn comments_after(&self, tok: usize) -> &[Comment] {
+        &self.lists[self.tokens[tok].comments_after as usize]
+    }
+    pub fn comments_before(&self, tok: usize) -> &[Comment] {
+        &self.lists[self.tokens[tok].comments_before as usize]
+    }
     pub fn comments_after_len(&self, tok: usize) -> usize {
-        self.lists[self.tokens[tok].comments_after].comments.len()
+        self.comments_after(tok).len()
     }
     pub fn comments_before_len(&self, tok: usize) -> usize {
-        self.lists[self.tokens[tok].comments_before].comments.len()
+        self.comments_before(tok).len()
     }
     pub fn set_nlb(&mut self, tok: usize, nlb: bool) {
         self.tokens[tok].nlb = nlb;
     }
     pub fn set_first_comment_nlb(&mut self, tok: usize, nlb: bool) {
-        let list = self.tokens[tok].comments_before;
-        if let Some(c) = self.lists[list].comments.first_mut() {
+        let list = self.tokens[tok].comments_before as usize;
+        if let Some(c) = self.lists[list].first_mut() {
             c.nlb = nlb;
         }
     }
     pub fn first_comment_nlb(&self, tok: usize) -> Option<bool> {
-        let list = self.tokens[tok].comments_before;
-        self.lists[list].comments.first().map(|c| c.nlb)
-    }
-    pub fn append_comments_after(&mut self, dst_tok: usize, src_tok: usize) {
-        let src = self.tokens[src_tok].comments_after;
-        let dst = self.tokens[dst_tok].comments_after;
-        let extra = self.lists[src].comments.clone();
-        self.lists[dst].comments.extend(extra);
+        self.comments_before(tok).first().map(|c| c.nlb)
     }
 }
 
 fn full_char_length(s: &str) -> usize {
+    if s.is_ascii() {
+        return s.len();
+    }
     let units: Vec<u16> = s.encode_utf16().collect();
     let mut i = 0;
     let mut n = 0;
@@ -2052,156 +2216,5 @@ fn string_to_jsch(s: &str) -> JsCh {
         JsCh::two(units[0], units[1])
     } else {
         JsCh::empty()
-    }
-}
-
-// The comment-skip path must return the next_token function identity, i.e. loop.
-// Override by not using the broken recursion. The methods above call next_token
-// from skip_line_comment — that is WRONG. A wrapper below fixes next_token's
-// slash handling by reimplementing comment skipping without recursion.
-//
-// To keep one code path, skip_line_comment currently calls next_token which
-// would re-enter and also the `tok === next_token` check isn't modeled.
-// I'll fix this with a flag return. See `next_token_loop`.
-
-impl Tokenizer {
-    pub fn next_token_outer(&mut self, force_regexp: Option<String>) -> Result<usize, PErr> {
-        if force_regexp.is_some() {
-            return self.next_token(force_regexp);
-        }
-        // Re-implement the loop so comments continue instead of returning the function.
-        if self.shebang && self.pos == 0 && self.looking_at("#!") {
-            self.start_token();
-            self.forward(2)?;
-            self.skip_line_comment_only("comment5")?;
-        }
-        loop {
-            self.skip_whitespace()?;
-            self.start_token();
-            if self.html5_comments {
-                if self.looking_at("<!--") {
-                    self.forward(4)?;
-                    self.skip_line_comment_only("comment3")?;
-                    continue;
-                }
-                if self.looking_at("-->") && self.newline_before {
-                    self.forward(3)?;
-                    self.skip_line_comment_only("comment4")?;
-                    continue;
-                }
-            }
-            let ch = self.peek_ch();
-            if ch.is_empty() {
-                return Ok(self.make_token("eof", TokVal::Undef, false));
-            }
-            let code = ch.code0().unwrap_or(0) as u32;
-            match code {
-                34 | 39 => return self.read_string(),
-                46 => return self.handle_dot(),
-                47 => {
-                    self.next_ch(false, false)?;
-                    let pk = self.peek_ch();
-                    if pk.eq("/") {
-                        self.next_ch(false, false)?;
-                        self.skip_line_comment_only("comment1")?;
-                        continue;
-                    } else if pk.eq("*") {
-                        self.next_ch(false, false)?;
-                        self.skip_multiline_comment_only()?;
-                        continue;
-                    } else if self.regex_allowed {
-                        return self.read_regexp(String::new());
-                    } else {
-                        return self.read_operator(Some("/".into()));
-                    }
-                }
-                61 => return self.handle_eq_sign(),
-                63 => {
-                    if self.is_option_chain_op() {
-                        self.next_ch(false, false)?;
-                        self.next_ch(false, false)?;
-                        return Ok(self.make_token("punc", TokVal::Str("?.".into()), false));
-                    }
-                }
-                96 => return self.read_template(true),
-                123 => self.brace_counter += 1,
-                125 => {
-                    self.brace_counter -= 1;
-                    if self.template_braces.last().copied() == Some(self.brace_counter) {
-                        return self.read_template(false);
-                    }
-                }
-                _ => {}
-            }
-            if is_digit_code(ch.code0()) {
-                return self.read_num_faithful(None);
-            }
-            if is_punc_ch(&ch) {
-                let s = self.next_ch(false, false)?.as_string();
-                return Ok(self.make_token("punc", TokVal::Str(s), false));
-            }
-            if is_op_ch(&ch) {
-                return self.read_operator(None);
-            }
-            if code == 92 || is_identifier_start_broad(&ch) {
-                return self.read_word();
-            }
-            if code == 35 {
-                return self.read_private_word();
-            }
-            return Err(self.parse_error(format!("Unexpected character '{}'", ch.as_string())));
-        }
-    }
-
-    fn skip_line_comment_only(&mut self, ty: &'static str) -> Result<(), PErr> {
-        let regex_allowed = self.regex_allowed;
-        let (ret, end) = if let Some(i) = self.find_eol() {
-            (String::from_utf16_lossy(&self.text[self.pos..i]), i)
-        } else {
-            let n = self.text.len();
-            (String::from_utf16_lossy(&self.text[self.pos..]), n)
-        };
-        self.pos = end;
-        self.col = self.tok_col + (self.pos as u32).saturating_sub(self.tokpos as u32);
-        let idx = self.make_token(ty, TokVal::Str(ret.clone()), true);
-        self.lists[self.comments_before].comments.push(Comment {
-            id: self.next_comment_id,
-            ty,
-            value: ret,
-            nlb: self.tokens[idx].nlb,
-        });
-        self.next_comment_id += 1;
-        self.regex_allowed = regex_allowed;
-        Ok(())
-    }
-
-    fn skip_multiline_comment_only(&mut self) -> Result<(), PErr> {
-        let regex_allowed = self.regex_allowed;
-        let i = match self.find_str("*/") {
-            Some(i) => i,
-            None => return Err(self.parse_error("Unterminated multiline comment")),
-        };
-        let raw = String::from_utf16_lossy(&self.text[self.pos..i]);
-        let text = raw
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\u{2028}', "\n")
-            .replace('\u{2029}', "\n");
-        let n = full_char_length(&text) + 2;
-        if self.forward(n).is_err() {
-            return Err(self.parse_error("Unterminated multiline comment"));
-        }
-        let idx = self.make_token("comment2", TokVal::Str(text.clone()), true);
-        let nlb = self.tokens[idx].nlb;
-        self.lists[self.comments_before].comments.push(Comment {
-            id: self.next_comment_id,
-            ty: "comment2",
-            value: text.clone(),
-            nlb,
-        });
-        self.next_comment_id += 1;
-        self.newline_before = self.newline_before || text.contains('\n');
-        self.regex_allowed = regex_allowed;
-        Ok(())
     }
 }
