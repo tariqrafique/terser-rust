@@ -1,14 +1,16 @@
 #!/bin/bash
-# tools/bench.sh [--runs N] [--opts JSON] [FILE...] : the port (release `bench` example) and the
+# tools/bench.sh [--runs N] [--opts JSON] [--min] [--excl] [FILE...] : the port (release `bench` example) and the
 # terser oracle (`tools/bench.mjs`) on each file, in-process, median of N runs after a warm-up;
 # one row per file with both times, the ratio and the phase medians. No files: the PERF.md set.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 ARGS=()
+PORT_ARGS=()
 FILES=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --runs|-n|--opts) ARGS+=("$1" "$2"); shift 2 ;;
+    --excl|--min) PORT_ARGS+=("$1"); shift ;;
     *) FILES+=("$1"); shift ;;
   esac
 done
@@ -24,7 +26,7 @@ fi
 cargo build --release -p terser --example bench 2>&1 | grep -E "^error" -A8
 OUT=tools/.out
 mkdir -p $OUT
-./target/release/examples/bench --json "${ARGS[@]}" "${FILES[@]}" > $OUT/bench-port.jsonl || exit 1
+./target/release/examples/bench --json "${PORT_ARGS[@]}" "${ARGS[@]}" "${FILES[@]}" > $OUT/bench-port.jsonl || exit 1
 node tools/bench.mjs --json "${ARGS[@]}" "${FILES[@]}" > $OUT/bench-terser.jsonl || exit 1
 python3 - $OUT/bench-port.jsonl $OUT/bench-terser.jsonl <<'EOF'
 import json, sys, os
