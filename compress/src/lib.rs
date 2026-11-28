@@ -617,7 +617,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>) -> N {
         let mut set = ast::IdSet::default();
         for (nid, id) in table.node_def.borrow().iter() {
             let d = &table.defs[*id];
-            let unmangleable = (d.global && !mangle_toplevel) || d.undeclared || d.pinned || d.exported || d.name == "arguments";
+            let unmangleable = (d.global && !mangle_toplevel) || d.undeclared || d.pinned || (d.exported && !d.export_mangle) || d.name == "arguments";
             if !unmangleable {
                 set.insert(*nid);
             }
