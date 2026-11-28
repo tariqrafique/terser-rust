@@ -1872,13 +1872,16 @@ fn reassoc_lazy(n: &N, cx: &Cx) -> Option<N> {
     let Data::Binary { op, left, right } = &n.data else {
         return None;
     };
-    if !matches!(op.as_str(), "&&" | "||" | "??") {
-        return None;
-    }
     let Data::Binary { op: rop, left: rl, right: rr } = &right.data else {
         return None;
     };
     if rop != op {
+        return None;
+    }
+    // x + ("y" + z)  ==>  x + "y" + z
+    // "x" + (y + "z")==>  "x" + y + "z"
+    let lazy = matches!(op.as_str(), "&&" | "||" | "??");
+    if !lazy && !(op == "+" && (is_string(rl) || (is_string(left) && is_string(rr)))) {
         return None;
     }
     // keep: `self.left = make_node(..); self.right = ..; return self.transform(..)`
@@ -1902,7 +1905,7 @@ fn reassoc_lazy(n: &N, cx: &Cx) -> Option<N> {
     let mut cur_left = new_left(Rc::clone(left), Rc::clone(rl));
     let mut cur_right = Rc::clone(rr);
     while let Data::Binary { op: rop, left: rl, right: rr } = &cur_right.data {
-        if rop != op {
+        if rop != op || !lazy && !(is_string(rl) || (is_string(&cur_left) && is_string(rr))) {
             break;
         }
         cur_left = new_left(cur_left, Rc::clone(rl));
