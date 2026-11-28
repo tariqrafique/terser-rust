@@ -621,6 +621,7 @@ fn bind_short_consts(defs: &[N], cx: &mut Cx) {
         );
         if primitive && codegen::print(value).len() < name.len() {
             frame.insert(name.clone(), Rc::clone(value));
+            cx.consts_bound = true;
         }
     }
 }
@@ -805,6 +806,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdBi
         in_lhs: false,
         locals: vec![HashSet::default()],
         consts: vec![HashMap::default()],
+        consts_bound: false,
         syms: None,
         squeezed: RefCell::new(squeezed),
         optimized: RefCell::new(ast::IdBits::default()),
@@ -915,6 +917,8 @@ struct Cx {
     in_lhs: bool,
     locals: Vec<HashSet<String>>,
     consts: Vec<HashMap<String, N>>,
+    /// `bind_short_consts` put a value in some frame of `consts`.
+    consts_bound: bool,
     syms: Option<syms::SymTable>,
     /// terser `SQUEEZED` (`index.js` `Compressor.before`): `before` returns the node.
     /// Flags are keyed by node id, so a rebuild that keeps the id (terser's in-place
@@ -1034,6 +1038,11 @@ impl Cx {
     }
 
     fn const_value(&self, name: &str) -> Option<&N> {
+        // Every frame is empty unless `bind_short_consts` ran (a pass without a symbol
+        // table): no walk up the name stack for each reference then.
+        if !self.consts_bound {
+            return None;
+        }
         for (locals, consts) in self.locals.iter().rev().zip(self.consts.iter().rev()) {
             if let Some(value) = consts.get(name) {
                 return Some(value);
@@ -1416,13 +1425,13 @@ fn scan_lexical(body: &[N], names: &mut HashSet<String>) {
 /// walks its children but does not run its optimizer again. That is why a
 /// switch that became `if (c) { stmt; }` is not then rewritten to `c && stmt`.
 fn transform(n: &N, cx: &mut Cx) -> N {
+    // The second descend meets every child again: answered before anything is set up.
+    if cx.is_squeezed(n) {
+        return Rc::clone(n);
+    }
     let _x = ast::prof::excl("x.transform");
     let ptr = Rc::as_ptr(n) as usize;
     let orig = Rc::clone(n);
-    let entry = cx.is_squeezed(n);
-    if entry {
-        return Rc::clone(n);
-    }
     if ast::prof::enabled() {
         // Counters for per-node and per-scope normalisation (`TERSER_PROF`).
         ast::prof::add("n.visit", std::time::Duration::ZERO);
@@ -1504,7 +1513,18 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     let once = map_children(n, cx);
     *cx.stack.last_mut().unwrap() = Rc::clone(&once);
     set_parent(cx, &once);
-    let twice = map_children(&once, cx);
+    let twice = if settled(&once, cx) {
+        debug_assert!(
+            {
+                let again = map_children(&once, cx);
+                Rc::ptr_eq(&again, &once)
+            },
+            "a settled node changed in the second descend"
+        );
+        Rc::clone(&once)
+    } else {
+        map_children(&once, cx)
+    };
     *cx.stack.last_mut().unwrap() = Rc::clone(n);
     // Fold sees the original node on the parent stack. Terser mutates in place, so
     // `parent.expression === self` still holds. The rebuilt `twice` is only the data.
@@ -1644,6 +1664,20 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     }
     retarget(cx, &orig, &out);
     out
+}
+
+/// The second descend of `n` would change nothing: every child is `SQUEEZED`, so each
+/// `transform` returns its node at once, and `map_children` does nothing else for this
+/// kind. A call takes its edited arguments and a function its added parameters there, a
+/// statement list takes pending `var`s, and without a symbol table a `const` binds by name.
+fn settled(n: &N, cx: &Cx) -> bool {
+    if matches!(n.data, Data::Call { .. } | Data::Func { .. }) || cx.syms.is_none() || !cx.pending_vars.borrow().is_empty() {
+        return false;
+    }
+    let squeezed = cx.squeezed.borrow();
+    let mut all = true;
+    ast::transform_children(n, &mut |c| all = all && squeezed.contains(&c.id()));
+    all
 }
 
 /// The rebuild notification for `fixed` (terser's `fixed` reads the slot, so it sees an
