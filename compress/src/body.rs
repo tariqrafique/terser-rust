@@ -135,6 +135,10 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                     for st in &stmts {
                         collect_safe_receivers(st, cx, &mut safe);
                     }
+                    // An IIFE argument is a candidate value too (`extract_args`).
+                    for arg in iife.iter().flat_map(|i| i.args.iter()) {
+                        collect_safe_receivers(arg, cx, &mut safe);
+                    }
                     crate::tighten::set_safe_receivers(safe);
                     let mut writable = std::collections::HashSet::new();
                     for st in &stmts {
