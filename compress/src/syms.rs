@@ -406,6 +406,11 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
             } else if let Some(id) = resolve(scopes, scope, name) {
                 table.bind_def(n, id);
             }
+            // terser `node.reference()`: `def.references.push(this)`. `reduce_vars`
+            // (`reset_def`) clears and recounts them.
+            if let Some(id) = table.def_of(n) {
+                table.defs[id].references.push(n.id());
+            }
             // scope.js: `sym.scope instanceof AST_Lambda && name == "arguments"` sets
             // `uses_arguments` on that function.
             if name == "arguments" {

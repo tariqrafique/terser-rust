@@ -594,15 +594,18 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>) -> N {
         eval::set_mangled_symbols(ast::IdSet::default());
         eval::set_known_symbols(ast::IdSet::default(), false);
     }
+    // terser `Compressor.compress`: `figure_out_scope` every pass gives the definitions
+    // and their `references`; `reset_opt_flags` adds the reduce_vars facts (`fixed`,
+    // `single_use`, `assignments`, `escaped`) only with the option.
+    let mut table = syms::bind_strict(root, module);
     if reduce_vars_on {
-        let mut table = syms::bind_strict(root, module);
         reduce_vars::analyze(
             &mut table,
             root,
             &reduce_vars::Env { unused, evaluate, toplevel_vars, toplevel_funcs },
         );
-        cx.syms = Some(table);
     }
+    cx.syms = Some(table);
     let out = transform(root, &mut cx);
     let out = if let Some(table) = &cx.syms {
         syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars)
