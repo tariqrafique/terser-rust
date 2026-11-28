@@ -1123,6 +1123,17 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     let hoisted;
     let n = if was_scope(&n.data) && !cx.in_asm() && !scope_has_directive(n, "use asm") {
         hoisted = hoist::hoist(n, cx.opts.hoist_props, cx.opts.hoist_funs, cx.opts.hoist_vars, cx.opts.toplevel_vars, cx.opts.top_retain.as_deref(), cx.syms.as_ref());
+        let unfixed = hoist::take_unfixed();
+        if cx.opts.reduce_vars {
+            if let Some(table) = cx.syms.as_mut() {
+                for name in &unfixed {
+                    if let Some(id) = table.def_of(name) {
+                        table.defs[id].fixed = None;
+                        table.defs[id].fixed_null = false;
+                    }
+                }
+            }
+        }
         let created = hoist::take_created();
         if !created.is_empty() {
             if let Some(table) = cx.syms.as_mut() {
