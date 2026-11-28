@@ -85,17 +85,126 @@ impl SymbolDef {
     }
 }
 
+/// A map from node id to a definition or scope index: one slot per id, in a buffer that is
+/// reused from table to table (a compress pass binds once per scope, and a bind touches
+/// only the ids under its root). A slot belongs to the table whose stamp it carries, so a
+/// buffer is never cleared. The interface is the part of `HashMap` the compressor uses.
+#[derive(Default)]
+pub struct IdTable {
+    slots: Vec<IdSlot>,
+    stamp: u32,
+    /// The round of stamps this table's is from (they start over after 2^32 tables).
+    epoch: u32,
+    /// The ids inserted, in insertion order.
+    keys: Vec<NodeId>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct IdSlot {
+    stamp: u32,
+    val: usize,
+}
+
+thread_local! {
+    /// Slot buffers of dropped tables, and the last stamp handed out (0 is "no table").
+    static ID_SLOTS: RefCell<(Vec<Vec<IdSlot>>, u32, u32)> = const { RefCell::new((Vec::new(), 0, 0)) };
+}
+
+impl IdTable {
+    #[inline]
+    pub fn get(&self, id: &NodeId) -> Option<&usize> {
+        match self.slots.get(id.index()) {
+            Some(slot) if slot.stamp == self.stamp => Some(&slot.val),
+            _ => None,
+        }
+    }
+
+    pub fn contains_key(&self, id: &NodeId) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub fn insert(&mut self, id: NodeId, val: usize) -> Option<usize> {
+        if self.stamp == 0 {
+            self.acquire();
+        }
+        let i = id.index();
+        if i >= self.slots.len() {
+            // Ids are minted in order: leave room for the nodes the pass has yet to make.
+            let want = (i + 1).max(ast::ids_minted()) + 1024;
+            self.slots.resize(want, IdSlot::default());
+        }
+        let slot = &mut self.slots[i];
+        if slot.stamp == self.stamp {
+            return Some(std::mem::replace(&mut slot.val, val));
+        }
+        *slot = IdSlot { stamp: self.stamp, val };
+        self.keys.push(id);
+        None
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &NodeId> + '_ {
+        self.keys.iter()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&NodeId, &usize)> + '_ {
+        self.keys.iter().map(move |k| (k, &self.slots[k.index()].val))
+    }
+
+    /// Take a buffer and a stamp no slot carries.
+    fn acquire(&mut self) {
+        ID_SLOTS.with(|p| {
+            let mut p = p.borrow_mut();
+            if p.1 == u32::MAX {
+                // Stamps ran out: forget the buffers, whose slots carry old ones, and those
+                // of the tables still alive when they are dropped.
+                p.0.clear();
+                p.1 = 0;
+                p.2 = p.2.wrapping_add(1);
+            }
+            p.1 += 1;
+            self.stamp = p.1;
+            self.epoch = p.2;
+            self.slots = p.0.pop().unwrap_or_default();
+        });
+    }
+}
+
+impl Drop for IdTable {
+    fn drop(&mut self) {
+        if self.slots.capacity() == 0 {
+            return;
+        }
+        let slots = std::mem::take(&mut self.slots);
+        // `try_with`: the thread may be ending.
+        let _ = ID_SLOTS.try_with(|p| {
+            if let Ok(mut p) = p.try_borrow_mut() {
+                if p.0.len() < 16 && p.2 == self.epoch {
+                    p.0.push(slots);
+                }
+            }
+        });
+    }
+}
+
 pub struct SymTable {
     pub defs: Vec<SymbolDef>,
     /// terser `thedef`: symbol node id to definition. A rebuild (`Node::rebuild`, terser's
     /// in-place edit) keeps the id and so the definition; terser's copies (`clone(true)`,
     /// `make_node(X, orig, orig)`) add their new ids with `copy_binding`.
-    pub node_def: RefCell<ast::IdMap<usize>>,
+    pub node_def: RefCell<IdTable>,
     /// Scope node id to scope index, the same way.
-    pub node_scope: RefCell<ast::IdMap<usize>>,
+    pub node_scope: RefCell<IdTable>,
     /// terser `AST_SymbolRef.scope`: the scope a reference was bound in. It stays with the
     /// node (and its copies) when an optimizer moves it, until the next pass binds again.
-    pub ref_scope: RefCell<ast::IdMap<usize>>,
+    pub ref_scope: RefCell<IdTable>,
     pub scope_defs: FxMap<usize, Vec<usize>>,
     /// Parent scope id for each scope, indexed by scope id.
     pub scope_parent: Vec<Option<usize>>,
@@ -222,9 +331,9 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
     }];
     let mut table = SymTable {
         defs: Vec::new(),
-        node_def: RefCell::new(ast::IdMap::default()),
-        node_scope: RefCell::new(ast::IdMap::default()),
-        ref_scope: RefCell::new(ast::IdMap::default()),
+        node_def: RefCell::new(IdTable::default()),
+        node_scope: RefCell::new(IdTable::default()),
+        ref_scope: RefCell::new(IdTable::default()),
         scope_defs: FxMap::default(),
         scope_parent: Vec::new(),
         fn_of: Vec::new(),
