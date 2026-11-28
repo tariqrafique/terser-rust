@@ -516,7 +516,6 @@ fn optimize_switch(n: &N, cx: &Cx, depth: u8) -> Option<N> {
         group_equivalent(&mut arms, marker, cx);
     }
     merge_equivalent(&mut arms);
-    clear_printed();
 
     prune_trailing(&mut arms, &mut marker, &mut decl, cx);
     prune_into_default(&mut arms, marker, cx);
@@ -713,33 +712,12 @@ fn merge_equivalent(arms: &mut Vec<Arm>) {
     }
 }
 
-thread_local! {
-    /// `bodies_eq`'s printed blocks, by the statements (their nodes, kept alive here).
-    static PRINTED: std::cell::RefCell<ast::fx::FxMap<Vec<usize>, (Vec<N>, Rc<str>)>> = Default::default();
-}
-
-/// terser `print_to_string()` of `stmts` as a block: no options, so a read-only stream,
-/// which prints no comment (two branches that differ only in a `/*! .. */` or `@license`
-/// comment are equivalent). A switch compares every pair of its branches this way (terser
-/// `equivalent_to`), which printed each branch once per pair; the text is kept per branch
-/// instead. The block's own tokens only matter to the printer through their comments, so
-/// the text does not depend on `span`.
-fn printed_block(stmts: Vec<N>, span: &N) -> Rc<str> {
-    let key = stmts.iter().map(|s| Rc::as_ptr(s) as usize).collect::<Vec<_>>();
-    if let Some(hit) = PRINTED.with(|p| p.borrow().get(&key).map(|(_, text)| Rc::clone(text))) {
-        return hit;
-    }
-    let keep = stmts.clone();
-    let text: Rc<str> = codegen::print_fragment(&eval::atom(span, Data::Block { body: stmts })).into();
-    PRINTED.with(|p| p.borrow_mut().insert(key, (keep, Rc::clone(&text))));
-    text
-}
-
-/// Forget `printed_block`'s texts (a switch's optimizer is done).
-fn clear_printed() {
-    PRINTED.with(|p| p.borrow_mut().clear());
-}
-
+/// terser `branches_equivalent`: the two bodies as blocks, compared with `equivalent_to`
+/// (`equivalent-to.js`: the node types and `shallow_cmp` along one walk of both trees, no
+/// printing). That is stricter than equal text: `shallow_cmp` compares a `for`'s `init` /
+/// `condition` / `step`, a `try`'s handler and finalizer and a class's `extends` by object
+/// identity when present, so two branches holding such a node are never equivalent; and a
+/// comment is not part of either tree.
 fn bodies_eq(branch: &[N], prev: &[N], span: &N, insert_break: bool) -> bool {
     let mut b = branch.to_vec();
     if insert_break {
@@ -748,12 +726,9 @@ fn bodies_eq(branch: &[N], prev: &[N], span: &N, insert_break: bool) -> bool {
     if b.len() != prev.len() {
         return false;
     }
-    if insert_break {
-        // The `break` is a new node each time: nothing to keep.
-        let left = eval::atom(span, Data::Block { body: b });
-        return *codegen::print_fragment(&left) == *printed_block(prev.to_vec(), span);
-    }
-    printed_block(b, span) == printed_block(prev.to_vec(), span)
+    let left = eval::atom(span, Data::Block { body: b });
+    let right = eval::atom(span, Data::Block { body: prev.to_vec() });
+    eval::equivalent_to(&left, &right)
 }
 
 /// terser `is_inert_body`: `!aborts(branch)` and the branch's statements as a block have no

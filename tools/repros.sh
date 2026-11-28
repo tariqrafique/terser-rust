@@ -138,6 +138,9 @@ r P1b-some-comment-in-paren-function 'x=/*b*/(/*! k */function(){})();(/*!z*/fun
 rm_ P1c-license-comment-in-iife '(/*! lic */function(){console.log(1)})();var u=(/*! two */function(a){return a})(2);console.log(u)'
 # `nearest_scope` of a single-use lambda optimized at its reference is the reference's scope.
 r J1-join-object-in-inlined-lambda 'var a={};(function(global){function fail(o){var result={};function inner(){return outer({one:o.one,two:o.two})}result.inner=function(){return inner()};return result}function outer(o){var ret;if(o){ret=o.one}else{ret=o.two}return ret}global.fail=fail})(a);var b=a.fail({one:"PASS"});console.log(b.inner())' '{"compress":{"reduce_funcs":false},"mangle":false}'
-# `equivalent_to` prints without options, so without comments: branches that differ only in a kept comment merge.
+# `branches_equivalent` is `equivalent_to` (structural, `shallow_cmp`), not equal text: a kept comment is not
+# in the tree (W1); a `for` with an init / condition / step, a `try`, a class with `extends` and a `var` with a
+# value are compared by object identity there, so equal-looking branches holding one do not merge (W2).
 r W1-switch-branches-equal-but-for-comment 'switch(x){case 1:/*! a */f();break;case 2:f();break;case 3:g(/*! k */1);break;case 4:/* @license z */g(1);break;default:h()}'
+r W2-switch-branches-equal-text-not-equivalent 'switch(x){case 1:for(var i=0;i<n;i++)f();break;case 2:for(var i=0;i<n;i++)f();break;case 3:try{a()}catch(e){b()}break;case 4:try{a()}catch(e){b()}break;case 5:f(class extends B{});break;case 6:f(class extends B{});break;case 7:var q=1;break;case 8:var q=1;break;default:g()}'
 echo "$same same, $diff differ"
