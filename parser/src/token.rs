@@ -861,22 +861,34 @@ impl<'a> Tokenizer<'a> {
         rc
     }
 
-    /// The snapshots that no longer show their token as the table holds it, by address, with
-    /// the token a node holding one should show: the first token at its position.
-    pub fn stale_snaps(&self) -> PtrMap<usize> {
+    /// The snapshots that nodes hold and that no longer show their token as the table holds
+    /// it, by address, with the token a node holding one should show (the first token at its
+    /// position); and the sorted source positions of those tokens.
+    pub fn stale_snaps(&self) -> (PtrMap<usize>, Vec<u32>) {
         let mut out = PtrMap::default();
+        let mut at = Vec::new();
         for (old, idx) in &self.stale {
-            let target = self.index_of_pos(self.tokens[*idx].pos).unwrap_or(*idx);
-            out.insert(Rc::as_ptr(old) as usize, target);
+            // One count is the `stale` list's own.
+            if Rc::strong_count(old) > 1 {
+                let pos = self.tokens[*idx].pos;
+                out.insert(Rc::as_ptr(old) as usize, self.index_of_pos(pos).unwrap_or(*idx));
+                at.push(pos);
+            }
         }
         for (idx, t) in self.tokens.iter().enumerate() {
             let Some(snap) = &t.snap else { continue };
+            if Rc::strong_count(snap) == 1 {
+                continue;
+            }
             let target = self.index_of_pos(t.pos).unwrap_or(idx);
             if target != idx || !self.snap_valid(t, snap) {
                 out.insert(Rc::as_ptr(snap) as usize, target);
+                at.push(t.pos);
             }
         }
-        out
+        at.sort_unstable();
+        at.dedup();
+        (out, at)
     }
 
     pub fn units_of(&self, idx: usize) -> Option<Vec<u16>> {

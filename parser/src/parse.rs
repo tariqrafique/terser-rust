@@ -382,12 +382,18 @@ impl<'a> Parser<'a> {
         if !self.comments_moved {
             return top;
         }
-        let stale = self.tz.stale_snaps();
+        let (stale, at) = self.tz.stale_snaps();
         if stale.is_empty() {
             return top;
         }
         let mut dirty = PtrSet::default();
-        Self::mark_dirty(&top, &stale, &mut dirty);
+        Self::mark_dirty(&top, &stale, Some(&at), &mut dirty);
+        #[cfg(debug_assertions)]
+        {
+            let mut all = PtrSet::default();
+            Self::mark_dirty(&top, &stale, None, &mut all);
+            assert!(all == dirty, "finish: the pruned search missed a node that holds an out-of-date token");
+        }
         if dirty.is_empty() {
             return top;
         }
@@ -398,16 +404,79 @@ impl<'a> Parser<'a> {
         stale.get(&(Rc::as_ptr(tok.as_ref()?) as usize)).copied()
     }
 
-    /// The nodes that hold an out-of-date token, and their ancestors.
-    fn mark_dirty(n: &N, stale: &PtrMap<usize>, dirty: &mut PtrSet) -> bool {
+    /// The nodes that hold an out-of-date token, and their ancestors. `at` (the positions of
+    /// the tokens in question) limits the search in lists; `None` searches everything.
+    fn mark_dirty(n: &N, stale: &PtrMap<usize>, at: Option<&[u32]>, dirty: &mut PtrSet) -> bool {
         let key = Rc::as_ptr(n) as usize;
         if dirty.contains(&key) {
             return true;
         }
         let mut any = Self::stale_tok(&n.start, stale).is_some() || Self::stale_tok(&n.end, stale).is_some();
-        ast::transform_children(n, &mut |c| any |= Self::mark_dirty(c, stale, dirty));
+        let Some(at) = at else {
+            ast::transform_children(n, &mut |c| any |= Self::mark_dirty(c, stale, None, dirty));
+            if any {
+                dirty.insert(key);
+            }
+            return any;
+        };
+        let mut one = |c: &N, dirty: &mut PtrSet| Self::mark_dirty(c, stale, Some(at), dirty);
+        match &n.data {
+            Data::Toplevel { body } | Data::Block { body } | Data::Default { body } | Data::StaticBlock { body } => {
+                any |= Self::mark_list(body, stale, at, dirty);
+            }
+            Data::Func { kind: _, name, args, body, async_: _, generator: _ } => {
+                if let Some(name) = name {
+                    any |= one(name, dirty);
+                }
+                for a in args {
+                    any |= one(a, dirty);
+                }
+                any |= Self::mark_list(body, stale, at, dirty);
+            }
+            Data::Case { expr, body } | Data::Switch { expr, body } => {
+                any |= one(expr, dirty);
+                any |= Self::mark_list(body, stale, at, dirty);
+            }
+            Data::Array { elements: list } | Data::Object { props: list } | Data::Seq { exprs: list } => {
+                any |= Self::mark_list(list, stale, at, dirty);
+            }
+            Data::Call { expr, args, optional: _, is_new: _ } => {
+                any |= one(expr, dirty);
+                any |= Self::mark_list(args, stale, at, dirty);
+            }
+            Data::Class { stmt: _, name, extends, props } => {
+                for c in [name, extends].into_iter().flatten() {
+                    any |= one(c, dirty);
+                }
+                any |= Self::mark_list(props, stale, at, dirty);
+            }
+            _ => ast::transform_children(n, &mut |c| any |= Self::mark_dirty(c, stale, Some(at), dirty)),
+        }
         if any {
             dirty.insert(key);
+        }
+        any
+    }
+
+    /// [`Parser::mark_dirty`] on the elements of a list that was parsed in order (statements,
+    /// arguments, elements, properties). The nodes of an element are made of its own tokens,
+    /// the last token before it and the first after it, so with the elements' start positions
+    /// in order, an element can only hold a token that lies between the start of the element
+    /// before it and the start of the second element after it.
+    fn mark_list(list: &[N], stale: &PtrMap<usize>, at: &[u32], dirty: &mut PtrSet) -> bool {
+        let start = |c: &N| c.start.as_ref().map(|t| t.pos);
+        let in_order = list.iter().all(|c| c.start.is_some()) && list.windows(2).all(|w| start(&w[0]) < start(&w[1]));
+        let mut any = false;
+        for (j, c) in list.iter().enumerate() {
+            let visit = !in_order || {
+                let lo = if j == 0 { 0 } else { start(&list[j - 1]).unwrap_or(0) };
+                let hi = list.get(j + 2).and_then(start);
+                let i = at.partition_point(|&p| p < lo);
+                i < at.len() && hi.is_none_or(|h| at[i] < h)
+            };
+            if visit {
+                any |= Self::mark_dirty(c, stale, Some(at), dirty);
+            }
         }
         any
     }
