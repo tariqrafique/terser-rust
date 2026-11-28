@@ -29,7 +29,11 @@ struct Tw<'a> {
     conditional_var: u32,
     loop_ids: HashMap<usize, u32>,
     /// terser `defs_to_safe_ids`: the `safe_ids` frame a `fixed === null` def was marked in.
-    null_safe: HashMap<usize, usize>,
+    /// Frame index and the frame's generation (`gens`): a write to a popped frame is lost.
+    null_safe: HashMap<usize, (usize, u64)>,
+    /// A generation number per `safe` frame, unique over the walk.
+    gens: Vec<u64>,
+    next_gen: u64,
     /// Node stack. The last entry is the node being walked. `mark_escaped` reads parents off it.
     parents: Vec<N>,
 }
@@ -45,6 +49,8 @@ pub fn analyze(table: &mut SymTable, root: &N, env: &Env) {
         conditional_var: 0,
         loop_ids: HashMap::new(),
         null_safe: HashMap::new(),
+        gens: vec![0],
+        next_gen: 1,
         parents: Vec::new(),
     };
     walk(root, &mut tw);
@@ -596,11 +602,34 @@ fn walk(n: &N, tw: &mut Tw) {
 fn walk_children(n: &N, tw: &mut Tw) {
     match &n.data {
         // terser `reduce-vars.js` `AST_Call`: the callee, then the arguments (not `_walk`'s order).
-        Data::Call { expr, args, .. } => {
+        // An optional call pushes a frame it never pops (`AST_Chain` unrolls it).
+        Data::Call { expr, args, optional, .. } => {
             walk(expr, tw);
+            if *optional {
+                push(tw);
+            }
             for a in args {
                 walk(a, tw);
             }
+        }
+        // terser `reduce-vars.js` `AST_Chain`: the optional parts' frames
+        // apply left to right and are all dropped when the chain is done.
+        Data::Chain { expr } => {
+            let depth = tw.safe.len();
+            walk(expr, tw);
+            tw.safe.truncate(depth);
+            tw.gens.truncate(depth);
+        }
+        // terser `reduce-vars.js` `AST_PropAccess`: an optional access pushes
+        // a frame before its property (popped at `AST_Chain`).
+        Data::Dot { expr, optional: true, .. } => {
+            walk(expr, tw);
+            push(tw);
+        }
+        Data::Sub { expr, prop, optional: true } => {
+            walk(expr, tw);
+            push(tw);
+            walk(prop, tw);
         }
         Data::ForIn { init, object, body } | Data::ForOf { init, object, body, .. } => {
             // terser `reduce-vars.js` `AST_ForIn`: `suppress(this.init)` clears `fixed`.
@@ -705,7 +734,7 @@ fn reset_variables(tw: &mut Tw, scope: usize) {
     for id in ids {
         reset_def(tw, id);
         if tw.table.defs[id].fixed_null {
-            tw.null_safe.insert(id, tw.safe.len() - 1);
+            tw.null_safe.insert(id, (tw.safe.len() - 1, tw.gens[tw.safe.len() - 1]));
             mark(tw, id, true);
         } else if tw.table.defs[id].fixed.is_some() {
             tw.loop_ids.insert(id, tw.in_loop);
@@ -731,11 +760,14 @@ fn reset_block_variables(tw: &mut Tw, scope: usize) {
 /// terser `reduce-vars.js` `push`.
 fn push(tw: &mut Tw) {
     tw.safe.push(HashMap::new());
+    tw.gens.push(tw.next_gen);
+    tw.next_gen += 1;
 }
 
 /// terser `reduce-vars.js` `pop`.
 fn pop(tw: &mut Tw) {
     tw.safe.pop();
+    tw.gens.pop();
 }
 
 /// terser `reduce-vars.js` `mark`.
@@ -786,8 +818,8 @@ fn safe_to_assign(tw: &mut Tw, id: usize) -> bool {
 /// (`def.fixed.parent_scope === scope`).
 fn safe_to_assign_value(tw: &mut Tw, id: usize, value_node: bool) -> bool {
     if tw.table.defs[id].fixed_null {
-        if let Some(frame) = tw.null_safe.remove(&id) {
-            if let Some(f) = tw.safe.get_mut(frame) {
+        if let Some((frame, gen)) = tw.null_safe.remove(&id) {
+            if let Some(f) = tw.safe.get_mut(frame).filter(|_| tw.gens[frame] == gen) {
                 f.insert(id, false);
             }
             return true;
