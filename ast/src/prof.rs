@@ -19,15 +19,19 @@ pub fn enable(on: bool) {
 }
 
 /// Whether phases are being timed.
+#[inline]
 pub fn enabled() -> bool {
     ON.with(|c| match c.get() {
         Some(on) => on,
-        None => {
-            let on = std::env::var_os("TERSER_PROF").is_some_and(|v| !v.is_empty() && v != "0");
-            c.set(Some(on));
-            on
-        }
+        None => enabled_init(c),
     })
+}
+
+#[cold]
+fn enabled_init(c: &Cell<Option<bool>>) -> bool {
+    let on = std::env::var_os("TERSER_PROF").is_some_and(|v| !v.is_empty() && v != "0");
+    c.set(Some(on));
+    on
 }
 
 /// Turn the per-node exclusive sections ([`excl`]) on or off for this thread. They cost two
@@ -37,18 +41,23 @@ pub fn enable_excl(on: bool) {
     EXCL_ON.with(|c| c.set(Some(on)));
 }
 
+#[inline]
 fn excl_enabled() -> bool {
     EXCL_ON.with(|c| match c.get() {
         Some(on) => on,
-        None => {
-            let on = std::env::var_os("TERSER_PROF").is_some_and(|v| v == "excl");
-            c.set(Some(on));
-            on
-        }
+        None => excl_enabled_init(c),
     })
 }
 
+#[cold]
+fn excl_enabled_init(c: &Cell<Option<bool>>) -> bool {
+    let on = std::env::var_os("TERSER_PROF").is_some_and(|v| v == "excl");
+    c.set(Some(on));
+    on
+}
+
 /// Run `f`, adding its wall time to the phase `name` when timing is on.
+#[inline]
 pub fn time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
     if !enabled() {
         return f();
@@ -122,6 +131,7 @@ fn excl_switch(push: Option<&'static str>) {
 }
 
 impl Drop for Excl {
+    #[inline]
     fn drop(&mut self) {
         if self.0 {
             excl_switch(None);
