@@ -11,6 +11,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+pub mod prof;
 mod walk;
 pub use walk::{
     check_ids, children_backwards, data_children, deep_clone, deep_clone_with, map_children, terser_type, transform_children, walk,
@@ -79,13 +80,15 @@ pub fn ids_minted() -> usize {
     NEXT_ID.with(|c| c.get() as usize)
 }
 
-/// Hashes a [`NodeId`] as itself: ids are small, dense and unique, so SipHash buys nothing.
+/// Hashes a [`NodeId`] by one multiply: ids are small, dense and unique, so SipHash buys nothing.
 #[derive(Default, Clone, Copy)]
 pub struct IdHasher(u64);
 
 impl std::hash::Hasher for IdHasher {
     fn finish(&self) -> u64 {
-        self.0
+        // Fibonacci hashing: hashbrown takes its 7-bit tags from the top bits, which are all
+        // zero for small ids, so the bare id made every probe compare every slot of a group.
+        self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15)
     }
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes {
@@ -105,8 +108,9 @@ pub type IdSet = std::collections::HashSet<NodeId, std::hash::BuildHasherDefault
 #[derive(Debug)]
 pub struct Node {
     id: NodeId,
-    pub start: Option<Tok>,
-    pub end: Option<Tok>,
+    /// Shared: a rebuild or `make_node` copies the span of a node it stands for.
+    pub start: Option<Rc<Tok>>,
+    pub end: Option<Rc<Tok>>,
     pub data: Data,
     /// terser `_annotations` (`utils/index.js` `set_annotation`): the parser's
     /// `annotate` sets it from `@__PURE__`-style comments. An in-place edit and
@@ -352,7 +356,7 @@ impl Node {
     }
 
     /// terser `new AST_X({ start, end, .. })` (the parser): a new id.
-    pub fn spanned(start: Option<Tok>, end: Option<Tok>, data: Data) -> N {
+    pub fn spanned(start: Option<Rc<Tok>>, end: Option<Rc<Tok>>, data: Data) -> N {
         Rc::new(Node { id: mint(), start, end, data, ann: std::cell::Cell::new(0) })
     }
 

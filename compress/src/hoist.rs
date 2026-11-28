@@ -319,15 +319,17 @@ fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&TopRetain>, 
     let Some(table) = table else { return Rc::clone(n) };
     let Some(&scope) = table.scope_of(n).as_ref() else { return Rc::clone(n) };
     let mut plan: HashMap<usize, Hoisted> = HashMap::new();
-    let mut used = visible_names(table, scope);
-    collect_props(n, n, table, scope, toplevel_vars, top_retain, &mut used, &mut plan);
+    // The names in scope, built on the first new variable (most scopes hoist nothing).
+    let mut used = None;
+    let mut uses = None;
+    collect_props(n, n, table, scope, toplevel_vars, top_retain, &mut used, &mut uses, &mut plan);
     if plan.is_empty() {
         return Rc::clone(n);
     }
     rewrite_props(n, table, &plan)
 }
 
-fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars: bool, top_retain: Option<&TopRetain>, used: &mut HashSet<String>, plan: &mut HashMap<usize, Hoisted>) {
+fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars: bool, top_retain: Option<&TopRetain>, used: &mut Option<HashSet<String>>, uses: &mut Option<HashMap<usize, PropUses>>, plan: &mut HashMap<usize, Hoisted>) {
     if syms::ptr(n) != syms::ptr(root) && matches!(n.data, Data::Func { .. } | Data::StaticBlock { .. }) {
         return;
     }
@@ -358,7 +360,7 @@ fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars:
                 Data::Prop { key: Key::Static { name, .. }, .. } => Some(name.clone()),
                 _ => None,
             }).collect();
-            if !uses_are_props(root, table, id, &keys) { continue }
+            if !uses_are_props(uses.get_or_insert_with(|| prop_uses(root, table)), id, &keys) { continue }
             let mut mapped = HashMap::new();
             let base = &d.name;
             // terser names the new variables in property order.
@@ -369,6 +371,7 @@ fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars:
             // One new variable per property; a repeated key reads the last one
             // (`defs.set(String(key), ...)`).
             let mut names = Vec::new();
+            let used = used.get_or_insert_with(|| visible_names(table, scope));
             for key in &ordered {
                 let fresh = fresh_name(&sanitize(&format!("{base}_{key}")), used);
                 used.insert(fresh.clone());
@@ -379,30 +382,81 @@ fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars:
         }
     }
     // terser's hoister is a TreeTransformer.
-    ast::transform_children(n, &mut |c| collect_props(root, c, table, scope, toplevel_vars, top_retain, used, plan));
+    ast::transform_children(n, &mut |c| collect_props(root, c, table, scope, toplevel_vars, top_retain, &mut *used, &mut *uses, plan));
 }
 
-fn uses_are_props(scope: &N, table: &SymTable, id: usize, keys: &HashSet<String>) -> bool {
-    fn walk(n: &N, table: &SymTable, id: usize, keys: &HashSet<String>, bad: &mut bool) {
-        if *bad { return }
+/// How a scope uses each definition (`prop_uses`): only as `x.key` / `x[key]` (the keys
+/// read, `None` for a key that names no property), or otherwise (`bad`).
+#[derive(Default)]
+struct PropUses {
+    bad: bool,
+    keys: Vec<Option<String>>,
+}
+
+/// Every reference in `scope` read as a property object of a candidate is a read of one
+/// of its keys: no other use, no write to a property.
+fn uses_are_props(uses: &HashMap<usize, PropUses>, id: usize, keys: &HashSet<String>) -> bool {
+    match uses.get(&id) {
+        None => true,
+        Some(u) => !u.bad && u.keys.iter().all(|k| k.as_ref().is_some_and(|k| keys.contains(k))),
+    }
+}
+
+/// One walk of `scope` for `uses_are_props` of every definition: the walk the per-definition
+/// check made (descending everywhere, nested functions too), where a match for one
+/// definition hides its subtree from that definition only (`skip`): `x[k]`'s key `k`,
+/// an assignment or `++` / `--` of `x.p`.
+fn prop_uses(scope: &N, table: &SymTable) -> HashMap<usize, PropUses> {
+    fn walk(n: &N, table: &SymTable, skip: &mut Vec<usize>, out: &mut HashMap<usize, PropUses>) {
+        let hide = |d: usize, skip: &mut Vec<usize>, out: &mut HashMap<usize, PropUses>| {
+            skip.push(d);
+            ast::walk_children(n, &mut |c| walk(c, table, skip, out));
+            skip.pop();
+        };
         match &n.data {
-            Data::Dot { expr, prop, .. } if is_ref_of(table, expr, id) => {
-                if !keys.contains(prop) { *bad = true }
-            }
-            Data::Sub { expr, prop, .. } if is_ref_of(table, expr, id) => {
-                if !sub_key(prop).is_some_and(|k| keys.contains(&k)) {
-                    *bad = true
+            Data::Dot { expr, prop, .. } => {
+                if let Some(d) = table.def_of(expr) {
+                    if !skip.contains(&d) {
+                        out.entry(d).or_default().keys.push(Some(prop.clone()));
+                    }
+                    return hide(d, skip, out);
                 }
             }
-            Data::Assign { left, .. } if prop_of(table, left, id) => *bad = true,
-            Data::Unary { op, expr, .. } if matches!(op.as_str(), "++" | "--") && prop_of(table, expr, id) => *bad = true,
-            Data::Symbol { kind: SymKind::Ref, .. } if is_ref_of(table, n, id) => *bad = true,
-            _ => ast::walk_children(n, &mut |c| walk(c, table, id, keys, bad)),
+            Data::Sub { expr, prop, .. } => {
+                if let Some(d) = table.def_of(expr) {
+                    if !skip.contains(&d) {
+                        out.entry(d).or_default().keys.push(sub_key(prop));
+                    }
+                    return hide(d, skip, out);
+                }
+            }
+            Data::Assign { left: target, .. } | Data::Unary { expr: target, .. }
+                if matches!(&n.data, Data::Assign { .. }) || matches!(&n.data, Data::Unary { op, .. } if matches!(op.as_str(), "++" | "--")) =>
+            {
+                if let Data::Dot { expr, .. } | Data::Sub { expr, .. } = &target.data {
+                    if let Some(d) = table.def_of(expr) {
+                        if !skip.contains(&d) {
+                            out.entry(d).or_default().bad = true;
+                        }
+                        return hide(d, skip, out);
+                    }
+                }
+            }
+            Data::Symbol { kind: SymKind::Ref, .. } => {
+                if let Some(d) = table.def_of(n) {
+                    if !skip.contains(&d) {
+                        out.entry(d).or_default().bad = true;
+                    }
+                    return hide(d, skip, out);
+                }
+            }
+            _ => {}
         }
+        ast::walk_children(n, &mut |c| walk(c, table, skip, out));
     }
-    let mut bad = false;
-    walk(scope, table, id, keys, &mut bad);
-    !bad
+    let mut out = HashMap::new();
+    walk(scope, table, &mut Vec::new(), &mut out);
+    out
 }
 
 /// terser `get_simple_key` of a `[]` property, as `String(key)`: an `AST_Constant`'s
@@ -426,17 +480,6 @@ pub(crate) fn sub_key(prop: &N) -> Option<String> {
         Data::Unary { op, expr, .. } if op == "void" && constant(expr) => Some("undefined".into()),
         _ => None,
     }
-}
-
-fn prop_of(table: &SymTable, n: &N, id: usize) -> bool {
-    match &n.data {
-        Data::Dot { expr, .. } | Data::Sub { expr, .. } => is_ref_of(table, expr, id),
-        _ => false,
-    }
-}
-
-fn is_ref_of(table: &SymTable, n: &N, id: usize) -> bool {
-    table.def_of(n) == Some(id)
 }
 
 fn rewrite_props(n: &N, table: &SymTable, plan: &HashMap<usize, Hoisted>) -> N {

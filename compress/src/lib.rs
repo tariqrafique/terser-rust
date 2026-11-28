@@ -16,6 +16,7 @@ mod sequence;
 mod size;
 mod hoist;
 mod loops;
+mod names;
 mod natives;
 mod object;
 mod tighten;
@@ -814,6 +815,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
         reassoc_at: std::cell::Cell::new(None),
         retransform: std::cell::Cell::new(false),
         scope_cache: RefCell::new(HashMap::new()),
+        scope_def_names: RefCell::new(HashMap::new()),
         pre_tighten: RefCell::new(ast::IdSet::default()),
         transform_body: RefCell::new(ast::IdSet::default()),
         foreign_lambda: None,
@@ -827,7 +829,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
     }
     // terser `size.js`: a mangleable symbol is one character when mangle options exist.
     if let Some(mangle_toplevel) = mangle {
-        let table = syms::bind_strict(root, module);
+        let table = ast::prof::time("compress.scope_mangled", || syms::bind_strict(root, module));
         let mut set = ast::IdSet::default();
         for (nid, id) in table.node_def.borrow().iter() {
             let d = &table.defs[*id];
@@ -845,24 +847,28 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
     // terser `Compressor.compress`: `figure_out_scope` every pass gives the definitions
     // and their `references`; `reset_opt_flags` adds the reduce_vars facts (`fixed`,
     // `single_use`, `assignments`, `escaped`) only with the option.
-    let mut table = syms::bind_strict(root, module);
+    let mut table = ast::prof::time("compress.scope", || syms::bind_strict(root, module));
     if reduce_vars_on {
-        reduce_vars::analyze(
-            &mut table,
-            root,
-            &reduce_vars::Env { unused, evaluate, toplevel_vars, toplevel_funcs },
-        );
+        ast::prof::time("compress.reduce_vars", || {
+            reduce_vars::analyze(&mut table, root, &reduce_vars::Env { unused, evaluate, toplevel_vars, toplevel_funcs })
+        });
     }
     cx.syms = Some(table);
-    let out = transform(root, &mut cx);
+    let out = ast::prof::time("compress.transform", || transform(root, &mut cx));
     let out = if let Some(table) = &cx.syms {
-        syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars, cx.opts.top_retain.as_ref())
+        ast::prof::time("compress.drop_replaced", || {
+            syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars, cx.opts.top_retain.as_ref())
+        })
     } else {
         out
     };
     let _ = collapse_vars;
     check_ids("transform", &out);
-    let out = if unused { drop_unused::drop_unused(&out, toplevel_vars, toplevel_funcs, module) } else { out };
+    let out = if unused {
+        ast::prof::time("compress.drop_unused", || drop_unused::drop_unused(&out, toplevel_vars, toplevel_funcs, module))
+    } else {
+        out
+    };
     check_ids("drop_unused", &out);
     out
 }
@@ -940,6 +946,9 @@ struct Cx {
     /// (its bindings, its free references). The node is kept so its address
     /// cannot be reused.
     scope_cache: RefCell<HashMap<(usize, u8), (N, std::rc::Rc<HashSet<String>>)>>,
+    /// The declared names of each symbol-table scope (`body.rs` `visible_names`), with the
+    /// length of its `scope_defs` when they were collected (`define_hoisted` appends).
+    scope_def_names: RefCell<HashMap<usize, (usize, std::rc::Rc<HashSet<String>>)>>,
     /// Nodes terser `.optimize()`s once where they are made (an inlined lambda
     /// copy): `tighten_body` runs on them before their children are descended,
     /// and never again (`OPTIMIZED`).

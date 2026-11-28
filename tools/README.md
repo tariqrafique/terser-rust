@@ -16,6 +16,7 @@ Run from anywhere; each script finds the repo root itself. Scratch output goes t
 | `tools/repros.sh [PATTERN]` | The lwc-rollup triage repros (`compress/TRIAGE.md`): terser vs the port, mangling off (`rm_` entries: on), fast `try`. |
 | `node tools/reduce.mjs <file> '<opts>' DIFF DIFF` | Greedy removal of top-level statements while the outputs still differ. Removing a declaration makes its name an undeclared global, which can change the diff. |
 | `tools/trace-diff.sh <in.js> ['<opts>'] [--opt] [--all] [-C N]` | First divergent compressor decision between terser and the port (see "Trace diff"). Options default to lwc-rollup with mangling off. Uses the newer of the release and fast `try`. |
+| `tools/bench.sh [--runs N] [--opts JSON] [FILE...]` | Speed of the port vs terser, in-process, median of N runs (default 10) after a warm-up, lwc-rollup options by default; one row per file with both medians, the ratio and each side's phase medians. No files: the four `PERF.md` inputs (67 KB to 2.5 MB). See "Benchmark". |
 
 Builds: `cargo build --profile fast -p terser --example try` (quick) and `cargo build --release -p terser --example try` (lwc-rollup inputs). Build the harness separately from `try`.
 
@@ -39,3 +40,10 @@ lwc-rollup options: `{"compress":true,"mangle":true,"sourceMap":false,"format":{
 | `opt` (`--opt`) | `Compressor.before` around `node.optimize` / `transform` around `after_descend` + optimize | `t`, `code`, `out`, only when the print changed |
 
 Compared by default: pass starts, collapses that replaced something, inlines that produced a value, inlined calls, optimize results, and drop_unused as checkpoints (by the scope it leaves; a no-op run on one side only is skipped). `--all` adds rejected candidates and single-use reads that were not inlined; the port filters candidates before `get_lhs` (only symbol targets) and retries them after each collapse (repeats are not logged again), so expect noise there. An inlined lambda is logged before its `fixed.optimize()`, as the port tightens the copy later; a decision whose own work logs events is written before them on both sides.
+
+## Benchmark
+
+- port: `cargo build --release -p terser --example bench`, then `target/release/examples/bench [--runs N] [--opts JSON] [--json] FILE...`. `terser::minify` in-process; phases from `ast::prof` (`parse`, `compress` with `compress.scope`, `compress.reduce_vars`, `compress.transform`, `compress.drop_replaced`, `compress.drop_unused` summed over passes and `compress.scope_mangled` for `size.js`'s mangled names, `mangle`, `properties`, `print`). `ast::prof::time("name", || ...)` adds a phase anywhere; it costs one thread-local read when off.
+- terser: `node tools/bench.mjs [--runs N] [--opts JSON] [--json] FILE...`, the oracle's `minify` with `timings: true` (`parse`, `rename`, `compress`, `scope`, `mangle`, `properties`, `format`).
+- `TERSER_PROF=1` turns the port's phase timer on in any binary; `try` then prints the phases to stderr.
+- `tools/bench.sh` runs both with `--json` (`tools/.out/bench-port.jsonl`, `bench-terser.jsonl`) and prints the table; an output size that differs between the two is flagged.

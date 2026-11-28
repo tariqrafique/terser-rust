@@ -1459,7 +1459,8 @@ pub struct NameGen {
     nth: NthIdentifier,
     leading: Vec<char>,
     digits: Vec<char>,
-    count: HashMap<char, i32>,
+    /// Frequency of each base54 character (all ASCII), by code; `None` for any other.
+    count: [Option<i32>; 128],
     chars: Vec<char>,
 }
 
@@ -1467,9 +1468,9 @@ impl NameGen {
     pub fn new(nth: NthIdentifier) -> Self {
         let leading: Vec<char> = LEADING.iter().map(|b| *b as char).collect();
         let digits: Vec<char> = DIGITS.iter().map(|b| *b as char).collect();
-        let mut count = HashMap::new();
+        let mut count = [None; 128];
         for c in leading.iter().chain(digits.iter()) {
-            count.insert(*c, 0);
+            count[*c as usize] = Some(0);
         }
         let mut freq = Self { nth, leading, digits, count, chars: Vec::new() };
         freq.sort();
@@ -1478,7 +1479,7 @@ impl NameGen {
 
     fn consider(&mut self, s: &str, delta: i32) {
         for c in s.chars().rev() {
-            if let Some(n) = self.count.get_mut(&c) {
+            if let Some(Some(n)) = self.count.get_mut(c as usize) {
                 *n += delta;
             }
         }
@@ -1486,8 +1487,8 @@ impl NameGen {
 
     fn sort(&mut self) {
         let cmp = |a: &char, b: &char| {
-            let fb = self.count.get(b).copied().unwrap_or(0);
-            let fa = self.count.get(a).copied().unwrap_or(0);
+            let fb = self.count.get(*b as usize).copied().flatten().unwrap_or(0);
+            let fa = self.count.get(*a as usize).copied().flatten().unwrap_or(0);
             fb.cmp(&fa)
         };
         let mut leading = self.leading.clone();
