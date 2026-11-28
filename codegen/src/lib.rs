@@ -13,8 +13,8 @@ use ast::fx::FxMap;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// The name mangler's result for the printer: the mangled name of each renamed symbol
-/// node, by `Rc::as_ptr`. Names are stored once per definition.
+/// The name mangler's result for the printer: each symbol node's definition (by
+/// `Rc::as_ptr`) and each definition's new name, empty for one that keeps its name.
 #[derive(Default, Clone)]
 pub struct Names {
     map: FxMap<usize, u32>,
@@ -22,44 +22,23 @@ pub struct Names {
 }
 
 impl Names {
-    pub fn with_capacity(nodes: usize) -> Self {
-        let mut map = FxMap::default();
-        map.reserve(nodes);
-        Self { map, strs: Vec::new() }
+    pub fn from_defs(map: FxMap<usize, u32>, strs: Vec<String>) -> Self {
+        Self { map, strs }
     }
 
-    /// Add a name; the result is the handle [`Names::set`] takes.
-    pub fn add_name(&mut self, name: String) -> u32 {
-        self.strs.push(name);
-        (self.strs.len() - 1) as u32
-    }
-
-    /// Name the symbol node at `ptr`.
-    pub fn set(&mut self, ptr: usize, name: u32) {
-        self.map.insert(ptr, name);
-    }
-
+    /// The new name of the symbol node at `ptr`, if it has one.
+    #[inline]
     pub fn get(&self, ptr: usize) -> Option<&str> {
-        self.map.get(&ptr).map(|i| self.strs[*i as usize].as_str())
+        let s = self.strs.get(*self.map.get(&ptr)? as usize)?;
+        (!s.is_empty()).then_some(s.as_str())
     }
 
     pub fn contains_key(&self, ptr: &usize) -> bool {
-        self.map.contains_key(ptr)
+        self.get(*ptr).is_some()
     }
 
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
-    }
-}
-
-impl FromIterator<(usize, String)> for Names {
-    fn from_iter<I: IntoIterator<Item = (usize, String)>>(iter: I) -> Self {
-        let mut names = Names::default();
-        for (ptr, name) in iter {
-            let id = names.add_name(name);
-            names.set(ptr, id);
-        }
-        names
     }
 }
 
