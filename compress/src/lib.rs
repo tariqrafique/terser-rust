@@ -697,6 +697,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>) -> N {
     let evaluate = opts.evaluate;
     let module = opts.module;
     drop_unused::set_options(opts.keep_assign, opts.top_retain.clone());
+    drop_unused::set_keep(opts.keep_fargs, opts.keep_fnames.clone(), opts.keep_classnames.clone());
     let mut cx = Cx {
         opts,
         frames: vec![HashMap::new()],
@@ -1458,7 +1459,7 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     // after its optimize and drops an unread class-expression name then, not
     // at the enclosing scope's `drop_unused`.
     if cx.opts.unused && !cx.in_asm() && matches!(out.data, Data::Class { stmt: false, name: Some(_), .. }) {
-        if let Some(dropped) = cx.syms.as_ref().and_then(|t| drop_unused::drop_class_name(&out, t, &cx.opts.keep_classnames)) {
+        if let Some(dropped) = cx.syms.as_ref().and_then(|t| drop_unused::drop_class_name(&out, t)) {
             out = dropped;
         }
     }

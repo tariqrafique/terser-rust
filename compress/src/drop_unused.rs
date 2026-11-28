@@ -67,6 +67,29 @@ thread_local! {
     static OPTIONS: std::cell::RefCell<(bool, Option<crate::TopRetain>)> = const { std::cell::RefCell::new((false, None)) };
 }
 
+thread_local! {
+    /// `keep_fargs`, `keep_fnames`, `keep_classnames` (set by `compress_pass`).
+    static KEEP: std::cell::RefCell<(bool, crate::KeepName, crate::KeepName)> =
+        const { std::cell::RefCell::new((true, crate::KeepName::Off, crate::KeepName::Off)) };
+}
+
+/// Set `keep_fargs`, `keep_fnames` and `keep_classnames` for this compress pass.
+pub(crate) fn set_keep(keep_fargs: bool, keep_fnames: crate::KeepName, keep_classnames: crate::KeepName) {
+    KEEP.with(|k| *k.borrow_mut() = (keep_fargs, keep_fnames, keep_classnames));
+}
+
+fn keep_fargs() -> bool {
+    KEEP.with(|k| k.borrow().0)
+}
+
+fn keep_fname(name: &str) -> bool {
+    KEEP.with(|k| k.borrow().1.keeps(name))
+}
+
+fn keep_classname(name: &str) -> bool {
+    KEEP.with(|k| k.borrow().2.keeps(name))
+}
+
 /// Set the options `drop_unused` reads for this compress pass.
 pub(crate) fn set_options(keep_assign: bool, top_retain: Option<crate::TopRetain>) {
     OPTIONS.with(|o| *o.borrow_mut() = (keep_assign, top_retain));
@@ -113,7 +136,7 @@ fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<
             let name = match (kind, name) {
                 (ast::FuncKind::Expr, Some(nm)) if !outer_nested
                     && def_id(table, nm).is_some_and(|id| {
-                        !cx.is_some_and(|cx| cx.opts.keep_fnames.keeps(&table.defs[id].name))
+                        !keep_fname(&table.defs[id].name)
                             && (table.defs[id].orig_count > 1 || table.defs[id].name == "arguments" || !name_read(original, args, table, id))
                     }) => None,
                 _ => name.clone(),
@@ -123,7 +146,7 @@ fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<
             // parameters too (not an accessor's: a method's function).
             let mut args = args.clone();
             let accessor = cx.is_some_and(|cx| cx.parent().is_some_and(|p| matches!(p.data, Data::Prop { method: Some(_), .. })));
-            if is_root && !accessor && cx.is_some_and(|cx| !cx.opts.keep_fargs) {
+            if is_root && !accessor && !keep_fargs() {
                 let in_use = LAST_IN_USE.with(|l| std::mem::take(&mut *l.borrow_mut()));
                 pop_unused_params(&mut args, table, &in_use);
             }
@@ -294,8 +317,7 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
     }
     LAST_IN_USE.with(|l| *l.borrow_mut() = u.in_use.clone());
     if lambdas {
-        let keep_fargs = cx.is_none_or(|cx| cx.opts.keep_fargs);
-        out = out.iter().map(|s| trim_iifes(s, table, &u.in_use, keep_fargs)).collect();
+        out = out.iter().map(|s| trim_iifes(s, table, &u.in_use, keep_fargs())).collect();
     }
     out
 }
@@ -1346,10 +1368,10 @@ fn is_arguments(n: &N) -> bool {
 /// terser `drop_unused` run on a class expression itself (`AST_Class` is an
 /// `AST_Scope`, so `before` calls it after the class is optimized): its name
 /// goes when nothing in the class reads it. `None` when it stays.
-pub(crate) fn drop_class_name(n: &N, table: &SymTable, keep: &crate::KeepName) -> Option<N> {
+pub(crate) fn drop_class_name(n: &N, table: &SymTable) -> Option<N> {
     let Data::Class { stmt: false, name: Some(nm), extends, props } = &n.data else { return None };
     if let Data::Symbol { name, .. } = &nm.data {
-        if keep.keeps(name) {
+        if keep_classname(name) {
             return None;
         }
     }
@@ -1424,7 +1446,7 @@ fn map_scope(n: &N, data: &Data, table: &SymTable, drop_vars: bool, drop_funcs: 
             // removed (`keep_classnames` off).
             let name = match (stmt, name) {
                 (false, Some(nm)) if def_id(table, nm).is_some_and(|id| {
-                    !cx.is_some_and(|cx| cx.opts.keep_classnames.keeps(&table.defs[id].name)) && !props.iter().chain(extends.iter()).any(|p| name_read(std::slice::from_ref(p), &[], table, id))
+                    !keep_classname(&table.defs[id].name) && !props.iter().chain(extends.iter()).any(|p| name_read(std::slice::from_ref(p), &[], table, id))
                 }) => None,
                 _ => name.clone(),
             };
