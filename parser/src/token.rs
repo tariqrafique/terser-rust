@@ -733,6 +733,9 @@ const fn ascii_classes() -> [u8; 128] {
         if b == b'"' || b == b'\'' || b == b'\\' || b == b'\n' || b == b'\r' {
             t[c] |= C_STR;
         }
+        if b == b'`' || b == b'$' || b == b'\\' || b == b'\n' || b == b'\r' {
+            t[c] |= C_TPL;
+        }
         c += 1;
     }
     t
@@ -741,6 +744,8 @@ const fn ascii_classes() -> [u8; 128] {
 const C_ID: u8 = 1;
 /// A character that may end a run of plain string characters: a quote, `\`, CR or LF.
 const C_STR: u8 = 2;
+/// A character that ends a run of plain template characters: a backquote, `$`, `\`, CR or LF.
+const C_TPL: u8 = 4;
 static ASCII_CLASS: [u8; 128] = ascii_classes();
 
 /// The number of units at the start of `text` that a string quoted with `quote` holds as
@@ -1728,7 +1733,7 @@ impl<'a> Tokenizer<'a> {
                 .iter()
                 .position(|&u| {
                     if u < 0x80 {
-                        u == b'`' as u16 || u == b'$' as u16 || u == b'\\' as u16 || u == 0x0a || u == 0x0d
+                        ASCII_CLASS[u as usize] & C_TPL != 0
                     } else {
                         (0xd800..=0xdfff).contains(&u) || u == 0x2028 || u == 0x2029
                     }

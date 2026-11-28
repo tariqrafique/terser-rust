@@ -100,7 +100,7 @@ struct Parser<'a> {
     arrows_ok: bool,
     labels: Vec<LabelFrame>,
     /// `outer_comments_before_counts`, by the position of a `(` token.
-    outer_counts: HashMap<u32, usize>,
+    outer_counts: ast::fx::FxMap<u32, usize>,
     /// A parenthesized expression moved comments between tokens after nodes
     /// copied them: `parse` refreshes every node's tokens.
     comments_moved: bool,
@@ -165,7 +165,7 @@ impl<'a> Parser<'a> {
             in_class: false,
             arrows_ok: true,
             labels: Vec::new(),
-            outer_counts: HashMap::new(),
+            outer_counts: Default::default(),
             comments_moved: false,
         }
     }
