@@ -596,6 +596,8 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
     };
     let passes = opts.passes.max(1);
     let expression = opts.expression;
+    // Node flags of an earlier `minify` (ids start from zero again).
+    unary::clear_undefined_flags();
     // terser `toplevel.resolve_defines(this)`: the `global_defs` hook (not ported yet;
     // `global_defs.rs` will replace this).
     let mut tree = resolve_defines(root, minify_opts);

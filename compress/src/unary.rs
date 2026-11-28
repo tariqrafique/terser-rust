@@ -42,7 +42,7 @@ fn optimize_body(n: &N, cx: &Cx, active: &mut HashSet<usize>) -> N {
     if op == "void" {
         if let Data::Number { value, .. } = &expr.data {
             if *value == 0.0 {
-                return Rc::clone(n);
+                return unsafe_undefined_ref(n, cx).unwrap_or_else(|| Rc::clone(n));
             }
         }
     }
@@ -263,6 +263,9 @@ fn maintain_this_binding(val: N, cx: &Cx) -> N {
 }
 
 fn is_undefined(n: &N, cx: &Cx) -> bool {
+    if has_undefined_flag(n) {
+        return true;
+    }
     match &n.data {
         Data::Unary { op, expr, prefix: true } if op == "void" && !may_side_effect(expr, cx) => true,
         Data::Symbol { name, kind: SymKind::Ref, .. } if name == "undefined" && !cx.declared_ref(n, name) => true,
@@ -1027,4 +1030,31 @@ pub(crate) fn opt_arguments(n: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
         }
     }
     Some(sym)
+}
+
+/// terser `index.js` `unsafe_undefined_ref`: with `unsafe_undefined`, a declared
+/// `undefined` in scope (`find_variable`) stands for `void 0`.
+pub(crate) fn unsafe_undefined_ref(n: &N, cx: &Cx) -> Option<N> {
+    if !cx.opts.unsafe_undefined || !cx.shadowed("undefined") {
+        return None;
+    }
+    let r = atom(n, Data::Symbol { name: "undefined".into(), kind: SymKind::Ref, quote: None });
+    // `set_flag(ref, UNDEFINED)`.
+    UNDEFINED_FLAG.with(|s| s.borrow_mut().insert(r.id()));
+    Some(r)
+}
+
+thread_local! {
+    /// terser's `UNDEFINED` flag: the references `unsafe_undefined_ref` made.
+    static UNDEFINED_FLAG: std::cell::RefCell<ast::IdSet> = std::cell::RefCell::new(ast::IdSet::default());
+}
+
+/// `has_flag(node, UNDEFINED)` (`inference.js` `is_undefined`).
+pub(crate) fn has_undefined_flag(n: &N) -> bool {
+    UNDEFINED_FLAG.with(|s| s.borrow().contains(&n.id()))
+}
+
+/// A new `minify` numbers its nodes from zero again.
+pub(crate) fn clear_undefined_flags() {
+    UNDEFINED_FLAG.with(|s| s.borrow_mut().clear());
 }

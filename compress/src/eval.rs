@@ -132,9 +132,9 @@ fn opt_table(n: &N, cx: &Cx) -> Option<N> {
         Data::Symbol { kind: SymKind::Ref, .. } => return rewrite_global(n, cx),
         // terser `def_optimize(AST_Boolean)`.
         Data::True | Data::False => return fold_bool(n, cx),
-        // terser `def_optimize(AST_Infinity)`: a literal (`1e500`) is never an lhs, and
-        // `keep_infinity` is not read, so it is `1/0`.
-        Data::Infinity => return Some(infinity(n, false)),
+        // terser `def_optimize(AST_Infinity)`: a literal (`1e500`) is never an lhs; it is
+        // `1/0` unless `keep_infinity`.
+        Data::Infinity => return if keep_infinity(n, cx) { None } else { Some(infinity(n, false)) },
         _ => {}
     }
     // terser calls `evaluate` from inside each optimizer. This port still does
@@ -459,8 +459,10 @@ fn rewrite_global(n: &N, cx: &Cx) -> Option<N> {
                     return None;
                 }
                 return Some(match name.as_str() {
-                    "undefined" => void0(n),
+                    // `make_node(AST_Undefined).optimize()`: `unsafe_undefined_ref`.
+                    "undefined" => crate::unary::unsafe_undefined_ref(n, cx).unwrap_or_else(|| void0(n)),
                     "NaN" => nan_node(n, cx),
+                    _ if keep_infinity(n, cx) => atom(n, Data::Infinity),
                     _ => infinity(n, false),
                 });
             }
@@ -2290,6 +2292,9 @@ pub(crate) fn is_constant(n: &N) -> bool {
 }
 
 fn is_undefined_value(n: &N, cx: &Cx) -> bool {
+    if crate::unary::has_undefined_flag(n) {
+        return true;
+    }
     match &n.data {
         Data::Unary { op, expr, prefix: true } if op == "void" && is_pure(expr) => true,
         Data::Symbol { name, kind: ast::SymKind::Ref, .. } if name == "undefined" && !cx.declared_ref(n, name) => true,
@@ -4281,7 +4286,13 @@ pub(crate) fn lit_node(orig: &N, lit: Lit, cx: &Cx) -> N {
     match lit {
         Lit::Num(n) if n.is_nan() => nan_node(orig, cx),
         // `make_node(AST_Infinity).optimize(compressor)`: `1/0` unless `keep_infinity`.
-        Lit::Num(n) if n.is_infinite() => infinity(orig, n.is_sign_negative()),
+        Lit::Num(n) if n.is_infinite() => {
+            if keep_infinity(orig, cx) {
+                let inf = atom(orig, Data::Infinity);
+                return if n < 0.0 { unary(orig, "-", inf) } else { inf };
+            }
+            infinity(orig, n.is_sign_negative())
+        }
         // `1 / val < 0`: a negative number is `-` over its absolute value, so `-.7`
         // prints as `-` then `.7` (a negative `AST_Number` would print `-0.7`).
         Lit::Num(n) if n.is_sign_negative() => unary(orig, "-", num(orig, -n)),
@@ -4309,8 +4320,24 @@ pub(crate) fn edit(orig: &N, data: Data) -> N {
     orig.rebuild(data)
 }
 
+/// terser `compressor.is_lhs()` for the node being optimized: the operand of
+/// `delete` / `++` / `--`, an assignment target, a `for in` head. `Some(atomic)` when
+/// it is one: `is_atomic(lhs, self)` holds for a reference or a node of `kind`.
+fn lhs_of_self(orig: &N, cx: &Cx, same_kind: impl Fn(&N) -> bool) -> Option<bool> {
+    let parent = cx.parent()?;
+    let lhs = match &parent.data {
+        Data::Unary { op, expr, .. } if matches!(op.as_str(), "delete" | "++" | "--") => expr,
+        Data::Assign { left, .. } if Rc::ptr_eq(left, orig) => left,
+        Data::ForIn { init, .. } if Rc::ptr_eq(init, orig) => init,
+        _ => return None,
+    };
+    Some(matches!(lhs.data, Data::Symbol { kind: SymKind::Ref, .. }) || same_kind(lhs))
+}
+
 fn nan_node(orig: &N, cx: &Cx) -> N {
-    if cx.shadowed("NaN") {
+    // `def_optimize(AST_NaN)`: `0/0` for a non-atomic lhs or a declared `NaN`.
+    let lhs_not_atomic = lhs_of_self(orig, cx, |l| matches!(l.data, Data::Number { value, .. } if value.is_nan())) == Some(false);
+    if cx.shadowed("NaN") || lhs_not_atomic {
         atom(
             orig,
             Data::Binary { op: "/".into(), left: num(orig, 0.0), right: num(orig, 0.0) },
@@ -4330,6 +4357,12 @@ pub(crate) fn unary(orig: &N, op: &str, expr: N) -> N {
 
 pub(crate) fn void0(orig: &N) -> N {
     unary(orig, "void", num(orig, 0.0))
+}
+
+/// terser `def_optimize(AST_Infinity)` keeps the node: `keep_infinity`, not a
+/// non-atomic lhs, and no declared `Infinity` (`find_variable`).
+fn keep_infinity(orig: &N, cx: &Cx) -> bool {
+    cx.opts.keep_infinity && lhs_of_self(orig, cx, |l| matches!(l.data, Data::Infinity)) != Some(false) && !cx.shadowed("Infinity")
 }
 
 pub(crate) fn infinity(orig: &N, neg: bool) -> N {
