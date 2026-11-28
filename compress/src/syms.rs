@@ -85,17 +85,126 @@ impl SymbolDef {
     }
 }
 
+/// A map from node id to a definition or scope index: one slot per id, in a buffer that is
+/// reused from table to table (a compress pass binds once per scope, and a bind touches
+/// only the ids under its root). A slot belongs to the table whose stamp it carries, so a
+/// buffer is never cleared. The interface is the part of `HashMap` the compressor uses.
+#[derive(Default)]
+pub struct IdTable {
+    slots: Vec<IdSlot>,
+    stamp: u32,
+    /// The round of stamps this table's is from (they start over after 2^32 tables).
+    epoch: u32,
+    /// The ids inserted, in insertion order.
+    keys: Vec<NodeId>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct IdSlot {
+    stamp: u32,
+    val: usize,
+}
+
+thread_local! {
+    /// Slot buffers of dropped tables, and the last stamp handed out (0 is "no table").
+    static ID_SLOTS: RefCell<(Vec<Vec<IdSlot>>, u32, u32)> = const { RefCell::new((Vec::new(), 0, 0)) };
+}
+
+impl IdTable {
+    #[inline]
+    pub fn get(&self, id: &NodeId) -> Option<&usize> {
+        match self.slots.get(id.index()) {
+            Some(slot) if slot.stamp == self.stamp => Some(&slot.val),
+            _ => None,
+        }
+    }
+
+    pub fn contains_key(&self, id: &NodeId) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub fn insert(&mut self, id: NodeId, val: usize) -> Option<usize> {
+        if self.stamp == 0 {
+            self.acquire();
+        }
+        let i = id.index();
+        if i >= self.slots.len() {
+            // Ids are minted in order: leave room for the nodes the pass has yet to make.
+            let want = (i + 1).max(ast::ids_minted()) + 1024;
+            self.slots.resize(want, IdSlot::default());
+        }
+        let slot = &mut self.slots[i];
+        if slot.stamp == self.stamp {
+            return Some(std::mem::replace(&mut slot.val, val));
+        }
+        *slot = IdSlot { stamp: self.stamp, val };
+        self.keys.push(id);
+        None
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &NodeId> + '_ {
+        self.keys.iter()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&NodeId, &usize)> + '_ {
+        self.keys.iter().map(move |k| (k, &self.slots[k.index()].val))
+    }
+
+    /// Take a buffer and a stamp no slot carries.
+    fn acquire(&mut self) {
+        ID_SLOTS.with(|p| {
+            let mut p = p.borrow_mut();
+            if p.1 == u32::MAX {
+                // Stamps ran out: forget the buffers, whose slots carry old ones, and those
+                // of the tables still alive when they are dropped.
+                p.0.clear();
+                p.1 = 0;
+                p.2 = p.2.wrapping_add(1);
+            }
+            p.1 += 1;
+            self.stamp = p.1;
+            self.epoch = p.2;
+            self.slots = p.0.pop().unwrap_or_default();
+        });
+    }
+}
+
+impl Drop for IdTable {
+    fn drop(&mut self) {
+        if self.slots.capacity() == 0 {
+            return;
+        }
+        let slots = std::mem::take(&mut self.slots);
+        // `try_with`: the thread may be ending.
+        let _ = ID_SLOTS.try_with(|p| {
+            if let Ok(mut p) = p.try_borrow_mut() {
+                if p.0.len() < 16 && p.2 == self.epoch {
+                    p.0.push(slots);
+                }
+            }
+        });
+    }
+}
+
 pub struct SymTable {
     pub defs: Vec<SymbolDef>,
     /// terser `thedef`: symbol node id to definition. A rebuild (`Node::rebuild`, terser's
     /// in-place edit) keeps the id and so the definition; terser's copies (`clone(true)`,
     /// `make_node(X, orig, orig)`) add their new ids with `copy_binding`.
-    pub node_def: RefCell<ast::IdMap<usize>>,
+    pub node_def: RefCell<IdTable>,
     /// Scope node id to scope index, the same way.
-    pub node_scope: RefCell<ast::IdMap<usize>>,
+    pub node_scope: RefCell<IdTable>,
     /// terser `AST_SymbolRef.scope`: the scope a reference was bound in. It stays with the
     /// node (and its copies) when an optimizer moves it, until the next pass binds again.
-    pub ref_scope: RefCell<ast::IdMap<usize>>,
+    pub ref_scope: RefCell<IdTable>,
     pub scope_defs: FxMap<usize, Vec<usize>>,
     /// Parent scope id for each scope, indexed by scope id.
     pub scope_parent: Vec<Option<usize>>,
@@ -103,6 +212,9 @@ pub struct SymTable {
     pub fn_of: Vec<usize>,
     /// `scope.pinned()` for each scope id. Direct `eval` or `with` sets it.
     pub scope_pinned: Vec<bool>,
+    /// For each scope id: the scope of a loop, a `switch` or a `catch` (terser block scopes
+    /// that are not `AST_Scope`s).
+    pub scope_loopish: Vec<bool>,
     /// terser `AST_Lambda.uses_arguments` for each scope id: a reference named
     /// `arguments` resolves to a definition of that function (its own `arguments`,
     /// from it or an arrow inside, or a parameter or `var` of that name).
@@ -122,6 +234,8 @@ pub struct SymTable {
     /// `try` or `catch`): terser leaves their `sym.scope` on that block scope
     /// (`figure_out_scope` only moves references to the defun scope).
     pub block_vars: ast::IdSet,
+    /// A `var` statement was bound.
+    pub has_var: bool,
     /// A call whose callee is not a name, a property access or another call: the only calls
     /// that are, or can become by dropping an assignment, a call of a function expression.
     pub odd_callee: bool,
@@ -151,6 +265,8 @@ struct Scope {
     /// defines `arguments` on it.
     lambda: bool,
     pinned: bool,
+    /// A loop's, a `switch`'s or a `catch`'s scope.
+    loopish: bool,
     uses_arguments: bool,
     /// terser `tw.directives["use strict"]` inside this scope: a `"use strict"` directive,
     /// a class, or `module`. A function declaration in a block is then bound in the block
@@ -216,19 +332,21 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         func: true,
         lambda: false,
         pinned: false,
+        loopish: false,
         uses_arguments: false,
         strict,
         names: FxMap::default(),
     }];
     let mut table = SymTable {
         defs: Vec::new(),
-        node_def: RefCell::new(ast::IdMap::default()),
-        node_scope: RefCell::new(ast::IdMap::default()),
-        ref_scope: RefCell::new(ast::IdMap::default()),
+        node_def: RefCell::new(IdTable::default()),
+        node_scope: RefCell::new(IdTable::default()),
+        ref_scope: RefCell::new(IdTable::default()),
         scope_defs: FxMap::default(),
         scope_parent: Vec::new(),
         fn_of: Vec::new(),
         scope_pinned: Vec::new(),
+        scope_loopish: Vec::new(),
         scope_uses_arguments: Vec::new(),
         fixed_of_node: ast::IdMap::default(),
         inlined_scopes: RefCell::new(HashSet::new()),
@@ -236,6 +354,7 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         injected_vars: RefCell::new(HashMap::new()),
         block_vars: ast::IdSet::default(),
         odd_callee: false,
+        has_var: false,
         class_scopes: HashSet::new(),
         copied_decls: RefCell::new(ast::IdSet::default()),
         fresh_refs: RefCell::new(ast::IdMap::default()),
@@ -254,6 +373,7 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
     table.scope_parent = scopes.iter().map(|s| s.parent).collect();
     table.fn_of = scopes.iter().map(|s| s.fn_scope).collect();
     table.scope_pinned = scopes.iter().map(|s| s.pinned).collect();
+    table.scope_loopish = scopes.iter().map(|s| s.loopish).collect();
     table.scope_uses_arguments = scopes.iter().map(|s| s.uses_arguments).collect();
     table
 }
@@ -403,6 +523,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
         // in the head belongs to the loop, not to the enclosing scope.
         Data::For { .. } | Data::ForIn { .. } | Data::ForOf { .. } | Data::While { .. } | Data::Do { .. } => {
             let id = push_block(scope, scopes);
+            scopes[id].loopish = true;
             table.bind_scope(n, id);
             ast::walk_children(n, &mut |c| walk(c, id, scopes, table));
         }
@@ -411,6 +532,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
         Data::Switch { expr, body } => {
             walk(expr, scope, scopes, table);
             let id = push_block(scope, scopes);
+            scopes[id].loopish = true;
             table.bind_scope(n, id);
             for arm in body {
                 if let Data::Case { body, .. } | Data::Default { body } = &arm.data {
@@ -424,6 +546,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
         }
         Data::Catch { arg, body } => {
             let id = push_block(scope, scopes);
+            scopes[id].loopish = true;
             table.bind_scope(n, id);
             if let Some(arg) = arg {
                 if IE8.with(|f| f.get()) {
@@ -443,6 +566,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
         }
         Data::Defs { kind, defs, .. } => {
             let fn_scope = scopes[scope].fn_scope;
+            table.has_var |= matches!(kind, DefKind::Var);
             let dest = if matches!(kind, DefKind::Var) { fn_scope } else { scope };
             for def in defs {
                 let Data::VarDef { name, value } = &def.data else { continue };
@@ -799,6 +923,7 @@ fn push_func(parent: usize, scopes: &mut Vec<Scope>) -> usize {
         func: true,
         lambda: false,
         pinned: false,
+        loopish: false,
         uses_arguments: false,
         strict: scopes[parent].strict,
         names: FxMap::default(),
@@ -815,6 +940,7 @@ fn push_block(parent: usize, scopes: &mut Vec<Scope>) -> usize {
         func: false,
         lambda: false,
         pinned: false,
+        loopish: false,
         uses_arguments: false,
         strict: scopes[parent].strict,
         names: FxMap::default(),
