@@ -58,3 +58,53 @@ pub fn add(name: &'static str, d: Duration) {
 pub fn take() -> Vec<(&'static str, Duration, u64)> {
     TIMES.with(|t| std::mem::take(&mut *t.borrow_mut()))
 }
+
+thread_local! {
+    /// The open exclusive sections, innermost last, and when the innermost one last resumed.
+    static EXCL: RefCell<(Vec<&'static str>, Option<Instant>)> = const { RefCell::new((Vec::new(), None)) };
+}
+
+/// An open exclusive section (see [`excl`]).
+pub struct Excl(bool);
+
+/// Open the exclusive section `name` until the guard drops: its time is charged to `name`
+/// and not to the section it is nested in, so recursive and nested sections add up to the
+/// wall time of the outermost one. One thread-local read when timing is off.
+#[inline]
+pub fn excl(name: &'static str) -> Excl {
+    if !enabled() {
+        return Excl(false);
+    }
+    excl_switch(Some(name));
+    Excl(true)
+}
+
+fn excl_switch(push: Option<&'static str>) {
+    let now = Instant::now();
+    let charge = EXCL.with(|e| {
+        let mut e = e.borrow_mut();
+        let charge = match (e.0.last().copied(), e.1) {
+            (Some(top), Some(since)) => Some((top, now - since)),
+            _ => None,
+        };
+        match push {
+            Some(name) => e.0.push(name),
+            None => {
+                e.0.pop();
+            }
+        }
+        e.1 = Some(now);
+        charge
+    });
+    if let Some((name, d)) = charge {
+        add(name, d);
+    }
+}
+
+impl Drop for Excl {
+    fn drop(&mut self) {
+        if self.0 {
+            excl_switch(None);
+        }
+    }
+}

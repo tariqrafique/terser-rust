@@ -733,9 +733,15 @@ fn extract_args() -> Vec<Cand> {
 
 /// terser `tighten-body.js` `collapse`.
 fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
+    let _x = ast::prof::excl("x.cs.block_names");
     let block_names = block_scoped_names(&stmts);
+    drop(_x);
+    let _x = ast::prof::excl("x.cs.escaped");
     let escaped = escaped_names(&stmts);
+    drop(_x);
+    let _x = ast::prof::excl("x.cs.counts");
     let mut counts = CountsCache::new(&stmts);
+    drop(_x);
     let mut changed = false;
     let mut guard = 0;
     let mut index = stmts.len();
@@ -745,7 +751,9 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
     while index > 0 && guard < 400 {
         index -= 1;
         // terser `extract_candidates`, then `candidates.pop()` so the last one runs first.
+        let _x = ast::prof::excl("x.cs.extract");
         let mut candidates = extract_candidates(&stmts[index], env, &block_names);
+        drop(_x);
         // terser `if (stat_index == 0 && compressor.option("unused")) extract_args();`
         if index == 0 && env.unused {
             let mut args = extract_args();
@@ -755,12 +763,16 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
         let mut restarted = false;
         while let Some(cand) = candidates.pop() {
             let mut info = CandTrace::default();
+            let _x = ast::prof::excl("x.cs.apply");
             let next = apply_candidate(&stmts, index, &cand, env, &escaped, &counts.total, &mut info);
+            drop(_x);
             if crate::trace::on() {
                 info.emit(&cand, next.is_some(), &mut traced);
             }
             if let Some(next) = next {
+                let _x = ast::prof::excl("x.cs.update");
                 counts.update(&stmts, &next);
+                drop(_x);
                 stmts = next;
                 changed = true;
                 guard += 1;
@@ -2528,6 +2540,11 @@ impl CountsCache {
 
     /// Move from `old` to `new`.
     fn update(&mut self, old: &[N], new: &[N]) {
+        // A collapse touches a few statements: the lists share a prefix and a suffix, whose
+        // statements cancel out below, so only the window between them is compared.
+        let pre = old.iter().zip(new).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
+        let suf = old[pre..].iter().rev().zip(new[pre..].iter().rev()).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
+        let (old, new) = (&old[pre..old.len() - suf], &new[pre..new.len() - suf]);
         let mut seen: HashMap<usize, isize> = HashMap::new();
         for s in old {
             *seen.entry(ptr(s)).or_insert(0) -= 1;

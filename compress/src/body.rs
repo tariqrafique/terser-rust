@@ -21,6 +21,7 @@ struct St {
 }
 
 pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
+    let _x = ast::prof::excl("x.tighten");
     let mut st = St { changed: false, phantom: Default::default() };
     let mut max_iter = 10;
     let mut collapsed = false;
@@ -44,7 +45,12 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
         // tighten-body.js `collapse`: `if (nearest_scope.pinned() || defun_scope.pinned())
         // return statements` (`uses_eval` / `uses_with` reach every enclosing scope).
         if cx.opts.collapse_vars && !defun_scope_pinned(cx) {
-            if let Some(scope) = collapse_scope(&stmts, cx) {
+            let _x = ast::prof::excl("x.collapse.setup");
+            let _xx = ast::prof::excl("x.su.scope");
+            let scope_ = collapse_scope(&stmts, cx);
+            drop(_xx);
+            if let Some(scope) = scope_ {
+                let _xx = ast::prof::excl("x.su.names");
                 crate::tighten::set_injected(visible_injected(cx));
                 // Function-statement names visible here, innermost declaration wins.
                 {
@@ -104,10 +110,12 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                     }
                     crate::tighten::set_lambdas(lambdas);
                 }
+                let _xx = ast::prof::excl("x.su.visible");
                 crate::tighten::set_visible(visible_names(cx, foreign(cx)));
                 if let Some(table) = cx.syms.as_ref() {
                     let mut map = std::collections::HashMap::new();
                     let mut orig = std::collections::HashMap::new();
+                    let _xx = ast::prof::excl("x.su.collect_vardef_refs");
                     for st in &stmts {
                         collect_vardef_refs(st, table, &mut map, &mut orig);
                     }
@@ -124,24 +132,29 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                         }
                     }
                     crate::tighten::set_referenced(map, orig);
+                    let _xx = ast::prof::excl("x.su.table_escaped");
                     crate::tighten::set_table_escaped(table_escaped(cx));
                     let mut lexical = std::collections::HashSet::new();
+                    let _xx = ast::prof::excl("x.su.collect_lexical_targets");
                     for st in &stmts {
                         collect_lexical_targets(st, table, &mut lexical);
                     }
                     crate::tighten::set_lexical_targets(lexical);
                     let mut declared = std::collections::HashMap::new();
+                    let _xx = ast::prof::excl("x.su.collect_declared_refs");
                     for st in &stmts {
                         collect_declared_refs(st, table, cx.opts.unsafe_opt, &mut declared);
                     }
                     crate::tighten::set_declared_refs(declared);
                     let mut spread = std::collections::HashMap::new();
                     let mut targets = std::collections::HashMap::new();
+                    let _xx = ast::prof::excl("x.su.collect_spread_refs");
                     for st in &stmts {
                         collect_spread_refs(st, table, &mut spread, &mut targets);
                     }
                     crate::tighten::set_spread_refs(spread, targets);
                     let mut safe = std::collections::HashSet::new();
+                    let _xx = ast::prof::excl("x.su.collect_safe_receivers");
                     for st in &stmts {
                         collect_safe_receivers(st, cx, &mut safe);
                     }
@@ -151,6 +164,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                     }
                     crate::tighten::set_safe_receivers(safe);
                     let mut writable = std::collections::HashSet::new();
+                    let _xx = ast::prof::excl("x.su.collect_prop_writable");
                     for st in &stmts {
                         collect_prop_writable(st, table, &mut writable);
                     }
@@ -163,6 +177,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                     crate::tighten::set_lexical_targets(Default::default());
                     crate::tighten::set_declared_refs(Default::default());
                 }
+                let _xx = ast::prof::excl("x.su.rest");
                 let mut pure = std::collections::HashMap::new();
                 if cx.opts.unsafe_opt || cx.opts.builtins_pure || cx.opts.pure_new {
                     for st in stmts.iter().chain(iife.iter().flat_map(|i| i.args.iter())) {
@@ -171,6 +186,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                 }
                 crate::tighten::set_pure_calls(pure);
                 crate::tighten::set_iife(iife.take());
+                let _x2 = ast::prof::excl("x.collapse.step");
                 let (next, changed) = crate::tighten::collapse_step(
                     stmts,
                     cx.opts.unused,
@@ -181,6 +197,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                     &st.phantom,
                     scope.3,
                 );
+                drop(_x2);
                 iife = crate::tighten::take_iife();
                 stmts = next;
                 for id in crate::tighten::take_moved_writes() {

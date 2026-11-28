@@ -1383,6 +1383,7 @@ fn scan_lexical(body: &[N], names: &mut HashSet<String>) {
 /// walks its children but does not run its optimizer again. That is why a
 /// switch that became `if (c) { stmt; }` is not then rewritten to `c && stmt`.
 fn transform(n: &N, cx: &mut Cx) -> N {
+    let _x = ast::prof::excl("x.transform");
     let ptr = Rc::as_ptr(n) as usize;
     let orig = Rc::clone(n);
     let entry = cx.is_squeezed(n);
@@ -1392,6 +1393,7 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     // terser `Compressor.before`: hoist before descending. An enclosing `use asm` skips it.
     let hoisted;
     let n = if was_scope(&n.data) && !cx.in_asm() && !scope_has_directive(n, "use asm") {
+        let _x = ast::prof::excl("x.hoist");
         hoisted = hoist::hoist(n, cx.opts.hoist_props, cx.opts.hoist_funs, cx.opts.hoist_vars, cx.opts.toplevel_vars, cx.opts.top_retain.as_ref(), cx.syms.as_ref());
         // terser `AST_Definitions.to_assignments`.
         let assigned = hoist::take_assigned();
@@ -1483,7 +1485,10 @@ fn transform(n: &N, cx: &mut Cx) -> N {
         rep
     } else {
         cx.reassoc_at.set(Some(twice.id()));
-        let folded = eval::fold(&twice, cx);
+        let folded = {
+            let _x = ast::prof::excl("x.fold");
+            eval::fold(&twice, cx)
+        };
         cx.reassoc_at.set(None);
         if cx.retransform.replace(false) {
             // terser `return self.transform(compressor)` from inside the optimizer: `self` is
@@ -1549,7 +1554,10 @@ fn transform(n: &N, cx: &mut Cx) -> N {
         // and the descend still runs.
         let dropped = if cx.opts.unused {
             let traced = if trace::on() { Some(trace::code(&out)) } else { None };
-            let dropped = drop_unused::drop_unused_cx(&out, cx.opts.toplevel_vars, cx.opts.toplevel_funcs, cx);
+            let dropped = {
+                let _x = ast::prof::excl("x.drop_unused_cx");
+                drop_unused::drop_unused_cx(&out, cx.opts.toplevel_vars, cx.opts.toplevel_funcs, cx)
+            };
             if let Some(code) = traced {
                 let after = trace::code(&dropped);
                 let after = if after == code { "=".to_string() } else { after };
@@ -1604,6 +1612,7 @@ fn transform(n: &N, cx: &mut Cx) -> N {
 /// skipped. `transform` retargets what it optimizes itself; this covers `hoist` and
 /// `drop_unused`, which rebuild without going through it.
 fn follow_rebuilt(cx: &mut Cx, old: &N, new: &N) {
+    let _x = ast::prof::excl("x.follow_rebuilt");
     if Rc::ptr_eq(old, new) || old.id() != new.id() {
         return;
     }
@@ -1948,7 +1957,10 @@ fn after_descend(n: N, orig: &N, cx: &mut Cx) -> N {
                 Data::Func { body, .. } => body.as_slice(),
                 _ => body.as_slice(),
             };
-            next = eval::opt_ast_lambda(original, next, cx);
+            next = {
+                let _x = ast::prof::excl("x.opt_lambda");
+                eval::opt_ast_lambda(original, next, cx)
+            };
             if same_stmts(body, &next) {
                 n
             } else {
