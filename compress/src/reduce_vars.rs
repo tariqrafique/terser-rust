@@ -1104,16 +1104,9 @@ fn is_constant_value(n: &N) -> bool {
     )
 }
 
+/// terser `read_property`'s `get_simple_key(key)`, then `"" + key` (`String(key)`).
 fn const_key(n: &N) -> Option<String> {
-    match &n.data {
-        Data::String { value, .. } => Some(value.clone()),
-        Data::Number { value, .. } if value.is_finite() => Some(codegen_number(*value)),
-        _ => None,
-    }
-}
-
-fn codegen_number(value: f64) -> String {
-    if value == 0.0 { "0".into() } else { value.to_string() }
+    crate::hoist::sub_key(n)
 }
 
 /// terser `common.js` `read_property`. A symbol value is replaced by its `fixed` once.

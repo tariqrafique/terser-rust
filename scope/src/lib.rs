@@ -95,6 +95,10 @@ struct Analyzer {
     /// `export {x as y} from "m"`: `x` names the other module's export and is
     /// bound as a global (terser pass 2, `AST_NameMapping` with `module_name`).
     forced_globals: HashSet<usize>,
+    /// Whether the node being walked now has an `AST_Scope` parent (`tw.parent()
+    /// instanceof AST_Scope`), and the same for its children.
+    parent_is_scope: bool,
+    children_parent_is_scope: bool,
 }
 
 /// terser `scope.js` `format_mangler_options`. `module` implies `toplevel`.
@@ -423,6 +427,8 @@ impl Analyzer {
             catch_syms: Vec::new(),
             for_scopes: Vec::new(),
             fn_var_nodes: Vec::new(),
+            parent_is_scope: false,
+            children_parent_is_scope: false,
             function_defs: None,
             cache_values: HashSet::new(),
             forced_globals: HashSet::new(),
@@ -577,6 +583,15 @@ impl Analyzer {
     }
 
     fn walk(&mut self, n: &N) {
+        // terser's `AST_Scope`s: the toplevel, lambdas, classes and static blocks.
+        let scope_node = matches!(n.data, Data::Toplevel { .. } | Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. });
+        let saved = std::mem::replace(&mut self.children_parent_is_scope, scope_node);
+        self.parent_is_scope = saved;
+        self.walk_node(n);
+        self.children_parent_is_scope = saved;
+    }
+
+    fn walk_node(&mut self, n: &N) {
         self.scan_private(n);
         match &n.data {
             Data::Func { kind, name, args, body, .. } => self.walk_func(n, *kind, name.as_ref(), args, body),
@@ -778,7 +793,10 @@ impl Analyzer {
 
     fn walk_func(&mut self, n: &N, kind: FuncKind, name: Option<&N>, args: &[N], body: &[N]) {
         let strict_body = body_is_strict(body) || self.scopes[self.cur].strict || kind == FuncKind::Accessor;
-        if kind == FuncKind::Decl && self.scopes[self.cur].block {
+        // terser `mangle_names`: `node instanceof AST_Defun && !(tw.parent() instanceof
+        // AST_Scope)` (a block, an `if`, a label, a `case`, an `export`) puts the defun
+        // scope in `scopes_with_block_defuns`.
+        if kind == FuncKind::Decl && !self.parent_is_scope {
             let fs = self.fn_scope;
             self.scopes[fs].has_block_defun = true;
         }

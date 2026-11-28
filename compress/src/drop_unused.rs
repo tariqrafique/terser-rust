@@ -627,11 +627,13 @@ fn overwritten(u: &Use, id: usize, n: &N) -> bool {
     u.fixed_ids.borrow().get(&id).is_some_and(|p| *p != ptr(n))
 }
 
-/// `assign_as_unused`: `=` of a `var` symbol. A `let`/`const` (`AST_SymbolBlockDeclaration`)
-/// stays a use, so the binding is not dropped.
+/// `scan_ref_scoped`'s `assign_as_unused(node)` with `!is_ref_of(node.left,
+/// AST_SymbolBlockDeclaration)`: an assignment to a `let`/`const` stays a use, so the
+/// binding is not dropped. A `WRITE_ONLY` update has no `left` (`is_ref_of(undefined)`
+/// is false), so `i++` of a `let` is not a use.
 fn assign_as_unused<'a>(n: &'a N, table: &SymTable, u: &Use) -> Option<&'a N> {
     let sym = assign_as_unused_tt(n, u)?;
-    if def_id(table, sym).is_some_and(|id| table.defs[id].block_scoped) {
+    if matches!(n.data, Data::Assign { .. }) && def_id(table, sym).is_some_and(|id| table.defs[id].block_scoped) {
         return None;
     }
     Some(sym)
