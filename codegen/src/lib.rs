@@ -1579,12 +1579,19 @@ impl<'a> Out<'a> {
         static STARTS_SCRIPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         let source = regexp_source_fix(source);
         let flags = sort_flags(flags);
-        // Avoid printing the end of a script tag (the first one only: no `g` flag).
-        let slash = SLASH_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)(<\s*/\s*script)").unwrap());
-        let source = slash.replacen(&source, 1, |c: &regex::Captures| c[1].replacen('/', "\\/", 1)).into_owned();
-        let starts = STARTS_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)^\s*script").unwrap());
-        if starts.is_match(&source) && self.last_str().ends_with('<') {
-            self.print(" ");
+        // Avoid printing the end of a script tag (the first one only: no `g` flag). The
+        // regexps are only made for a source or an output they can match.
+        let source = if source.contains('<') {
+            let slash = SLASH_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)(<\s*/\s*script)").unwrap());
+            slash.replacen(&source, 1, |c: &regex::Captures| c[1].replacen('/', "\\/", 1)).into_owned()
+        } else {
+            source
+        };
+        if self.last_str().ends_with('<') {
+            let starts = STARTS_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)^\s*script").unwrap());
+            if starts.is_match(&source) {
+                self.print(" ");
+            }
         }
         let text = to_utf8(&self.opts, &format!("/{source}/{flags}"), false, true);
         self.print(&text);
@@ -2020,6 +2027,9 @@ impl<'a> Out<'a> {
         if value.chars().all(js_space) {
             return String::new();
         }
+        if !value.contains('<') {
+            return value;
+        }
         static SCRIPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         let re = SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)(<\s*/\s*)(script)").unwrap());
         re.replacen(&value, 1, "<\\/$2").into_owned()
@@ -2275,11 +2285,14 @@ fn annotation_re() -> &'static regex::Regex {
 
 /// `r_annotation.test(value)`.
 fn has_annotation(value: &str) -> bool {
-    annotation_re().is_match(value)
+    value.contains("__") && annotation_re().is_match(value)
 }
 
 /// `value.replace(r_annotation, " ")`: the first annotation only.
 fn strip_annotation(value: &str) -> String {
+    if !value.contains("__") {
+        return value.to_string();
+    }
     annotation_re().replacen(value, 1, " ").into_owned()
 }
 
