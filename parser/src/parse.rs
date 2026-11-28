@@ -1481,17 +1481,16 @@ impl<'a> Parser<'a> {
         let saved = self.arrows_ok;
         self.arrows_ok = true;
         let start = self.token;
-        let mut exprs = vec![self.maybe_assign(no_in)?];
-        if commas {
+        let first = self.maybe_assign(no_in)?;
+        let node = if commas && self.is(TT::Punc, Some(",")) {
+            let mut exprs = vec![first];
             while self.is(TT::Punc, Some(",")) {
                 self.bump()?;
                 exprs.push(self.maybe_assign(no_in)?);
             }
-        }
-        let node = if exprs.len() == 1 {
-            exprs.pop().unwrap()
-        } else {
             self.mk(Data::Seq { exprs }, start, self.prev.unwrap_or(start))
+        } else {
+            first
         };
         self.arrows_ok = saved;
         Ok(node)
