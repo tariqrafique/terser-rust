@@ -354,8 +354,9 @@ fn optimize_default_assign(n: &N, cx: &Cx) -> Option<N> {
     let lit = eval(right, cx)?;
     if matches!(lit, Lit::Undef) {
         // `[x = undefined] = foo` to `[x] = foo`. A parameter keeps its
-        // default (`keep_fargs` is on) unless its lambda is an IIFE's callee.
+        // default with `keep_fargs` unless its lambda is an IIFE's callee.
         let keep = match cx.parent() {
+            Some(lambda) if matches!(lambda.data, Data::Func { .. }) && !cx.opts.keep_fargs => false,
             Some(lambda) if matches!(lambda.data, Data::Func { .. }) => {
                 let len = cx.parents.len();
                 let iife = if len >= 3 { cx.parents.get(len - 3) } else { None };

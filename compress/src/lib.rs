@@ -93,6 +93,43 @@ struct Opts {
     module: bool,
     /// terser `arrows`: an object method that only returns becomes an arrow.
     arrows: bool,
+    /// terser `keep_fargs`, on by default (also with `defaults: false`).
+    keep_fargs: bool,
+    /// terser `keep_fnames` / `keep_classnames`: `false`, `true`, or a `RegExp`.
+    keep_fnames: KeepName,
+    keep_classnames: KeepName,
+}
+
+/// terser `utils/index.js` `keep_name(keep_setting, name)`.
+#[derive(Clone, Debug)]
+pub(crate) enum KeepName {
+    Off,
+    All,
+    Pattern(Option<regex::Regex>),
+}
+
+impl KeepName {
+    fn of(v: &Value) -> Self {
+        match v {
+            Value::Bool(true) => KeepName::All,
+            Value::Object(obj) if obj.get("__terser_type").and_then(Value::as_str) == Some("RegExp") => {
+                match TopRetain::of(v) {
+                    Some(TopRetain::Pattern(re)) => KeepName::Pattern(re),
+                    _ => KeepName::Off,
+                }
+            }
+            _ => KeepName::Off,
+        }
+    }
+
+    /// `keep_name(setting, name)`.
+    pub(crate) fn keeps(&self, name: &str) -> bool {
+        match self {
+            KeepName::Off => false,
+            KeepName::All => true,
+            KeepName::Pattern(re) => re.as_ref().is_some_and(|re| re.is_match(name)),
+        }
+    }
 }
 
 /// terser `unsafe_methods`: `false`, `true`, or a `RegExp`.
@@ -157,6 +194,9 @@ impl Opts {
             unsafe_methods: UnsafeMethods::Off,
             module: false,
             arrows: true,
+            keep_fargs: true,
+            keep_fnames: KeepName::Off,
+            keep_classnames: KeepName::Off,
         }
     }
 
@@ -203,6 +243,9 @@ impl Opts {
             unsafe_methods: UnsafeMethods::Off,
             module: false,
             arrows: false,
+            keep_fargs: true,
+            keep_fnames: KeepName::Off,
+            keep_classnames: KeepName::Off,
         }
     }
 
@@ -311,6 +354,15 @@ impl Opts {
             if let Some(n) = v.as_u64() {
                 opts.passes = n.max(1) as u32;
             }
+        }
+        if let Some(v) = obj.get("keep_fargs") {
+            opts.keep_fargs = truthy(v);
+        }
+        if let Some(v) = obj.get("keep_fnames") {
+            opts.keep_fnames = KeepName::of(v);
+        }
+        if let Some(v) = obj.get("keep_classnames") {
+            opts.keep_classnames = KeepName::of(v);
         }
         if let Some(v) = bool_key(obj, "hoist_props") {
             opts.hoist_props = v;
@@ -1406,7 +1458,7 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     // after its optimize and drops an unread class-expression name then, not
     // at the enclosing scope's `drop_unused`.
     if cx.opts.unused && !cx.in_asm() && matches!(out.data, Data::Class { stmt: false, name: Some(_), .. }) {
-        if let Some(dropped) = cx.syms.as_ref().and_then(|t| drop_unused::drop_class_name(&out, t)) {
+        if let Some(dropped) = cx.syms.as_ref().and_then(|t| drop_unused::drop_class_name(&out, t, &cx.opts.keep_classnames)) {
             out = dropped;
         }
     }
