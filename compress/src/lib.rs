@@ -663,6 +663,7 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
     let expression = opts.expression;
     // Node flags of an earlier `minify` (ids start from zero again).
     unary::clear_undefined_flags();
+    natives::set_raw_options(minify_opts);
     call::set_pure_options(call::PureOptions {
         side_effects: opts.side_effects,
         pure_funcs: minify_opts.get("compress").and_then(|c| c.get("pure_funcs")).map(call::PureFuncs::of).unwrap_or_default(),
@@ -786,7 +787,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
     let evaluate = opts.evaluate;
     let module = opts.module;
     drop_unused::set_options(opts.keep_assign, opts.top_retain.clone());
-    eval::set_options(opts.unsafe_opt, opts.typeofs, opts.builtins_ecma);
+    eval::set_options(opts.unsafe_opt, opts.unsafe_regexp, opts.typeofs, opts.builtins_ecma);
     drop_unused::set_keep(opts.keep_fargs, opts.keep_fnames.clone(), opts.keep_classnames.clone());
     let mut cx = Cx {
         opts,

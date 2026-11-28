@@ -1897,3 +1897,78 @@ pub(crate) fn is_call_pure(dot: &N, cx: &Cx) -> bool {
     };
     is_pure_native_method(native, prop, features_of(cx))
 }
+
+// ----- `unsafe_Function` -----
+
+thread_local! {
+    /// The `minify` options of the compressor running now: `unsafe_Function`
+    /// compresses the new function's code with them (`new Compressor(compressor.options)`).
+    static RAW_OPTIONS: std::cell::RefCell<Option<serde_json::Value>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Called by `compress` with its `minify` options.
+pub(crate) fn set_raw_options(v: &serde_json::Value) {
+    RAW_OPTIONS.with(|o| *o.borrow_mut() = Some(v.clone()));
+}
+
+/// terser `def_optimize(AST_Call)` `unsafe_Function`: `Function()` is `function(){}`;
+/// `Function("a", "b", "code")` has its code parsed as `n(function(a,b){code})`,
+/// compressed with the same options, mangled (`mangle_options()`: `ie8`, `module`)
+/// and printed back into the two string arguments.
+pub(crate) fn unsafe_function(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
+    use crate::eval::{atom, string};
+    if !cx.opts.unsafe_function {
+        return None;
+    }
+    let Data::Symbol { name, kind: SymKind::Ref, .. } = &expr.data else {
+        return None;
+    };
+    if name != "Function" || cx.declared_ref(expr, name) {
+        return None;
+    }
+    if args.is_empty() {
+        let f = atom(n, Data::Func { kind: ast::FuncKind::Expr, name: None, args: Vec::new(), body: Vec::new(), async_: false, generator: false });
+        return Some(crate::eval::fold(&f, cx));
+    }
+    let mut texts = Vec::new();
+    for arg in args {
+        match &arg.data {
+            Data::String { value, units: None, .. } => texts.push(value.clone()),
+            _ => return None,
+        }
+    }
+    let (body, params) = texts.split_last()?;
+    let code = format!("n(function({}){{{}}})", params.join(","), body);
+    // A `JS_Parse_Error` leaves the call alone.
+    let ast = parser::parse(&code).ok()?;
+    let raw = RAW_OPTIONS.with(|o| o.borrow().clone())?;
+    let ast = crate::compress(&ast, &raw);
+    // The outer compressor's per-run state is its own again.
+    set_raw_options(&raw);
+    let mopts = scope::MangleOptions { ie8: cx.opts.ie8, module: cx.opts.module, ..Default::default() };
+    let mangled = scope::mangle(&ast, &mopts).ok()?;
+    let mut fun = None;
+    ast::walk(&ast, &mut |c| {
+        if fun.is_none() && matches!(c.data, Data::Func { kind: ast::FuncKind::Expr | ast::FuncKind::Arrow, .. }) {
+            fun = Some(Rc::clone(c));
+        }
+        fun.is_some()
+    });
+    let fun = fun?;
+    let Data::Func { args: fargs, body: fbody, .. } = &fun.data else {
+        return None;
+    };
+    let print = |node: &N| codegen::print_mangled(node, mangled.names.clone(), mangled.privates.clone());
+    let names: Vec<String> = fargs.iter().map(print).collect();
+    // `AST_BlockStatement.prototype._codegen.call(fun, ..)`, then `/^{|}$/g` removed.
+    let block = print(&ast::Node::new(Data::Block { body: fbody.clone() }));
+    let inner = block.strip_prefix('{').unwrap_or(&block);
+    let inner = inner.strip_suffix('}').unwrap_or(inner);
+    let Data::Call { expr: callee, optional, is_new, .. } = &n.data else {
+        return None;
+    };
+    let last = args.last()?;
+    let new_args = vec![string(n, names.join(",")), string(last, inner.to_string())];
+    // `self.args = [..]; return self`.
+    Some(crate::eval::edit(n, Data::Call { expr: Rc::clone(callee), args: new_args, optional: *optional, is_new: *is_new }))
+}

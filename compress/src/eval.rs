@@ -3769,19 +3769,25 @@ struct Ev<'a> {
 #[derive(Clone, Copy)]
 struct EvalOpts {
     unsafe_: bool,
+    unsafe_regexp: bool,
     typeofs: bool,
     features: crate::natives::Features,
 }
 
 thread_local! {
     static EVAL_OPTS: std::cell::Cell<EvalOpts> = const {
-        std::cell::Cell::new(EvalOpts { unsafe_: false, typeofs: true, features: crate::natives::Features { sloppy: false, es: 5.0 } })
+        std::cell::Cell::new(EvalOpts { unsafe_: false, unsafe_regexp: false, typeofs: true, features: crate::natives::Features { sloppy: false, es: 5.0 } })
     };
 }
 
 /// The options of the compressor `compress_pass` runs (`unsafe`, `typeofs`, `builtins_ecma`).
-pub(crate) fn set_options(unsafe_: bool, typeofs: bool, builtins_ecma: f64) {
-    EVAL_OPTS.with(|o| o.set(EvalOpts { unsafe_, typeofs, features: crate::natives::Features { sloppy: unsafe_, es: builtins_ecma } }));
+pub(crate) fn set_options(unsafe_: bool, unsafe_regexp: bool, typeofs: bool, builtins_ecma: f64) {
+    EVAL_OPTS.with(|o| o.set(EvalOpts { unsafe_, unsafe_regexp, typeofs, features: crate::natives::Features { sloppy: unsafe_, es: builtins_ecma } }));
+}
+
+/// terser `unsafe_regexp` (`inline_into_symbolref` inlines an evaluated `RegExp`).
+pub(crate) fn unsafe_regexp() -> bool {
+    eval_opts().unsafe_regexp
 }
 
 fn eval_opts() -> EvalOpts {
