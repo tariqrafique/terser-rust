@@ -462,7 +462,7 @@ fn walk(n: &N, tw: &mut Tw) {
                         tw.parents.pop();
                         return;
                     }
-                    if safe_to_assign(tw, id) {
+                    if safe_to_assign_value(tw, id, true) {
                         tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(Rc::clone(value));
                         tw.loop_ids.insert(id, tw.in_loop);
                         mark(tw, id, false);
