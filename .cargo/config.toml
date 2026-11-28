@@ -1,2 +1,9 @@
 [target.x86_64-unknown-linux-gnu]
 linker = ".cargo/link-with-lld"
+
+# mimalloc looks up each of its ~50 MIMALLOC_* options in the environment at start-up, a pass over
+# every variable for each: 0.6M instructions with 180 variables, 2% of a 67 KB minify. The port
+# sets no option, so the lookups are compiled out (`cc` passes CFLAGS to the mimalloc build).
+# To use one, build with CFLAGS set to anything else.
+[env]
+CFLAGS = "-DMI_NO_GETENV=1"
