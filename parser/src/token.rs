@@ -613,20 +613,67 @@ fn static_word(w: &[u8]) -> Option<&'static str> {
 /// `read_word`'s token type for a word that does not follow a dot, with the word as a
 /// `'static` string; `None` for a plain name.
 fn classify_word(w: &[u8]) -> Option<(TT, &'static str)> {
-    if w.len() < 2 || w.len() > 10 || !w[0].is_ascii_lowercase() {
-        return None;
-    }
-    let s = static_word(w)?;
-    let ty = if is_keyword_atom(s) {
-        TT::Atom
-    } else if !is_keyword(s) {
-        return None;
-    } else if is_operator_word(s) {
-        TT::Operator
-    } else {
-        TT::Keyword
-    };
-    Some((ty, s))
+    // By length first: a word is compared with the few keywords of its length.
+    Some(match w.len() {
+        2 => match w {
+            b"do" => (TT::Keyword, "do"),
+            b"if" => (TT::Keyword, "if"),
+            b"in" => (TT::Operator, "in"),
+            _ => return None,
+        },
+        3 => match w {
+            b"for" => (TT::Keyword, "for"),
+            b"let" => (TT::Keyword, "let"),
+            b"new" => (TT::Operator, "new"),
+            b"try" => (TT::Keyword, "try"),
+            b"var" => (TT::Keyword, "var"),
+            _ => return None,
+        },
+        4 => match w {
+            b"case" => (TT::Keyword, "case"),
+            b"else" => (TT::Keyword, "else"),
+            b"null" => (TT::Atom, "null"),
+            b"true" => (TT::Atom, "true"),
+            b"void" => (TT::Operator, "void"),
+            b"with" => (TT::Keyword, "with"),
+            _ => return None,
+        },
+        5 => match w {
+            b"break" => (TT::Keyword, "break"),
+            b"catch" => (TT::Keyword, "catch"),
+            b"class" => (TT::Keyword, "class"),
+            b"const" => (TT::Keyword, "const"),
+            b"false" => (TT::Atom, "false"),
+            b"throw" => (TT::Keyword, "throw"),
+            b"while" => (TT::Keyword, "while"),
+            _ => return None,
+        },
+        6 => match w {
+            b"delete" => (TT::Operator, "delete"),
+            b"export" => (TT::Keyword, "export"),
+            b"return" => (TT::Keyword, "return"),
+            b"switch" => (TT::Keyword, "switch"),
+            b"typeof" => (TT::Operator, "typeof"),
+            _ => return None,
+        },
+        7 => match w {
+            b"default" => (TT::Keyword, "default"),
+            b"extends" => (TT::Keyword, "extends"),
+            b"finally" => (TT::Keyword, "finally"),
+            _ => return None,
+        },
+        8 => match w {
+            b"continue" => (TT::Keyword, "continue"),
+            b"debugger" => (TT::Keyword, "debugger"),
+            b"function" => (TT::Keyword, "function"),
+            _ => return None,
+        },
+        10 => match w {
+            b"instanceof" => (TT::Operator, "instanceof"),
+            _ => return None,
+        },
+        _ => return None,
+    })
 }
 
 const fn ascii_classes() -> [u8; 128] {
@@ -806,8 +853,8 @@ impl<'a> Tokenizer<'a> {
             latest_raw: (0, 0),
             template_raws: PtrMap::default(),
             units: PtrMap::default(),
-            tokens: Vec::with_capacity(n / 5 + 16),
-            lists: Vec::with_capacity(n / 5 + 16),
+            tokens: Vec::with_capacity(n / 8 + 16),
+            lists: Vec::with_capacity(n / 8 + 16),
             pos_index: vec![0; n + 2],
             epoch: 0,
             stale: Vec::new(),
@@ -1119,6 +1166,7 @@ impl<'a> Tokenizer<'a> {
 
     /// terser `token(type, value)` for a non-comment token. `regex_allowed` is what terser
     /// derives from the type and value; `dot` is `type == "punc" && (value == "." || value == "?.")`.
+    #[inline]
     fn push_token(&mut self, ty: TT, value: TokVal, regex_allowed: bool, dot: bool) -> usize {
         self.regex_allowed = regex_allowed;
         self.prev_was_dot = dot;
