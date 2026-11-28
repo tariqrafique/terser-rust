@@ -159,7 +159,11 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     let code = if mangle_on(opts) {
         let mut mopts = mangle_options(&resolved);
         mopts.properties = props.is_some();
-        let mangled = ast::prof::time("mangle", || scope::mangle(&ast, &mopts)).map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;
+        // Without property mangling the tree printed is the tree mangled, so the mangler's
+        // own print can be the output (`Mangled::code`).
+        let fused = props.is_none().then_some(&format);
+        let mut mangled = ast::prof::time("mangle", || scope::mangle_and_print(&ast, &mopts, fused))
+            .map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;
         let ast = match &props {
             Some(props) => {
                 let annotated = annotated.unwrap_or_else(|| propmangle::find_annotated_props(&ast));
@@ -172,7 +176,16 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
             }
             None => ast,
         };
-        let code = ast::prof::time("print", || codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, &format));
+        let code = match mangled.code.take() {
+            Some(code) => {
+                if std::env::var_os("TERSER_CHECK_FREQ").is_some() || cfg!(debug_assertions) {
+                    let twice = codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, &format);
+                    assert!(twice == code, "print: the template with the new names differs from the print with them");
+                }
+                code
+            }
+            None => ast::prof::time("print", || codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, &format)),
+        };
         ast::prof::time("drop", || drop((ast, mangled)));
         code
     } else {

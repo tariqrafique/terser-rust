@@ -248,6 +248,9 @@ pub struct Mangled {
     pub undeclared: HashSet<usize>,
     /// `nth_identifier` as `compute_char_frequency` left it.
     pub base54: NameGen,
+    /// The tree printed with the new names, when [`mangle_and_print`] could take it from
+    /// the print the character frequency is counted on (`codegen::Template`).
+    pub code: Option<String>,
 }
 
 /// Whether the two ways of counting the character frequency are compared (debug builds, or
@@ -259,6 +262,12 @@ fn check_freq() -> bool {
 /// terser `figure_out_scope`, `compute_char_frequency`, `mangle_names` and
 /// the naming of `mangle_private_properties`.
 pub fn mangle(root: &N, opts: &MangleOptions) -> Result<Mangled, ScopeError> {
+    mangle_and_print(root, opts, None)
+}
+
+/// [`mangle`] for a caller that prints `root` with `format` next: `Mangled::code` is that
+/// print when one print could serve both the character frequency and the output.
+pub fn mangle_and_print(root: &N, opts: &MangleOptions, format: Option<&codegen::OutputOptions>) -> Result<Mangled, ScopeError> {
     let mut a = Analyzer::new();
     a.opts = opts.clone();
     a.scopes[0].strict = opts.module;
@@ -275,13 +284,33 @@ pub fn mangle(root: &N, opts: &MangleOptions) -> Result<Mangled, ScopeError> {
         a.enclose_for_scopes();
     }
     let mut freq = NameGen::new(opts.nth_identifier.clone());
+    let mut template = None;
     // terser `compute_char_frequency` returns early for an `nth_identifier`
     // without `reset` / `consider` / `sort`.
     if matches!(opts.nth_identifier, NthIdentifier::Base54) {
         // Frequency is counted on the comment-free print. The mangled result
         // still keeps license comments.
-        let printed = ast::prof::time("mangle.print", || codegen::print_without_comments(root));
-        freq.consider(&printed, 1);
+        // One print for the frequency and the output where that is exact (`codegen::Template`).
+        // Not with private names (named from the frequency, printed through another table)
+        // or labels (`assign` binds their nodes after this print).
+        let fused = format.filter(|_| a.privates.is_empty() && a.label_nodes.is_empty() && a.label_ref_nodes.is_empty());
+        template = ast::prof::time("mangle.print", || fused.and_then(|format| codegen::print_template(root, format, &a.node_def)));
+        match &template {
+            Some(t) => {
+                if check_freq() {
+                    let mut slow = NameGen::new(opts.nth_identifier.clone());
+                    slow.consider(&codegen::print_without_comments(root), 1);
+                    let mut fast = NameGen::new(opts.nth_identifier.clone());
+                    fast.consider(t.text(), 1);
+                    assert!(slow.count == fast.count, "character frequency: the template print differs from the comment-free print");
+                }
+                freq.consider(t.text(), 1);
+            }
+            None => {
+                let printed = ast::prof::time("mangle.print", || codegen::print_without_comments(root));
+                freq.consider(&printed, 1);
+            }
+        }
         // terser's print hook subtracts a symbol at each place it is printed; the
         // compressor can put one node at several places (collapse's `multi_replacer`).
         // The walk counted the places per definition; `rebind_catches` moves symbols
@@ -326,8 +355,9 @@ pub fn mangle(root: &N, opts: &MangleOptions) -> Result<Mangled, ScopeError> {
             _ => String::new(),
         })
         .collect();
+    let code = template.map(|t: codegen::Template| ast::prof::time("print", || t.finish(&strs)));
     let names = codegen::Names::from_defs(std::mem::take(&mut a.node_def), strs);
-    Ok(Mangled { names, privates, undeclared, base54: freq })
+    Ok(Mangled { names, privates, undeclared, base54: freq, code })
 }
 
 /// terser `compute_char_frequency` with `mangle.properties`: each printed

@@ -114,9 +114,142 @@ pub fn print_mangled_with(root: &N, names: &Names, privates: &HashMap<String, St
     print_names(root, opts, false, Some(names), Some(privates))
 }
 
+/// One print that serves both of the name mangler's uses (terser prints twice: the
+/// character frequency reads `print_to_string()` of the tree with its original names, and
+/// the output is printed again with the new ones). [`print_template`] prints with the
+/// original names and records where each symbol node of a definition landed;
+/// [`Template::finish`] puts the new names in. It is only made when the two prints are
+/// known to differ in nothing but those names (and in what the frequency does not count):
+///
+/// - the format options are the defaults but for `comments`, `shebang`, `preamble`,
+///   `wrap_iife` and `wrap_func_args` (parentheses only), so the frequency print, which uses
+///   the defaults, has the same text;
+/// - no comment, shebang or preamble was printed (the frequency print has none);
+/// - every recorded name is an unquoted ASCII identifier, as the new names are: the printer
+///   only looks at whether the character before or after a token is an identifier character;
+/// - an import or export name map, whose `foreign as local` form depends on the local's
+///   final name, has plain ASCII names on both sides; its text is rebuilt in `finish`.
+///
+/// Anything else gives `None` and the caller prints twice as before.
+pub struct Template {
+    buf: String,
+    events: Vec<Ev>,
+}
+
+enum Ev {
+    /// A symbol's name at `at..at + len`.
+    Sym { at: u32, len: u32, def: u32 },
+    /// A name map at `at..at + len`.
+    Map { at: u32, len: u32, def: u32, import: bool, foreign: Box<str> },
+}
+
+fn template_options(o: &OutputOptions) -> bool {
+    let d = OutputOptions::default();
+    // `indent_level`, `indent_start` and `width` are only read with `beautify`.
+    o.ascii_only == d.ascii_only
+        && !o.beautify
+        && o.braces == d.braces
+        && o.ecma == d.ecma
+        && o.ie8 == d.ie8
+        && o.inline_script == d.inline_script
+        && o.keep_numbers == d.keep_numbers
+        && o.keep_quoted_props == d.keep_quoted_props
+        && o.max_line_len.is_none()
+        && !o.preserve_annotations
+        && o.quote_keys == d.quote_keys
+        && o.quote_style == d.quote_style
+        && o.safari10 == d.safari10
+        && o.semicolons
+        && o.shorthand == d.shorthand
+        && o.webkit == d.webkit
+}
+
+fn plain_name(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+}
+
+/// The text of a name map as `print_name_map` prints it without `beautify`, for unquoted
+/// ASCII names: `foreign as local` (import) or `local as foreign` (export) when they
+/// differ, with the spaces `print` puts between two identifier characters.
+fn name_map_text(out: &mut String, import: bool, foreign: &str, local: &str) {
+    if foreign == local {
+        out.push_str(local);
+        return;
+    }
+    let (first, second) = if import { (foreign, local) } else { (local, foreign) };
+    out.push_str(first);
+    if first.chars().last().is_some_and(ident_unit) {
+        out.push(' ');
+    }
+    out.push_str("as");
+    if second.chars().next().is_some_and(|c| ident_unit(c) || c == '\\') {
+        out.push(' ');
+    }
+    out.push_str(second);
+}
+
+/// See [`Template`]. `defs` is each symbol node's definition (by `Rc::as_ptr`), as
+/// [`Names::from_defs`] takes it.
+pub fn print_template(root: &N, opts: &OutputOptions, defs: &FxMap<usize, u32>) -> Option<Template> {
+    if !template_options(opts) || !matches!(root.data, Data::Toplevel { .. }) {
+        return None;
+    }
+    let mut out = Out::new(opts.clone(), false);
+    out.tmpl = Some(defs);
+    out.print_node(root, false);
+    if out.tmpl_abort || out.buf.len() > u32::MAX as usize {
+        return None;
+    }
+    let events = std::mem::take(&mut out.events);
+    Some(Template { buf: out.get(), events })
+}
+
+impl Template {
+    /// The print with the original names: what terser's `compute_char_frequency` reads.
+    pub fn text(&self) -> &str {
+        &self.buf
+    }
+
+    /// The print with the new names: `strs` is each definition's new name, empty for one
+    /// that keeps its name (as in [`Names::from_defs`]).
+    pub fn finish(self, strs: &[String]) -> String {
+        let new_name = |def: u32| strs.get(def as usize).filter(|s| !s.is_empty());
+        let mut out = String::with_capacity(self.buf.len());
+        let mut copied = 0usize;
+        for ev in &self.events {
+            match ev {
+                Ev::Sym { at, len, def } => {
+                    if let Some(name) = new_name(*def) {
+                        out.push_str(&self.buf[copied..*at as usize]);
+                        out.push_str(name);
+                        copied = (*at + *len) as usize;
+                    }
+                }
+                Ev::Map { at, len, def, import, foreign } => {
+                    if let Some(name) = new_name(*def) {
+                        out.push_str(&self.buf[copied..*at as usize]);
+                        name_map_text(&mut out, *import, foreign, name);
+                        copied = (*at + *len) as usize;
+                    }
+                }
+            }
+        }
+        out.push_str(&self.buf[copied..]);
+        out
+    }
+}
+
 struct Out<'a> {
     opts: OutputOptions,
     names: Option<&'a Names>,
+    /// [`print_template`]: each symbol node's definition; the names printed are the
+    /// original ones and `events` records where.
+    tmpl: Option<&'a FxMap<usize, u32>>,
+    events: Vec<Ev>,
+    /// Something was printed that a template cannot stand for.
+    tmpl_abort: bool,
+    /// Inside a name map that records one event for its whole text.
+    tmpl_in_map: bool,
     privates: Option<&'a HashMap<String, String>>,
     /// `OutputStream()` without options: no comments, no shebang.
     readonly: bool,
@@ -155,6 +288,10 @@ impl<'a> Out<'a> {
             opts,
             names: None,
             privates: None,
+            tmpl: None,
+            events: Vec::new(),
+            tmpl_abort: false,
+            tmpl_in_map: false,
             readonly,
             buf: String::new(),
             last: (0, 0),
@@ -644,6 +781,15 @@ impl<'a> Out<'a> {
                         self.print("#");
                     }
                     self.print_name(shown);
+                }
+                if let Some(defs) = self.tmpl {
+                    if let Some(&def) = defs.get(&(Rc::as_ptr(node) as usize)) {
+                        if quote.is_some() || *kind == SymKind::Private || !plain_name(name) || self.last_str() != name.as_str() {
+                            self.tmpl_abort = true;
+                        } else if !self.tmpl_in_map {
+                            self.events.push(Ev::Sym { at: self.last.0 as u32, len: name.len() as u32, def });
+                        }
+                    }
                 }
             }
             Data::This => self.print("this"),
@@ -1253,6 +1399,29 @@ impl<'a> Out<'a> {
     }
 
     fn print_name_map(&mut self, node: &'a N, foreign: &'a N, name: &'a N) {
+        let def = self.tmpl.and_then(|defs| defs.get(&(Rc::as_ptr(name) as usize)).copied());
+        let Some(def) = def else {
+            return self.print_name_map_inner(node, foreign, name);
+        };
+        // The local name may change: one event for the whole text, which `finish` rebuilds.
+        let nested = std::mem::replace(&mut self.tmpl_in_map, true);
+        self.print_name_map_inner(node, foreign, name);
+        self.tmpl_in_map = nested;
+        let is_import = self.parent(0).is_some_and(|p| matches!(p.data, Data::Import { .. }));
+        let (fname, fquote) = sym_info(foreign);
+        let (nname, nquote) = sym_info(name);
+        let mut expected = String::new();
+        name_map_text(&mut expected, is_import, fname, nname);
+        let plain = fquote.is_none() && nquote.is_none() && fname.is_ascii() && !fname.is_empty() && plain_name(nname);
+        if nested || !plain || !self.buf.ends_with(expected.as_str()) {
+            self.tmpl_abort = true;
+            return;
+        }
+        let at = self.buf.len() - expected.len();
+        self.events.push(Ev::Map { at: at as u32, len: expected.len() as u32, def, import: is_import, foreign: fname.into() });
+    }
+
+    fn print_name_map_inner(&mut self, node: &'a N, foreign: &'a N, name: &'a N) {
         let _ = node;
         let is_import = self.parent(0).is_some_and(|p| matches!(p.data, Data::Import { .. }));
         let (fname, fquote) = sym_info(foreign);
@@ -1810,10 +1979,12 @@ impl<'a> Out<'a> {
                 && comments.first().is_some_and(|c| c.ty == "comment5" && !self.printed_comments.contains(&c.id))
             {
                 let shebang = comments.remove(0);
+                self.tmpl_abort = true;
                 self.print(&format!("#!{}\n", shebang.value));
                 self.indent(false);
             }
             if let Some(preamble) = self.opts.preamble.clone() {
+                self.tmpl_abort = true;
                 self.print(&preamble_text(&preamble));
             }
         }
@@ -1821,6 +1992,7 @@ impl<'a> Out<'a> {
         if comments.is_empty() {
             return;
         }
+        self.tmpl_abort = true;
         let mut last_nlb = has_nlb(&self.buf);
         for (i, c) in comments.iter().enumerate() {
             self.printed_comments.insert(c.id);
@@ -1890,6 +2062,7 @@ impl<'a> Out<'a> {
                 continue;
             }
             self.printed_comments.insert(c.id);
+            self.tmpl_abort = true;
             self.need_space = false;
             if self.need_newline_indented {
                 self.print("\n");
