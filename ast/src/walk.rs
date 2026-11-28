@@ -24,7 +24,8 @@ use std::rc::Rc;
 /// The children of `n` in terser's `_walk` order (what a `TreeWalker` visits). Same as
 /// [`transform_children`] except that a call (`AST_Call`, `AST_New`) visits its arguments before
 /// its callee.
-pub fn walk_children(n: &N, f: &mut dyn FnMut(&N)) {
+#[inline]
+pub fn walk_children<F: FnMut(&N) + ?Sized>(n: &N, f: &mut F) {
     if let Data::Call { expr, args, .. } = &n.data {
         for a in args {
             f(a);
@@ -58,19 +59,23 @@ pub fn walk(n: &N, f: &mut dyn FnMut(&N) -> bool) {
 /// into), read only. [`map_children`] rebuilds in the same order. Each arm names the terser
 /// node types the variant stands for. This is also NODE_IDS.md's `for_each_child`: it walks the
 /// children without allocating.
-pub fn transform_children(n: &N, f: &mut dyn FnMut(&N)) {
+#[inline]
+pub fn transform_children<F: FnMut(&N) + ?Sized>(n: &N, f: &mut F) {
     data_children(&n.data, f)
 }
 
 /// [`transform_children`] of a node's data, before it is a node.
-pub fn data_children(data: &Data, f: &mut dyn FnMut(&N)) {
-    let o =|x: &Option<N>, f: &mut dyn FnMut(&N)| {
+///
+/// Generic over the visitor: the by-name walks of the compressor go through here for every
+/// node, and a `dyn` call per child (and per helper below) was a tenth of its instructions.
+pub fn data_children<F: FnMut(&N) + ?Sized>(data: &Data, f: &mut F) {
+    let o =|x: &Option<N>, f: &mut F| {
         if let Some(v) = x {
             f(v)
         }
     };
-    let l = |xs: &[N], f: &mut dyn FnMut(&N)| xs.iter().for_each(|v| f(v));
-    let key = |k: &Key, f: &mut dyn FnMut(&N)| {
+    let l = |xs: &[N], f: &mut F| xs.iter().for_each(|v| f(v));
+    let key = |k: &Key, f: &mut F| {
         if let Key::Computed(e) = k {
             f(e)
         }
