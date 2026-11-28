@@ -499,10 +499,14 @@ fn walk(n: &N, tw: &mut Tw) {
                 // so it must not become the value later reads inline.
                 // `safe_to_assign` rejects `const` (its `orig` is `AST_SymbolConst`):
                 // `const n=1; return n=2, n` keeps the read as `n`.
+                // `if (is_modified(compressor, tw, node, value, 0)) return finish_walk()`:
+                // `(c = {..}).a = 3` writes into the value.
+                let value = if op == "=" { right } else { n };
                 let safe = !*logical
                     && tw.conditional_var == 0
                     && !tw.table.defs[id].is_const
-                    && safe_to_assign_value(tw, id, true);
+                    && safe_to_assign_value(tw, id, true)
+                    && !is_modified(tw, n, Some(value), 0, false);
                 tw.table.defs[id].assignments = tw.table.defs[id].assignments.saturating_add(1);
                 // `if (!fixed && node.operator != "=" && !node.logical) return finish_walk()`.
                 let prev = if op == "=" { None } else { tw.table.defs[id].fixed.clone() };

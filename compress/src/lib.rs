@@ -15,10 +15,12 @@ mod sequence;
 mod size;
 mod hoist;
 mod loops;
+mod natives;
 mod object;
 mod tighten;
 mod trace;
 mod reduce_vars;
+mod regexp;
 mod syms;
 mod unary;
 
@@ -93,6 +95,21 @@ struct Opts {
     module: bool,
     /// terser `arrows`: an object method that only returns becomes an arrow.
     arrows: bool,
+    /// terser `arguments`, `unsafe_arrows`, `unsafe_Function`, `unsafe_undefined`,
+    /// `unsafe_proto`, `unsafe_regexp`, `unsafe_symbols`, `builtins_pure`,
+    /// `keep_infinity`, `pure_new`: off unless set.
+    arguments: bool,
+    unsafe_arrows: bool,
+    unsafe_function: bool,
+    unsafe_undefined: bool,
+    unsafe_proto: bool,
+    unsafe_regexp: bool,
+    unsafe_symbols: bool,
+    builtins_pure: bool,
+    keep_infinity: bool,
+    pure_new: bool,
+    /// terser `builtins_ecma`, `5` unless set (read as given, not as `ecma`).
+    builtins_ecma: f64,
 }
 
 /// terser `unsafe_methods`: `false`, `true`, or a `RegExp`.
@@ -157,6 +174,17 @@ impl Opts {
             unsafe_methods: UnsafeMethods::Off,
             module: false,
             arrows: true,
+            arguments: false,
+            unsafe_arrows: false,
+            unsafe_function: false,
+            unsafe_undefined: false,
+            unsafe_proto: false,
+            unsafe_regexp: false,
+            unsafe_symbols: false,
+            builtins_pure: false,
+            keep_infinity: false,
+            pure_new: false,
+            builtins_ecma: 5.0,
         }
     }
 
@@ -203,6 +231,17 @@ impl Opts {
             unsafe_methods: UnsafeMethods::Off,
             module: false,
             arrows: false,
+            arguments: false,
+            unsafe_arrows: false,
+            unsafe_function: false,
+            unsafe_undefined: false,
+            unsafe_proto: false,
+            unsafe_regexp: false,
+            unsafe_symbols: false,
+            builtins_pure: false,
+            keep_infinity: false,
+            pure_new: false,
+            builtins_ecma: 5.0,
         }
     }
 
@@ -360,6 +399,32 @@ impl Opts {
         }
         if let Some(v) = bool_key(obj, "arrows") {
             opts.arrows = v;
+        }
+        for (key, slot) in [
+            ("arguments", &mut opts.arguments),
+            ("unsafe_arrows", &mut opts.unsafe_arrows),
+            ("unsafe_Function", &mut opts.unsafe_function),
+            ("unsafe_undefined", &mut opts.unsafe_undefined),
+            ("unsafe_proto", &mut opts.unsafe_proto),
+            ("unsafe_regexp", &mut opts.unsafe_regexp),
+            ("unsafe_symbols", &mut opts.unsafe_symbols),
+            ("builtins_pure", &mut opts.builtins_pure),
+            ("keep_infinity", &mut opts.keep_infinity),
+            ("pure_new", &mut opts.pure_new),
+        ] {
+            if let Some(v) = obj.get(key) {
+                *slot = truthy(v);
+            }
+        }
+        if let Some(v) = obj.get("builtins_ecma") {
+            // Compared with `>=`: a string is converted to a number.
+            opts.builtins_ecma = match v {
+                Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+                Value::String(t) => t.trim().parse::<f64>().unwrap_or(f64::NAN),
+                Value::Bool(b) => f64::from(u8::from(*b)),
+                Value::Null => 0.0,
+                _ => f64::NAN,
+            };
         }
         if opts.module {
             opts.toplevel_vars = true;
@@ -645,6 +710,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>) -> N {
     let evaluate = opts.evaluate;
     let module = opts.module;
     drop_unused::set_options(opts.keep_assign, opts.top_retain.clone());
+    eval::set_options(opts.unsafe_opt, opts.typeofs, opts.builtins_ecma);
     let mut cx = Cx {
         opts,
         frames: vec![HashMap::new()],

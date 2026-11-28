@@ -931,3 +931,76 @@ fn seq_from_parts(span: &N, parts: Vec<N>) -> Option<N> {
         Some(sequence_node(span, parts))
     }
 }
+
+/// terser `def_optimize(AST_Sub)` `OPT_ARGUMENTS` (`arguments` option): `arguments[i]`
+/// in a function whose parameters are plain names is the `i`th parameter. Appending
+/// `argument_N` parameters (`keep_fargs: false`) is not ported: the function is not
+/// the node being optimized.
+pub(crate) fn opt_arguments(n: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
+    if !cx.opts.arguments {
+        return None;
+    }
+    let Data::Symbol { name, kind: SymKind::Ref, .. } = &expr.data else {
+        return None;
+    };
+    let Data::Number { value: index, .. } = &prop.data else {
+        return None;
+    };
+    if name != "arguments" {
+        return None;
+    }
+    // `expr.scope`: the nearest function or class (block scopes are skipped).
+    let func = cx.parents.iter().rev().find(|p| matches!(p.data, Data::Func { .. } | Data::Class { .. }))?;
+    let Data::Func { kind, args, body, .. } = &func.data else {
+        return None;
+    };
+    if *kind == FuncKind::Arrow {
+        return None;
+    }
+    let table = cx.syms.as_ref()?;
+    let def = &table.defs[table.def_of(expr)?];
+    // `expr.definition().orig.length == 1`: the function's own `arguments`, not a
+    // parameter, `var` or block declaration of that name.
+    let mut declared = HashSet::new();
+    for arg in args {
+        crate::collect_binding(arg, &mut declared);
+    }
+    crate::scan_hoisted(body, &mut declared);
+    if !def.funarg || def.undeclared || declared.contains("arguments") {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    for arg in args {
+        let Data::Symbol { name, .. } = &arg.data else {
+            return None;
+        };
+        if !seen.insert(name.as_str()) {
+            return None;
+        }
+    }
+    if *index < 0.0 || index.fract() != 0.0 || *index >= args.len() as f64 {
+        return None;
+    }
+    let param = &args[*index as usize];
+    if cx.lookup("use strict").is_some() {
+        let id = table.def_of(param)?;
+        let pdef = &table.defs[id];
+        if !cx.opts.reduce_vars || pdef.assignments > 0 || pdef.orig_count > 1 {
+            return None;
+        }
+    }
+    let Data::Symbol { name: pname, .. } = &param.data else {
+        return None;
+    };
+    // `make_node(AST_SymbolRef, self, argname)` and `sym.reference({})`.
+    let sym = atom(n, Data::Symbol { name: pname.clone(), kind: SymKind::Ref, quote: None });
+    if let Some(id) = table.def_of(param) {
+        table.copy_binding(param, &sym);
+        table.defs[id].clone_refs.set(table.defs[id].clone_refs.get() + 1);
+        let scope = table.ref_scope.borrow().get(&expr.id()).copied();
+        if let Some(scope) = scope {
+            table.ref_scope.borrow_mut().insert(sym.id(), scope);
+        }
+    }
+    Some(sym)
+}

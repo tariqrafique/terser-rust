@@ -21,6 +21,13 @@ pub(crate) enum Lit {
     BigInt(i128),
     /// terser `def_eval(AST_RegExp)`: a `RegExp` object (source, flags in `flags` order).
     RegExp(String, String),
+    /// `unsafe` values (`def_eval(AST_Array)`, `AST_Object`, `AST_Function`). Never a
+    /// constant: `evaluate` gives the node back for them (`constant`).
+    Array(Rc<Vec<Lit>>),
+    /// Own enumerable properties in `Object.keys` order.
+    Object(Rc<Vec<(String, Lit)>>),
+    /// A function expression's value; its `toString()` is the node printed.
+    Func(N),
 }
 
 impl Lit {
@@ -28,7 +35,7 @@ impl Lit {
         match self {
             Lit::Num(n) => *n != 0.0 && !n.is_nan(),
             Lit::BigInt(n) => *n != 0,
-            Lit::RegExp(..) => true,
+            Lit::RegExp(..) | Lit::Array(_) | Lit::Object(_) | Lit::Func(_) => true,
             Lit::Str(s) => !s.is_empty(),
             Lit::Bool(b) => *b,
             Lit::Null | Lit::Undef => false,
@@ -423,16 +430,7 @@ fn optimize_template(n: &N, cx: &Cx) -> Option<N> {
 }
 
 fn lit_text(lit: &Lit) -> String {
-    match lit {
-        Lit::Num(n) => js_num_tostring(*n),
-        Lit::Str(s) => s.clone(),
-        Lit::Bool(true) => "true".into(),
-        Lit::Bool(false) => "false".into(),
-        Lit::Null => "null".into(),
-        Lit::Undef => "undefined".into(),
-        Lit::BigInt(n) => n.to_string(),
-        Lit::RegExp(source, flags) => format!("/{source}/{flags}"),
-    }
+    crate::natives::to_string(lit)
 }
 
 fn seg_eq(a: &Seg, b: &Seg) -> bool {
@@ -696,6 +694,11 @@ fn fold_value(n: &N, cx: &Cx) -> Option<N> {
         }
     }
     if matches!(n.data, Data::Cond { .. } | Data::Unary { prefix: true, .. }) {
+        return None;
+    }
+    // `def_optimize(AST_Dot)` / `AST_Sub` call `evaluate` last (after `is_lhs`,
+    // `flatten_object`, ..); `def_optimize(AST_TemplateString)` never does.
+    if matches!(n.data, Data::Dot { .. } | Data::Sub { .. } | Data::Template { .. }) {
         return None;
     }
     // A literal has no `def_optimize` in terser: it stays the same node, so the
@@ -2558,6 +2561,9 @@ fn fold_sub(n: &N, cx: &Cx, depth: u8) -> Option<N> {
             }
         }
     }
+    if let Some(sym) = crate::unary::opt_arguments(n, expr, &prop_node, cx) {
+        return Some(sym);
+    }
     if cx.in_lhs {
         return changed_sub(n, expr, &prop_node, *optional, prop);
     }
@@ -2569,12 +2575,15 @@ fn fold_sub(n: &N, cx: &Cx, depth: u8) -> Option<N> {
     if let Some(extracted) = extract_array(n, expr, &prop_node, cx) {
         return Some(extracted);
     }
-    if cx.opts.evaluate && !*optional {
-        if let Some(folded) = eval_length_sub(n, expr, &prop_node, cx) {
+    // `var ev = self.evaluate(compressor)`, then `make_node_from_constant` and `best_of`.
+    let changed = changed_sub(n, expr, &prop_node, *optional, prop);
+    if cx.opts.evaluate {
+        let cur = changed.clone().unwrap_or_else(|| Rc::clone(n));
+        if let Some(folded) = eval_raw(&cur, cx).and_then(|lit| finish_constant(&cur, lit, cx)) {
             return Some(folded);
         }
     }
-    changed_sub(n, expr, &prop_node, *optional, prop)
+    changed
 }
 
 fn changed_sub(span: &N, expr: &N, prop: &N, optional: bool, orig_prop: &N) -> Option<N> {
@@ -2590,12 +2599,22 @@ fn fold_dot(n: &N, cx: &Cx, depth: u8) -> Option<N> {
     if depth > 6 {
         return None;
     }
-    let Data::Dot { expr, prop, optional, private, .. } = &n.data else {
+    let Data::Dot { expr, private, .. } = &n.data else {
         return None;
     };
     if cx.in_lhs || *private {
         return None;
     }
+    // `unsafe_proto`: `Array.prototype.x` is `[].x` (the expression is replaced in place).
+    let proto = unsafe_proto(expr, cx);
+    let edited = proto.as_ref().map(|e| {
+        let Data::Dot { prop, optional, quote, private, .. } = &n.data else { unreachable!() };
+        edit(n, Data::Dot { expr: Rc::clone(e), prop: prop.clone(), optional: *optional, quote: *quote, private: *private })
+    });
+    let n = edited.as_ref().unwrap_or(n);
+    let Data::Dot { expr, prop, .. } = &n.data else {
+        return None;
+    };
     if cx.opts.properties && !skip_flatten(cx) {
         if let Some(flat) = flatten_object(expr, prop, n, cx) {
             return Some(fold_sub(&flat, cx, depth + 1).unwrap_or(flat));
@@ -2603,14 +2622,44 @@ fn fold_dot(n: &N, cx: &Cx, depth: u8) -> Option<N> {
     }
     // A chain `a.b.c` evaluates at the outer access. The middle read stays.
     if expr.is_prop_access() && cx.parent().is_some_and(|p| p.is_prop_access()) {
-        return None;
+        return edited;
     }
-    if cx.opts.evaluate && !*optional && prop == "length" {
-        if let Some(folded) = eval_length(n, expr, cx) {
+    if cx.opts.evaluate {
+        if let Some(folded) = eval_raw(n, cx).and_then(|lit| finish_constant(n, lit, cx)) {
             return Some(folded);
         }
     }
-    None
+    edited
+}
+
+/// terser `def_optimize(AST_Dot)` `unsafe_proto`: the new expression for
+/// `<Global>.prototype`.
+fn unsafe_proto(expr: &N, cx: &Cx) -> Option<N> {
+    if !cx.opts.unsafe_proto {
+        return None;
+    }
+    let Data::Dot { expr: global, prop, .. } = &expr.data else {
+        return None;
+    };
+    if prop != "prototype" {
+        return None;
+    }
+    let Data::Symbol { name, kind: SymKind::Ref, .. } = &global.data else {
+        return None;
+    };
+    if cx.declared_ref(global, name) {
+        return None;
+    }
+    Some(match name.as_str() {
+        "Array" => atom(expr, Data::Array { elements: Vec::new() }),
+        // `make_empty_function`.
+        "Function" => atom(expr, Data::Func { kind: FuncKind::Expr, name: None, args: Vec::new(), body: Vec::new(), async_: false, generator: false }),
+        "Number" => num(expr, 0.0),
+        "Object" => atom(expr, Data::Object { props: Vec::new() }),
+        "RegExp" => atom(expr, Data::RegExp { source: "t".into(), flags: String::new() }),
+        "String" => string(expr, String::new()),
+        _ => return None,
+    })
 }
 
 /// terser `lib/compress/index.js` `AST_PropAccess.flatten_object`.
@@ -2917,47 +2966,6 @@ fn make_seq(span: &N, exprs: Vec<N>) -> N {
     sequence(span, flat)
 }
 
-/// terser `lib/compress/evaluate.js` `def_eval(AST_PropAccess)` for `.length`.
-fn eval_length(span: &N, expr: &N, cx: &Cx) -> Option<N> {
-    // `this.expression._eval(compressor, depth + 1)`: a reference evaluates through its
-    // fixed value (`AST_SymbolRef._eval`).
-    if let Some(Lit::Str(s)) = eval_raw(expr, cx) {
-        let len = js_str_len(&s, string_units(expr));
-        return Some(prefer(span, lit_node(span, Lit::Num(len), cx), cx));
-    }
-    let Data::Array { elements } = &expr.data else {
-        return None;
-    };
-    if elements.iter().any(|el| matches!(el.data, Data::Spread { .. }) || expr_has_side_effects(el, cx)) {
-        return None;
-    }
-    Some(prefer(span, lit_node(span, Lit::Num(elements.len() as f64), cx), cx))
-}
-
-fn eval_length_sub(span: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
-    let Data::String { value, .. } = &prop.data else {
-        return None;
-    };
-    if value != "length" {
-        return None;
-    }
-    eval_length(span, expr, cx)
-}
-
-fn string_units(n: &N) -> Option<&Vec<u16>> {
-    match &n.data {
-        Data::String { units, .. } => units.as_ref(),
-        _ => None,
-    }
-}
-
-fn js_str_len(value: &str, units: Option<&Vec<u16>>) -> f64 {
-    if let Some(units) = units {
-        return units.len() as f64;
-    }
-    value.chars().map(|c| if (c as u32) > 0xFFFF { 2 } else { 1 }).sum::<usize>() as f64
-}
-
 fn skip_flatten(cx: &Cx) -> bool {
     cx.parent().is_some_and(|p| matches!(p.data, Data::Call { .. }) && has_noinline(p))
 }
@@ -2990,7 +2998,7 @@ fn normalize_prop_key(lit: Lit) -> PropKey {
         Lit::Null => PropKey::Null,
         Lit::Undef => PropKey::Undef,
         Lit::BigInt(n) => normalize_prop_key(Lit::Str(n.to_string())),
-        Lit::RegExp(source, flags) => normalize_prop_key(Lit::Str(format!("/{source}/{flags}"))),
+        lit @ (Lit::RegExp(..) | Lit::Array(_) | Lit::Object(_) | Lit::Func(_)) => normalize_prop_key(Lit::Str(crate::natives::to_string(&lit))),
     }
 }
 
@@ -3589,14 +3597,108 @@ pub(crate) fn statement_pure(n: &N, cx: &Cx) -> bool {
     }
 }
 
-fn eval_in(n: &N, table: Option<&SymTable>) -> Option<Lit> {
-    eval_at(n, table, 1)
+/// What `_eval` reads besides the node: the symbol table for fixed values (`None`
+/// without `reduce_vars`), and the compressor when there is one (`is_undeclared_ref`,
+/// `has_side_effects`).
+#[derive(Clone, Copy)]
+struct Ev<'a> {
+    table: Option<&'a SymTable>,
+    cx: Option<&'a Cx>,
+}
+
+/// The compressor options `_eval` reads, for the evaluation running now.
+#[derive(Clone, Copy)]
+struct EvalOpts {
+    unsafe_: bool,
+    typeofs: bool,
+    features: crate::natives::Features,
+}
+
+thread_local! {
+    static EVAL_OPTS: std::cell::Cell<EvalOpts> = const {
+        std::cell::Cell::new(EvalOpts { unsafe_: false, typeofs: true, features: crate::natives::Features { sloppy: false, es: 5.0 } })
+    };
+}
+
+/// The options of the compressor `compress_pass` runs (`unsafe`, `typeofs`, `builtins_ecma`).
+pub(crate) fn set_options(unsafe_: bool, typeofs: bool, builtins_ecma: f64) {
+    EVAL_OPTS.with(|o| o.set(EvalOpts { unsafe_, typeofs, features: crate::natives::Features { sloppy: unsafe_, es: builtins_ecma } }));
+}
+
+fn eval_opts() -> EvalOpts {
+    EVAL_OPTS.with(|o| o.get())
+}
+
+/// terser `feature_variables(compressor)` for the compressor running now.
+pub(crate) fn features() -> crate::natives::Features {
+    eval_opts().features
+}
+
+fn eval_in(n: &N, ev: Ev) -> Option<Lit> {
+    eval_at(n, ev, 1)
+}
+
+/// terser `is_undeclared_ref` for `_eval`: the reference's name when it is one.
+fn undeclared_name<'n>(n: &'n N, ev: Ev) -> Option<&'n str> {
+    let Data::Symbol { name, kind: SymKind::Ref, .. } = &n.data else {
+        return None;
+    };
+    let undeclared = match (ev.cx, ev.table) {
+        (Some(cx), _) => !cx.declared_ref(n, name),
+        (None, Some(table)) => table.def_of(n).is_some_and(|id| table.defs[id].undeclared),
+        (None, None) => false,
+    };
+    undeclared.then_some(name.as_str())
+}
+
+/// `this.fixed_value()` of a reference, for `_eval`.
+fn ev_fixed<'a>(n: &N, ev: Ev<'a>) -> Option<&'a N> {
+    if !matches!(n.data, Data::Symbol { kind: SymKind::Ref, .. }) {
+        return None;
+    }
+    match ev.cx {
+        Some(cx) => fixed_of(n, cx),
+        None => {
+            let table = ev.table?;
+            let id = table.def_of(n)?;
+            if table.unfixed_ref(n) {
+                return None;
+            }
+            table.defs.get(id)?.fixed.as_ref()
+        }
+    }
+}
+
+/// `node.has_side_effects(compressor)` for `_eval`; without a compressor, `true`.
+fn ev_has_side_effects(n: &N, ev: Ev) -> bool {
+    match ev.cx {
+        Some(cx) => expr_has_side_effects(n, cx),
+        None => true,
+    }
+}
+
+/// `Object.prototype` members that are functions (`typeof Object.prototype[key] === "function"`).
+fn object_proto_fn(key: &str) -> bool {
+    matches!(
+        key,
+        "constructor"
+            | "__defineGetter__"
+            | "__defineSetter__"
+            | "hasOwnProperty"
+            | "__lookupGetter__"
+            | "__lookupSetter__"
+            | "isPrototypeOf"
+            | "propertyIsEnumerable"
+            | "toString"
+            | "valueOf"
+            | "toLocaleString"
+    )
 }
 
 /// terser `_eval(compressor, depth)`: `depth` grows through converting operators and
 /// property access; an object value read through an escaped reference deeper than its
 /// `escaped` depth is no value.
-fn eval_at(n: &N, table: Option<&SymTable>, depth: u32) -> Option<Lit> {
+fn eval_at(n: &N, ev: Ev, depth: u32) -> Option<Lit> {
     match &n.data {
         Data::Number { value, .. } => Some(Lit::Num(*value)),
         // A string with lone surrogates has no `String` value (`value` is
@@ -3607,12 +3709,64 @@ fn eval_at(n: &N, table: Option<&SymTable>, depth: u32) -> Option<Lit> {
         Data::False => Some(Lit::Bool(false)),
         Data::Null => Some(Lit::Null),
         Data::Infinity => Some(Lit::Num(f64::INFINITY)),
+        // `AST_Hole` is an `AST_Atom`: its value is `undefined`.
+        Data::Hole => Some(Lit::Undef),
         Data::BigInt { value } => parse_bigint(value).map(Lit::BigInt),
         // terser `def_eval(AST_RegExp)`: a `RegExp` when `regexp_is_safe(source)`.
         Data::RegExp { source, flags } if regexp_is_safe(source) => Some(Lit::RegExp(source.clone(), canonical_flags(flags))),
+        // terser `def_eval(AST_TemplateString)`: one segment is its value.
+        Data::Template { segments } if segments.len() == 1 => match &segments[0] {
+            Seg::Cooked { value, units: None, .. } => Some(Lit::Str(value.clone())),
+            _ => None,
+        },
+        // terser `def_eval(AST_Function)` / `AST_Array` / `AST_Object` with `unsafe`.
+        Data::Func { kind: FuncKind::Expr, .. } if eval_opts().unsafe_ => Some(Lit::Func(Rc::clone(n))),
+        Data::Array { elements } if eval_opts().unsafe_ => {
+            let mut out = Vec::with_capacity(elements.len());
+            for el in elements {
+                if matches!(el.data, Data::Spread { .. }) {
+                    return None;
+                }
+                out.push(eval_at(el, ev, depth)?);
+            }
+            Some(Lit::Array(Rc::new(out)))
+        }
+        Data::Object { props } if eval_opts().unsafe_ => {
+            let mut entries = Vec::new();
+            for prop in props {
+                let Data::Prop { method: None, key, value, .. } = &prop.data else {
+                    return None;
+                };
+                let key = match key {
+                    Key::Static { name, .. } => name.clone(),
+                    Key::Computed(expr) => crate::natives::property_key(&eval_at(expr, ev, depth)?),
+                    Key::Private(_) => return None,
+                };
+                // `__proto__` sets the prototype; the port does not model it.
+                if object_proto_fn(&key) || key == "__proto__" {
+                    return None;
+                }
+                if matches!(value.data, Data::Func { kind: FuncKind::Expr, .. }) {
+                    continue;
+                }
+                let value = eval_at(value, ev, depth)?;
+                crate::natives::object_set(&mut entries, key, value);
+            }
+            Some(Lit::Object(Rc::new(entries)))
+        }
         Data::Unary { op, expr, prefix: true } => {
+            if op == "typeof" && eval_opts().typeofs {
+                let fixed = ev_fixed(expr, ev);
+                if matches!(expr.data, Data::Func { .. }) || fixed.is_some_and(|f| matches!(f.data, Data::Func { .. })) {
+                    return Some(Lit::Str("function".into()));
+                }
+                let objectish = |x: &N| matches!(x.data, Data::Object { .. } | Data::Array { .. });
+                if (objectish(expr) || fixed.is_some_and(objectish)) && !ev_has_side_effects(expr, ev) {
+                    return Some(Lit::Str("object".into()));
+                }
+            }
             // `non_converting_unary`: `!`, `typeof`, `void` keep the depth.
-            let inner = eval_at(expr, table, if matches!(op.as_str(), "!" | "typeof" | "void") { depth } else { depth + 1 })?;
+            let inner = eval_at(expr, ev, if matches!(op.as_str(), "!" | "typeof" | "void") { depth } else { depth + 1 })?;
             if let Lit::BigInt(v) = inner {
                 return match op.as_str() {
                     "!" => Some(Lit::Bool(v == 0)),
@@ -3625,8 +3779,13 @@ fn eval_at(n: &N, table: Option<&SymTable>, depth: u32) -> Option<Lit> {
             match op.as_str() {
                 "!" => Some(Lit::Bool(!inner.truthy())),
                 "void" => Some(Lit::Undef),
-                // terser keeps `typeof 42` instead of folding it to `"number"`.
-                "typeof" => None,
+                // terser keeps `typeof 42` instead of folding it to `"number"`; an object
+                // value (`unsafe`) has its type.
+                "typeof" => match inner {
+                    Lit::Array(_) | Lit::Object(_) => Some(Lit::Str("object".into())),
+                    Lit::Func(_) => Some(Lit::Str("function".into())),
+                    _ => None,
+                },
                 "~" => Some(Lit::Num((!to_int32(inner.num()?)) as f64)),
                 "-" => Some(neg(inner.num()?)),
                 "+" => Some(Lit::Num(inner.num()?)),
@@ -3637,33 +3796,33 @@ fn eval_at(n: &N, table: Option<&SymTable>, depth: u32) -> Option<Lit> {
             // `non_converting_binary`: `&&`, `||`, `??`, `===`, `!==` keep the depth.
             let depth = if matches!(op.as_str(), "&&" | "||" | "??" | "===" | "!==") { depth } else { depth + 1 };
             if op == "&&" || op == "||" || op == "??" {
-                let l = eval_at(left, table, depth)?;
+                let l = eval_at(left, ev, depth)?;
                 return match op.as_str() {
                     "&&" => {
                         if !l.truthy() {
                             Some(l)
                         } else {
-                            eval_at(right, table, depth)
+                            eval_at(right, ev, depth)
                         }
                     }
                     "||" => {
                         if l.truthy() {
                             Some(l)
                         } else {
-                            eval_at(right, table, depth)
+                            eval_at(right, ev, depth)
                         }
                     }
                     _ => {
                         if matches!(l, Lit::Null | Lit::Undef) {
-                            eval_at(right, table, depth)
+                            eval_at(right, ev, depth)
                         } else {
                             Some(l)
                         }
                     }
                 };
             }
-            let l = eval_at(left, table, depth)?;
-            let r = eval_at(right, table, depth)?;
+            let l = eval_at(left, ev, depth)?;
+            let r = eval_at(right, ev, depth)?;
             let result = eval_bin(op, l, r)?;
             // "leave original expression as is": a `NaN` result inside `with`.
             if matches!(result, Lit::Num(v) if v.is_nan()) && EVAL_IN_WITH.with(|w| w.get()) {
@@ -3672,28 +3831,138 @@ fn eval_at(n: &N, table: Option<&SymTable>, depth: u32) -> Option<Lit> {
             Some(result)
         }
         Data::Cond { cond, cons, alt } => {
-            let c = eval_at(cond, table, depth)?;
-            if c.truthy() { eval_at(cons, table, depth) } else { eval_at(alt, table, depth) }
+            let c = eval_at(cond, ev, depth)?;
+            if c.truthy() { eval_at(cons, ev, depth) } else { eval_at(alt, ev, depth) }
         }
-        // terser `evaluate.js` `AST_PropAccess`: `.length` of an evaluated array or string.
-        Data::Dot { expr, prop, optional: false, private: false, .. } if prop == "length" => match &expr.data {
-            Data::String { value, .. } => Some(Lit::Num(utf16_len(value) as f64)),
-            Data::Array { elements } => {
-                for e in elements {
-                    eval_at(e, table, depth + 1)?;
+        // terser `evaluate.js` `def_eval(AST_PropAccess)`.
+        Data::Dot { expr, prop, private: false, .. } => {
+            let unsafe_ = eval_opts().unsafe_;
+            let obj = if prop == "length" || unsafe_ { eval_at(expr, ev, depth + 1) } else { None };
+            if prop == "length" {
+                // `.length` of strings and arrays is always safe.
+                if let Some(Lit::Str(s)) = &obj {
+                    return Some(Lit::Num(utf16_len(s) as f64));
                 }
-                Some(Lit::Num(elements.len() as f64))
+                if let Data::String { units: Some(units), .. } = &expr.data {
+                    return Some(Lit::Num(units.len() as f64));
+                }
+                // `obj instanceof AST_Array`: the literal did not evaluate.
+                if obj.is_none() {
+                    if let Data::Array { elements } = &expr.data {
+                        if elements.iter().all(|el| !matches!(el.data, Data::Spread { .. }) && !ev_has_side_effects(el, ev)) {
+                            return Some(Lit::Num(elements.len() as f64));
+                        }
+                    }
+                }
             }
-            // `this.expression._eval(compressor, depth + 1)`: a reference to a string.
-            Data::Symbol { kind: SymKind::Ref, .. } => match eval_at(expr, table, depth + 1)? {
-                Lit::Str(s) => Some(Lit::Num(utf16_len(&s) as f64)),
-                _ => None,
-            },
-            _ => None,
-        },
-        Data::Symbol { kind: SymKind::Ref, .. } => eval_ref(n, table?, depth),
+            if !unsafe_ {
+                return None;
+            }
+            eval_prop_unsafe(expr, prop, obj, ev)
+        }
+        Data::Sub { expr, prop, .. } if eval_opts().unsafe_ => {
+            let obj = eval_at(expr, ev, depth + 1);
+            let key = crate::natives::property_key(&eval_at(prop, ev, depth)?);
+            eval_prop_unsafe(expr, &key, obj, ev)
+        }
+        // terser `evaluate.js` `def_eval(AST_Call)` with `unsafe` (a `new` is never evaluated).
+        Data::Call { expr, args, is_new: false, .. } if eval_opts().unsafe_ => eval_call_unsafe(expr, args, ev, depth),
+        Data::Symbol { kind: SymKind::Ref, .. } => eval_ref(n, ev, depth),
         _ => None,
     }
+}
+
+/// The `unsafe` part of terser `def_eval(AST_PropAccess)`: `obj` is
+/// `this.expression._eval(compressor, depth + 1)`.
+fn eval_prop_unsafe(expr: &N, key: &str, obj: Option<Lit>, ev: Ev) -> Option<Lit> {
+    if let Some(name) = undeclared_name(expr, ev) {
+        // `hasOwnProperty.call(..)` is returned as a clone of the node; not ported.
+        if name == "hasOwnProperty" && key == "call" {
+            return None;
+        }
+        if !crate::natives::is_pure_native_static_property(name, key, eval_opts().features) {
+            return None;
+        }
+        return crate::natives::static_property(name, key);
+    }
+    let obj = obj?;
+    if let Lit::RegExp(source, flags) = &obj {
+        let flag = |c: char| Some(Lit::Bool(flags.contains(c)));
+        match key {
+            "source" => return Some(Lit::Str(source.clone())),
+            "flags" => return Some(Lit::Str(flags.clone())),
+            "dotAll" => return flag('s'),
+            "global" => return flag('g'),
+            "ignoreCase" => return flag('i'),
+            "multiline" => return flag('m'),
+            "sticky" => return flag('y'),
+            "unicode" => return flag('u'),
+            _ => {}
+        }
+    }
+    if !obj.truthy() {
+        return None;
+    }
+    if let Lit::Func(node) = &obj {
+        let Data::Func { name, args, .. } = &node.data else {
+            return None;
+        };
+        return match key {
+            "name" => Some(Lit::Str(name.as_ref().and_then(|s| sym_name(s)).unwrap_or("").to_string())),
+            // `AST_Lambda.length_property`: parameters before the first default or rest.
+            "length" => Some(Lit::Num(args.iter().take_while(|a| matches!(a.data, Data::Symbol { .. } | Data::Destructuring { .. })).count() as f64)),
+            _ => None,
+        };
+    }
+    crate::natives::own_property(&obj, key)
+}
+
+/// The `unsafe` part of terser `def_eval(AST_Call)`: a native method or static function
+/// with evaluated arguments.
+fn eval_call_unsafe(callee: &N, args: &[N], ev: Ev, depth: u32) -> Option<Lit> {
+    let (e, key) = match &callee.data {
+        Data::Dot { expr, prop, private: false, .. } => (expr, prop.clone()),
+        Data::Sub { expr, prop, .. } => match eval_at(prop, ev, depth)? {
+            k @ (Lit::Str(_) | Lit::Num(_)) => (expr, crate::natives::property_key(&k)),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let features = eval_opts().features;
+    let eval_args = || -> Option<Vec<Lit>> {
+        let mut out = Vec::with_capacity(args.len());
+        for arg in args {
+            if matches!(arg.data, Data::Func { .. } | Data::Spread { .. }) {
+                return None;
+            }
+            out.push(eval_at(arg, ev, depth)?);
+        }
+        Some(out)
+    };
+    if let Some(name) = undeclared_name(e, ev) {
+        if name == "hasOwnProperty" && key == "call" {
+            return None;
+        }
+        if !crate::natives::is_pure_native_static_fn(name, &key, features) {
+            return None;
+        }
+        // `global_objs` is `{ Array, Math, Number, Object, String }`: another global
+        // is `undefined[key]`, which throws inside the `try`.
+        if !matches!(name, "Array" | "Math" | "Number" | "Object" | "String") {
+            return None;
+        }
+        let values = eval_args()?;
+        return crate::natives::call_static(name, &key, &values);
+    }
+    let val = eval_at(e, ev, depth + 1)?;
+    if !val.truthy() {
+        return None;
+    }
+    if !crate::natives::is_pure_native_method(crate::natives::constructor_name(&val)?, &key, features) {
+        return None;
+    }
+    let values = eval_args()?;
+    crate::natives::call_method(&val, &key, &values)
 }
 
 thread_local! {
@@ -3702,7 +3971,8 @@ thread_local! {
 }
 
 /// terser `evaluate.js` `def_eval(AST_SymbolRef)`: the reference's `fixed_value()`, evaluated.
-fn eval_ref(n: &N, table: &SymTable, depth: u32) -> Option<Lit> {
+fn eval_ref(n: &N, ev: Ev, depth: u32) -> Option<Lit> {
+    let table = ev.table?;
     let id = table.def_of(n)?;
     let def = table.defs.get(id)?;
     if def.suppress_fixed.get() || table.unfixed_ref(n) {
@@ -3714,17 +3984,17 @@ fn eval_ref(n: &N, table: &SymTable, depth: u32) -> Option<Lit> {
         return None;
     }
     REENTRANT_REF_EVAL.with(|set| set.borrow_mut().push(nid));
-    let value = eval_at(fixed, Some(table), depth);
+    let value = eval_at(fixed, ev, depth);
     REENTRANT_REF_EVAL.with(|set| set.borrow_mut().pop());
     // `value && typeof value == "object"`: `escaped && depth > escaped` is no value.
-    if matches!(value, Some(Lit::RegExp(..))) && def.escaped != 0 && depth > def.escaped {
+    if matches!(value, Some(Lit::RegExp(..) | Lit::Array(_) | Lit::Object(_))) && def.escaped != 0 && depth > def.escaped {
         return None;
     }
     value
 }
 
 /// terser `utils/index.js` `regexp_is_safe`: `/^[\\/|\0\s\w^$.[\]()]*$/`.
-fn regexp_is_safe(source: &str) -> bool {
+pub(crate) fn regexp_is_safe(source: &str) -> bool {
     source.chars().all(|c| {
         matches!(c, '\\' | '/' | '|' | '\0' | '^' | '$' | '.' | '[' | ']' | '(' | ')' | '_')
             || c.is_ascii_alphanumeric()
@@ -3734,7 +4004,7 @@ fn regexp_is_safe(source: &str) -> bool {
 
 /// JavaScript `\s`: white space and line terminators.
 fn is_js_space(c: char) -> bool {
-    matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    crate::natives::is_js_space(c)
 }
 
 /// `RegExp.prototype.flags`: the flags in the order `dgimsuvy`.
@@ -3742,10 +4012,24 @@ fn canonical_flags(flags: &str) -> String {
     "dgimsuvy".chars().filter(|c| flags.contains(*c)).collect()
 }
 
+/// terser `AST_Node.evaluate`'s filter: an object or function value is no constant.
+fn constant(lit: Lit) -> Option<Lit> {
+    match lit {
+        Lit::Array(_) | Lit::Object(_) | Lit::Func(_) => None,
+        lit => Some(lit),
+    }
+}
+
 /// terser `AST_Node._eval`, with references evaluated through their fixed values
-/// (`reduce_vars`).
+/// (`reduce_vars`); an object value is none (`evaluate`).
 fn eval_raw(n: &N, cx: &Cx) -> Option<Lit> {
-    with_eval_stack(&cx.parents, || eval_in(n, cx.syms.as_ref().filter(|_| cx.opts.reduce_vars)))
+    eval_any(n, cx).and_then(constant)
+}
+
+/// terser `AST_Node._eval`, objects and functions included.
+fn eval_any(n: &N, cx: &Cx) -> Option<Lit> {
+    let ev = Ev { table: cx.syms.as_ref().filter(|_| cx.opts.reduce_vars), cx: Some(cx) };
+    with_eval_stack(&cx.parents, || eval_in(n, ev))
 }
 
 thread_local! {
@@ -3765,19 +4049,37 @@ fn with_eval_stack<T>(stack: &[N], f: impl FnOnce() -> T) -> T {
 /// terser `AST_Node.evaluate(compressor)`: `_eval`, except that a string longer than
 /// the node (`val.length + 2 > this.size(compressor)`, mangled names 1) is no value.
 fn eval(n: &N, cx: &Cx) -> Option<Lit> {
-    eval_lit(n, cx.syms.as_ref().filter(|_| cx.opts.reduce_vars), &cx.parents)
+    let lit = eval_raw(n, cx)?;
+    check_size(n, lit, &cx.parents)
 }
 
-/// terser `AST_Node.evaluate(compressor)` with the compressor's stack `stack`.
-pub(crate) fn eval_lit(n: &N, table: Option<&SymTable>, stack: &[N]) -> Option<Lit> {
-    let lit = with_eval_stack(stack, || eval_in(n, table))?;
-    // `if (!val ...) return val` comes first: `""` skips the size check.
+/// `if (!val ...) return val` comes first: `""` skips the size check.
+fn check_size(n: &N, lit: Lit, stack: &[N]) -> Option<Lit> {
     if let Lit::Str(s) = &lit {
         if !s.is_empty() && utf16_len(s) + 2 > crate::size::size_in(n, stack, true) {
             return None;
         }
     }
     Some(lit)
+}
+
+/// terser `AST_Node.evaluate(compressor)` with the compressor's stack `stack`.
+pub(crate) fn eval_lit(n: &N, table: Option<&SymTable>, stack: &[N]) -> Option<Lit> {
+    let lit = with_eval_stack(stack, || eval_in(n, Ev { table, cx: None })).and_then(constant)?;
+    check_size(n, lit, stack)
+}
+
+/// terser `AST_Node.evaluate(compressor)` for a node under `cx`.
+pub(crate) fn evaluate(n: &N, cx: &Cx) -> Option<Lit> {
+    if !cx.opts.evaluate {
+        return None;
+    }
+    eval(n, cx)
+}
+
+/// `fixed_value()` of a reference (`None` without one).
+pub(crate) fn fixed_value(n: &N, cx: &Cx) -> Option<N> {
+    fixed_of(n, cx).cloned()
 }
 
 impl Lit {
@@ -3790,14 +4092,8 @@ impl Lit {
             Lit::Undef => f64::NAN,
             Lit::BigInt(_) => return None,
             Lit::RegExp(..) => f64::NAN,
-            Lit::Str(s) => {
-                let t = s.trim();
-                if t.is_empty() {
-                    0.0
-                } else {
-                    t.parse::<f64>().unwrap_or(f64::NAN)
-                }
-            }
+            Lit::Str(s) => crate::natives::string_to_number(s),
+            Lit::Array(_) | Lit::Object(_) | Lit::Func(_) => return crate::natives::to_number(self),
         })
     }
 }
@@ -3817,16 +4113,24 @@ fn eval_bin(op: &str, l: Lit, r: Lit) -> Option<Lit> {
         (Lit::BigInt(_), _) | (_, Lit::BigInt(_)) => return None,
         _ => {}
     }
-    // A `RegExp` is an object: two are not compared by reference, `===` with a primitive
-    // is false, and anything else converts it to its string.
+    // Objects (a `RegExp`, and `unsafe` arrays, objects and functions): two of the same
+    // `typeof` are not compared by reference ("Do not compare by reference"), `===`
+    // with anything else is false, and the other operators convert them to their
+    // string (`ToPrimitive`: `valueOf` gives the object back).
     let identity = matches!(op, "==" | "!=" | "===" | "!==");
-    match (&l, &r) {
-        (Lit::RegExp(..), Lit::RegExp(..)) if identity => return None,
-        (Lit::RegExp(..), _) | (_, Lit::RegExp(..)) if op == "===" || op == "!==" => return Some(Lit::Bool(op == "!==")),
+    let type_of = |x: &Lit| match x {
+        Lit::Func(_) => Some("function"),
+        Lit::RegExp(..) | Lit::Array(_) | Lit::Object(_) => Some("object"),
+        _ => None,
+    };
+    match (type_of(&l), type_of(&r)) {
+        (Some(a), Some(b)) if identity && a == b => return None,
+        (Some(_), Some(_)) if identity => return Some(Lit::Bool(op.starts_with('!'))),
+        (Some(_), None) | (None, Some(_)) if op == "===" || op == "!==" => return Some(Lit::Bool(op == "!==")),
         _ => {}
     }
     let as_prim = |x: Lit| match x {
-        Lit::RegExp(source, flags) => Lit::Str(format!("/{source}/{flags}")),
+        Lit::RegExp(..) | Lit::Array(_) | Lit::Object(_) | Lit::Func(_) => Lit::Str(crate::natives::to_string(&x)),
         x => x,
     };
     let (l, r) = (as_prim(l), as_prim(r));
@@ -3843,7 +4147,7 @@ fn eval_bin(op: &str, l: Lit, r: Lit) -> Option<Lit> {
         "*" => Lit::Num(ln * rn),
         "/" => Lit::Num(ln / rn),
         "%" => Lit::Num(ln % rn),
-        "**" => Lit::Num(ln.powf(rn)),
+        "**" => Lit::Num(crate::natives::js_pow(ln, rn)),
         "|" => Lit::Num((to_int32(ln) | to_int32(rn)) as f64),
         "&" => Lit::Num((to_int32(ln) & to_int32(rn)) as f64),
         "^" => Lit::Num((to_int32(ln) ^ to_int32(rn)) as f64),
@@ -3890,7 +4194,13 @@ fn cmp(l: &Lit, r: &Lit) -> Option<f64> {
     if matches!(l, Lit::Str(_)) && matches!(r, Lit::Str(_)) {
         let Lit::Str(a) = l else { return None };
         let Lit::Str(b) = r else { return None };
-        return Some(if a < b { -1.0 } else if a > b { 1.0 } else { 0.0 });
+        // Strings compare by UTF-16 code units.
+        let ord = a.encode_utf16().cmp(b.encode_utf16());
+        return Some(match ord {
+            std::cmp::Ordering::Less => -1.0,
+            std::cmp::Ordering::Greater => 1.0,
+            std::cmp::Ordering::Equal => 0.0,
+        });
     }
     let a = l.num()?;
     let b = r.num()?;
@@ -3900,17 +4210,9 @@ fn cmp(l: &Lit, r: &Lit) -> Option<f64> {
     Some(if a < b { -1.0 } else if a > b { 1.0 } else { 0.0 })
 }
 
+/// JavaScript `ToString`.
 fn js_str(lit: &Lit) -> String {
-    match lit {
-        Lit::Str(s) => s.clone(),
-        Lit::Num(n) => codegen::js_number(*n),
-        Lit::Bool(true) => "true".into(),
-        Lit::Bool(false) => "false".into(),
-        Lit::Null => "null".into(),
-        Lit::Undef => "undefined".into(),
-        Lit::BigInt(n) => n.to_string(),
-        Lit::RegExp(source, flags) => format!("/{source}/{flags}"),
-    }
+    crate::natives::to_string(lit)
 }
 
 pub fn is_pure(n: &N) -> bool {
@@ -3966,6 +4268,8 @@ pub(crate) fn lit_node(orig: &N, lit: Lit, cx: &Cx) -> N {
         Lit::BigInt(n) => atom(orig, Data::BigInt { value: n.to_string() }),
         // `regexp_source_fix(val.source)`: a literal's source has no raw line terminator.
         Lit::RegExp(source, flags) => atom(orig, Data::RegExp { source, flags }),
+        // Not a constant (`evaluate` filters these out).
+        Lit::Array(_) | Lit::Object(_) | Lit::Func(_) => Node::copy(orig, orig.data.clone()),
     }
 }
 
@@ -4110,7 +4414,7 @@ fn eval_typeof(expr: &N, cx: &Cx) -> Option<Lit> {
     if matches!(expr.data, Data::RegExp { .. }) {
         return None;
     }
-    let lit = eval_raw(expr, cx)?;
+    let lit = eval_any(expr, cx)?;
     Some(Lit::Str(match &lit {
         Lit::Num(_) => "number",
         Lit::Str(_) => "string",
@@ -4120,6 +4424,8 @@ fn eval_typeof(expr: &N, cx: &Cx) -> Option<Lit> {
         Lit::BigInt(_) => "bigint",
         // "typeof <RegExp> returns "object" or "function" on different platforms".
         Lit::RegExp(..) => return None,
+        Lit::Array(_) | Lit::Object(_) => "object",
+        Lit::Func(_) => "function",
     }.into()))
 }
 

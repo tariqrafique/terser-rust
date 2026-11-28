@@ -1121,6 +1121,8 @@ fn property_key(prop: &N, cx: &Cx) -> Option<String> {
         Lit::Undef => Some("undefined".into()),
         Lit::BigInt(n) => Some(n.to_string()),
         Lit::RegExp(source, flags) => Some(format!("/{source}/{flags}")),
+        // `evaluate` gives no object value.
+        _ => None,
     }
 }
 
