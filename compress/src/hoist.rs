@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::syms::{self, SingleUse, SymTable};
+use crate::TopRetain;
 
 thread_local! {
     /// Symbols `hoist_properties` made: (new name, original def, node).
@@ -19,7 +20,20 @@ pub fn take_created() -> Vec<(String, usize, N)> {
     CREATED.with(|c| std::mem::take(&mut *c.borrow_mut()))
 }
 
-pub fn hoist(n: &N, hoist_props: bool, hoist_funs: bool, hoist_vars: bool, toplevel_vars: bool, top_retain: Option<&str>, table: Option<&SymTable>) -> N {
+thread_local! {
+    /// The names of the `var` definitions `hoist_declarations` turned into assignments
+    /// (`to_assignments`), and whether the definition had a value.
+    static ASSIGNED: std::cell::RefCell<Vec<(N, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The definitions the last `hoist` passed through `to_assignments`, for the caller to
+/// update: `eliminated++` and `replaced--` on each, and with a value
+/// `name.definition().fixed = false` under `reduce_vars`.
+pub fn take_assigned() -> Vec<(N, bool)> {
+    ASSIGNED.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+pub fn hoist(n: &N, hoist_props: bool, hoist_funs: bool, hoist_vars: bool, toplevel_vars: bool, top_retain: Option<&TopRetain>, table: Option<&SymTable>) -> N {
     let n = if hoist_props {
         hoist_properties(n, toplevel_vars, top_retain, table)
     } else {
@@ -32,163 +46,256 @@ pub fn hoist(n: &N, hoist_props: bool, hoist_funs: bool, hoist_vars: bool, tople
     }
 }
 
-/// terser `index.js` `hoist_declarations`.
-fn hoist_declarations(n: &N, hoist_funs: bool, mut hoist_vars: bool) -> N {
-    let Some(body) = scope_body(n) else { return Rc::clone(n) };
-    hoist_vars = hoist_vars && count_vars(body) > 1;
-    if !hoist_vars && !hoist_funs {
-        return Rc::clone(n);
-    }
-    let mut dirs = Vec::new();
-    let mut funs = Vec::new();
-    let mut slots: Vec<Slot> = Vec::new();
-    let body = rewrite_list(body, hoist_vars, hoist_funs, true, &mut dirs, &mut funs, &mut slots);
-    if slots.is_empty() {
-        hoist_vars = false;
-    }
-    let mut body = body;
-    if hoist_vars && !slots.is_empty() {
-        // Drop names that are also parameters.
+/// terser `index.js` `AST_Scope.hoist_declarations`.
+fn hoist_declarations(n: &N, hoist_funs: bool, hoist_vars: bool) -> N {
+    let Some(orig_body) = scope_body(n) else { return Rc::clone(n) };
+    // `walk(self, ..)` counts the `var` statements outside nested scopes.
+    let mut h = Hoister {
+        hoist_funs,
+        hoist_vars: hoist_vars && count_vars(orig_body) > 1,
+        dirs: Vec::new(),
+        hoisted: Vec::new(),
+        vars: Vec::new(),
+        vars_found: 0,
+    };
+    // `self.transform(tt)`: the parameters hold nothing it rewrites; only body
+    // statements are a direct child (`tt.parent() === self`).
+    let mut body: Vec<N> = orig_body.iter().map(|c| h.rewrite(c, Parent::Scope)).collect();
+    if h.vars_found > 0 {
+        // Collect only vars which don't show up in self's arguments list.
+        let mut params: HashSet<String> = HashSet::new();
         if let Data::Func { args, .. } = &n.data {
-            let params: HashSet<&str> = args.iter().filter_map(sym_name).collect();
-            slots.retain(|s| !params.contains(s.name.as_str()));
+            for arg in args {
+                collect_decl_names(arg, &mut params);
+            }
         }
-        let mut i = 0;
-        while i < body.len() {
-            if let Data::Simple { body: expr } = &body[i].data {
-                if take_assign(expr, &mut slots) {
-                    body.remove(i);
-                    continue;
-                }
-                if let Data::Seq { exprs } = &expr.data {
-                    if let Some(first) = exprs.first() {
-                        if take_assign(first, &mut slots) {
-                            let rest: Vec<N> = exprs.iter().skip(1).cloned().collect();
-                            if rest.is_empty() {
-                                body.remove(i);
-                            } else {
-                                let expr = if rest.len() == 1 { rest.into_iter().next().unwrap() } else { seq_node(expr, rest) };
-                                // keep: `self.body[i].body = make_sequence(..)` (index.js 855).
-                                body[i] = edit(&body[i], Data::Simple { body: expr });
+        // `vars.forEach`: `def.clone()` with no value.
+        let mut defs: Vec<(String, N, bool)> = Vec::new();
+        for (name, def) in std::mem::take(&mut h.vars) {
+            if params.contains(&name) {
+                continue;
+            }
+            let Data::VarDef { name: sym, .. } = &def.data else { continue };
+            let copy = vardef(&def, sym, None);
+            defs.push((name, copy, false));
+        }
+        if !defs.is_empty() {
+            // Try to merge in assignments.
+            let i = 0;
+            while i < body.len() {
+                if let Data::Simple { body: expr } = &body[i].data {
+                    let expr = Rc::clone(expr);
+                    if let Some(idx) = assign_target(&expr, &defs) {
+                        if defs[idx].2 {
+                            break;
+                        }
+                        let Data::Assign { right, .. } = &expr.data else { unreachable!() };
+                        merge_value(&mut defs, idx, right);
+                        body.remove(i);
+                        continue;
+                    }
+                    if let Data::Seq { exprs } = &expr.data {
+                        if let Some(idx) = exprs.first().and_then(|first| assign_target(first, &defs)) {
+                            if defs[idx].2 {
+                                break;
                             }
+                            let Data::Assign { right, .. } = &exprs[0].data else { unreachable!() };
+                            merge_value(&mut defs, idx, right);
+                            let mut rest: Vec<N> = exprs[1..].to_vec();
+                            // keep: `self.body[i].body = make_sequence(expr, ..)` (index.js 855).
+                            let rest = if rest.len() == 1 { rest.pop().unwrap() } else { seq_node(&expr, rest) };
+                            body[i] = edit(&body[i], Data::Simple { body: rest });
                             continue;
                         }
                     }
                 }
+                if matches!(body[i].data, Data::Empty) {
+                    body.remove(i);
+                    continue;
+                }
+                if let Data::Block { body: inner } = &body[i].data {
+                    let inner = inner.clone();
+                    body.splice(i..=i, inner);
+                    continue;
+                }
+                break;
             }
-            if matches!(body[i].data, Data::Empty) {
-                body.remove(i);
-                continue;
-            }
-            if let Data::Block { body: inner } = &body[i].data {
-                let inner = inner.clone();
-                body.splice(i..=i, inner);
-                continue;
-            }
-            break;
-        }
-        if !slots.is_empty() {
-            let defs: Vec<N> = slots.into_iter().map(|s| s.def).collect();
-            funs.push(defs_node(n, defs));
+            let defs: Vec<N> = defs.into_iter().map(|(_, def, _)| def).collect();
+            let var = defs_node(n, defs);
+            h.hoisted.push(var);
         }
     }
-    let mut out = Vec::new();
-    out.extend(dirs);
-    out.extend(funs);
+    let unchanged = h.dirs.is_empty()
+        && h.hoisted.is_empty()
+        && body.len() == orig_body.len()
+        && body.iter().zip(orig_body).all(|(a, b)| Rc::ptr_eq(a, b));
+    if unchanged {
+        return Rc::clone(n);
+    }
+    // `self.body = dirs.concat(hoisted, self.body)`.
+    let mut out = std::mem::take(&mut h.dirs);
+    out.append(&mut h.hoisted);
     out.extend(body);
     with_body(n, out)
 }
 
-struct Slot {
-    name: String,
-    def: N,
-    filled: bool,
+/// `expr` is `name = value` for a hoisted name: its index in `defs`.
+fn assign_target(expr: &N, defs: &[(String, N, bool)]) -> Option<usize> {
+    let Data::Assign { op, left, logical: false, .. } = &expr.data else { return None };
+    if op != "=" {
+        return None;
+    }
+    let name = sym_name(left)?;
+    defs.iter().position(|(n, _, _)| n == name)
 }
 
-fn take_assign(expr: &N, slots: &mut Vec<Slot>) -> bool {
-    let Data::Assign { op, left, right, logical: false } = &expr.data else { return false };
-    if op != "=" { return false }
-    let Some(name) = sym_name(left) else { return false };
-    let Some(idx) = slots.iter().position(|s| s.name == name && !s.filled) else { return false };
-    let mut slot = slots.remove(idx);
-    slot.filled = true;
+/// `def.value = ..; remove(defs, def); defs.push(def)`.
+fn merge_value(defs: &mut Vec<(String, N, bool)>, idx: usize, value: &N) {
+    let (name, def, _) = defs.remove(idx);
+    let Data::VarDef { name: sym, .. } = &def.data else { unreachable!() };
     // keep: `def.value = expr.right` on the cloned definition (index.js 838, 852).
-    slot.def = edit(&slot.def, Data::VarDef { name: Rc::clone(left), value: Some(Rc::clone(right)) });
-    slots.push(slot);
-    true
+    let def = edit(&def, Data::VarDef { name: Rc::clone(sym), value: Some(Rc::clone(value)) });
+    defs.push((name, def, true));
 }
 
-fn rewrite_list(list: &[N], hoist_vars: bool, hoist_funs: bool, direct: bool, dirs: &mut Vec<N>, funs: &mut Vec<N>, slots: &mut Vec<Slot>) -> Vec<N> {
-    list.iter().map(|n| rewrite(n, hoist_vars, hoist_funs, direct, dirs, funs, slots)).collect()
-}
-
-fn rewrite(n: &N, hoist_vars: bool, hoist_funs: bool, direct: bool, dirs: &mut Vec<N>, funs: &mut Vec<N>, slots: &mut Vec<Slot>) -> N {
+/// terser `AST_Lambda.args_as_names`: every declared name in the parameters.
+fn collect_decl_names(n: &N, out: &mut HashSet<String>) {
     match &n.data {
-        Data::Directive { .. } => {
-            dirs.push(Rc::clone(n));
-            empty(n)
+        Data::Func { .. } => {}
+        Data::Symbol { name, kind, .. } if *kind != SymKind::Ref => {
+            out.insert(name.clone());
         }
-        Data::Func { kind: FuncKind::Decl, .. } if hoist_funs && direct => {
-            funs.push(Rc::clone(n));
-            empty(n)
-        }
-        Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. } => Rc::clone(n),
-        Data::Defs { kind: DefKind::Var, defs, .. } if hoist_vars && defs.iter().all(|d| is_simple_name(d)) => {
-            for def in defs {
-                if let Data::VarDef { name, .. } = &def.data {
-                    if let Some(sym) = sym_name(name) {
-                        slots.push(Slot { name: sym.to_string(), def: vardef(def, name, None), filled: false });
-                    }
-                }
-            }
-            match to_assignments(n, defs) {
-                None => empty(n),
-                Some(expr) => simple(n, expr),
-            }
-        }
-        Data::For { init, cond, step, body } => {
-            let init = init.as_ref().map(|i| rewrite(i, hoist_vars, hoist_funs, false, dirs, funs, slots));
-            let init = match init {
-                Some(i) if matches!(i.data, Data::Empty) => None,
-                Some(i) => match &i.data {
-                    Data::Simple { body } => Some(Rc::clone(body)),
-                    _ => Some(i),
-                },
-                None => None,
-            };
-            let body = rewrite(body, hoist_vars, hoist_funs, false, dirs, funs, slots);
-            // keep: the transformer's `descend` (index.js 767-807).
-            edit(n, Data::For { init, cond: cond.clone(), step: step.clone(), body })
-        }
-        Data::ForIn { init, object, body } | Data::ForOf { init, object, body, .. } => {
-            let init = rewrite(init, hoist_vars, hoist_funs, false, dirs, funs, slots);
-            let init = if let Data::Simple { body } = &init.data { Rc::clone(body) } else { init };
-            let body = rewrite(body, hoist_vars, hoist_funs, false, dirs, funs, slots);
-            match &n.data {
-                Data::ForOf { await_, .. } => edit(n, Data::ForOf { init, object: Rc::clone(object), body, await_: *await_ }),
-                _ => edit(n, Data::ForIn { init, object: Rc::clone(object), body }),
-            }
-        }
-        other => finish_children(n, other, |c, direct_child| rewrite(c, hoist_vars, hoist_funs, direct_child, dirs, funs, slots)),
+        _ => ast::walk_children(n, &mut |c| collect_decl_names(c, out)),
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Parent {
+    /// A statement of the scope's own body.
+    Scope,
+    /// `AST_For.init`.
+    ForInit,
+    /// `AST_ForIn.init` (and `for of`).
+    ForInInit,
+    Other,
+}
+
+struct Hoister {
+    hoist_funs: bool,
+    hoist_vars: bool,
+    dirs: Vec<N>,
+    hoisted: Vec<N>,
+    /// terser `vars`, a `Map`: a name keeps its first position and takes the last definition.
+    vars: Vec<(String, N)>,
+    vars_found: usize,
+}
+
+impl Hoister {
+    /// The `before` of terser's `TreeTransformer`, then its default descend.
+    fn rewrite(&mut self, n: &N, parent: Parent) -> N {
+        match &n.data {
+            Data::Directive { .. } => {
+                self.dirs.push(Rc::clone(n));
+                return empty(n);
+            }
+            Data::Func { kind: FuncKind::Decl, .. } if self.hoist_funs && parent == Parent::Scope => {
+                self.hoisted.push(Rc::clone(n));
+                return empty(n);
+            }
+            Data::Defs { kind: DefKind::Var, defs, .. } if self.hoist_vars && !defs.iter().any(is_destructuring_def) => {
+                for def in defs {
+                    let Data::VarDef { name, .. } = &def.data else { continue };
+                    if let Some(sym) = sym_name(name) {
+                        match self.vars.iter_mut().find(|(k, _)| k == sym) {
+                            Some(slot) => slot.1 = Rc::clone(def),
+                            None => self.vars.push((sym.to_string(), Rc::clone(def))),
+                        }
+                    }
+                    self.vars_found += 1;
+                }
+                let seq = to_assignments(n, defs);
+                return match (parent, seq) {
+                    (Parent::ForInInit, Some(seq)) => seq,
+                    (Parent::ForInInit, None) => {
+                        let Data::VarDef { name, .. } = &defs[0].data else { unreachable!() };
+                        // `make_node(AST_SymbolRef, def, def)`.
+                        sym_ref(name)
+                    }
+                    (Parent::ForInit, Some(seq)) => seq,
+                    // `return seq` (null): the caller drops the init.
+                    (Parent::ForInit, None) => empty(n),
+                    (_, None) => empty(n),
+                    (_, Some(seq)) => simple(n, seq),
+                };
+            }
+            // To avoid descending in nested scopes.
+            Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. } => return Rc::clone(n),
+            _ => {}
+        }
+        match &n.data {
+            Data::For { init, cond, step, body } => {
+                let init_m = match init {
+                    Some(i) => {
+                        let m = self.rewrite(i, Parent::ForInit);
+                        if matches!(m.data, Data::Empty) && !Rc::ptr_eq(&m, i) { None } else { Some(m) }
+                    }
+                    None => None,
+                };
+                let cond_m = cond.as_ref().map(|c| self.rewrite(c, Parent::Other));
+                let step_m = step.as_ref().map(|c| self.rewrite(c, Parent::Other));
+                let body_m = self.rewrite(body, Parent::Other);
+                if same_opt(init, &init_m) && same_opt(cond, &cond_m) && same_opt(step, &step_m) && Rc::ptr_eq(body, &body_m) {
+                    return Rc::clone(n);
+                }
+                // keep: the transformer's `descend` (index.js 767-807).
+                edit(n, Data::For { init: init_m, cond: cond_m, step: step_m, body: body_m })
+            }
+            Data::ForIn { init, object, body } | Data::ForOf { init, object, body, .. } => {
+                let init_m = self.rewrite(init, Parent::ForInInit);
+                let object_m = self.rewrite(object, Parent::Other);
+                let body_m = self.rewrite(body, Parent::Other);
+                if Rc::ptr_eq(init, &init_m) && Rc::ptr_eq(object, &object_m) && Rc::ptr_eq(body, &body_m) {
+                    return Rc::clone(n);
+                }
+                match &n.data {
+                    Data::ForOf { await_, .. } => edit(n, Data::ForOf { init: init_m, object: object_m, body: body_m, await_: *await_ }),
+                    _ => edit(n, Data::ForIn { init: init_m, object: object_m, body: body_m }),
+                }
+            }
+            _ => finish_map(n, |c| self.rewrite(c, Parent::Other)),
+        }
+    }
+}
+
+fn same_opt(a: &Option<N>, b: &Option<N>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+fn is_destructuring_def(def: &N) -> bool {
+    matches!(&def.data, Data::VarDef { name, .. } if matches!(name.data, Data::Destructuring { .. }))
+}
+
+/// terser `AST_Definitions.to_assignments`.
 fn to_assignments(span: &N, defs: &[N]) -> Option<N> {
     let mut assigns = Vec::new();
     for def in defs {
-        let Data::VarDef { name, value: Some(value) } = &def.data else { continue };
-        let refer = sym_ref(name);
-        assigns.push(finish(def, Data::Assign { op: "=".into(), left: refer, right: Rc::clone(value), logical: false }));
+        let Data::VarDef { name, value } = &def.data else { continue };
+        if let Some(value) = value {
+            let refer = sym_ref(name);
+            assigns.push(finish(def, Data::Assign { op: "=".into(), left: refer, right: Rc::clone(value), logical: false }));
+        }
+        // `fixed = false`, `eliminated++`, `replaced--`: the caller applies them.
+        ASSIGNED.with(|c| c.borrow_mut().push((Rc::clone(name), value.is_some())));
     }
     match assigns.len() {
         0 => None,
         1 => assigns.pop(),
         _ => Some(seq_node(span, assigns)),
     }
-}
-
-fn is_simple_name(def: &N) -> bool {
-    matches!(&def.data, Data::VarDef { name, .. } if matches!(name.data, Data::Symbol { .. }))
 }
 
 fn count_vars(list: &[N]) -> i32 {
@@ -208,7 +315,7 @@ fn count_node(n: &N, count: &mut i32) {
 }
 
 /// terser `index.js` `hoist_properties`.
-fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&str>, table: Option<&SymTable>) -> N {
+fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&TopRetain>, table: Option<&SymTable>) -> N {
     let Some(table) = table else { return Rc::clone(n) };
     let Some(&scope) = table.scope_of(n).as_ref() else { return Rc::clone(n) };
     let mut plan: HashMap<usize, Hoisted> = HashMap::new();
@@ -220,7 +327,7 @@ fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&str>, table:
     rewrite_props(n, table, &plan)
 }
 
-fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars: bool, top_retain: Option<&str>, used: &mut HashSet<String>, plan: &mut HashMap<usize, Hoisted>) {
+fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars: bool, top_retain: Option<&TopRetain>, used: &mut HashSet<String>, plan: &mut HashMap<usize, Hoisted>) {
     if syms::ptr(n) != syms::ptr(root) && matches!(n.data, Data::Func { .. } | Data::StaticBlock { .. }) {
         return;
     }
@@ -233,7 +340,7 @@ fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars:
             if table.block_vars.contains(&name.id()) { continue }
             let d = &table.defs[id];
             let exposed = d.exported || d.export_listed || (d.global && if d.is_defun { false } else { !toplevel_vars });
-            if d.scope != scope || d.assignments != 0 || d.direct_access || d.escaped == 1 || d.single_use != SingleUse::No || exposed || top_retain == Some(d.name.as_str()) {
+            if d.scope != scope || d.assignments != 0 || d.direct_access || d.escaped == 1 || d.single_use != SingleUse::No || exposed || (d.global && top_retain.is_some_and(|t| t.retains(&d.name))) {
                 continue;
             }
             let Some(fixed) = &d.fixed else { continue };
@@ -513,11 +620,6 @@ fn finish(span: &N, data: Data) -> N {
 /// keep: an in-place edit of `n`.
 fn edit(n: &N, data: Data) -> N {
     n.rebuild(data)
-}
-
-fn finish_children(n: &N, data: &Data, mut map: impl FnMut(&N, bool) -> N) -> N {
-    let _ = data;
-    finish_map(n, |c| map(c, false))
 }
 
 fn finish_map(n: &N, mut map: impl FnMut(&N) -> N) -> N {
