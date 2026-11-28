@@ -201,11 +201,62 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         hoist_lexical(body, 0, &mut scopes, &mut table);
     }
     walk(root, 0, &mut scopes, &mut table);
+    if IE8.with(|f| f.get()) {
+        rebind_catches(&mut scopes, &mut table);
+    }
+    CATCH_SYMS.with(|c| c.borrow_mut().clear());
     table.scope_parent = scopes.iter().map(|s| s.parent).collect();
     table.fn_of = scopes.iter().map(|s| s.fn_scope).collect();
     table.scope_pinned = scopes.iter().map(|s| s.pinned).collect();
     table.scope_uses_arguments = scopes.iter().map(|s| s.uses_arguments).collect();
     table
+}
+
+thread_local! {
+    /// The compressor's `ie8` option: `Compressor.compress` binds every pass with
+    /// `figure_out_scope({ ie8 })` (and `resolve_defines` with the same).
+    static IE8: Cell<bool> = const { Cell::new(false) };
+    /// The catch parameters of the bind running now, with their catch scope, in tree
+    /// order (`ie8` only).
+    static CATCH_SYMS: RefCell<Vec<(N, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Set by `compress` from its options (read by every bind during that compress);
+/// returns the previous value, which a nested compress (`unsafe_Function`) restores.
+pub(crate) fn set_ie8(on: bool) -> bool {
+    IE8.with(|f| f.replace(on))
+}
+
+/// terser `figure_out_scope` pass 3 (`options.ie8`): each `AST_SymbolCatch` and the
+/// references bound to it go to `scope.get_defun_scope().find_variable(name)`, a global
+/// of that name, or a new definition in the defun scope (`def_variable(node)`); each of
+/// them is `reference()`d there. The catch scope's own definition stays, with its old
+/// references.
+fn rebind_catches(scopes: &mut [Scope], table: &mut SymTable) {
+    let catches = CATCH_SYMS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    for (node, cscope) in catches {
+        let Some(old) = table.def_of(&node) else { continue };
+        let name = table.defs[old].name.clone();
+        let defun = scopes[cscope].fn_scope;
+        let def = match resolve(scopes, defun, &name) {
+            Some(def) => def,
+            None => {
+                define(table, scopes, defun, name.clone(), &node, SymKind::Catch, None, false);
+                let Some(def) = scopes[defun].names.get(&name).copied() else { continue };
+                // A definition of the function scope, not of a block.
+                table.defs[def].block_scoped = false;
+                // `define` counted `node` in `orig`; it is already bound to it.
+                def
+            }
+        };
+        let refs = table.defs[old].references.clone();
+        for r in refs {
+            table.node_def.borrow_mut().insert(r, def);
+            table.defs[def].references.push(r);
+        }
+        table.node_def.borrow_mut().insert(node.id(), def);
+        table.defs[def].references.push(node.id());
+    }
 }
 
 fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
@@ -327,6 +378,11 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
             let id = push_block(scope, scopes);
             table.bind_scope(n, id);
             if let Some(arg) = arg {
+                if IE8.with(|f| f.get()) {
+                    let mut names = Vec::new();
+                    pattern_symbols(arg, &mut names);
+                    CATCH_SYMS.with(|c| c.borrow_mut().extend(names.into_iter().map(|n| (n, id))));
+                }
                 if let Some(sym_name) = sym(arg) {
                     define(table, scopes, id, sym_name, arg, SymKind::Catch, None, false);
                 } else {
