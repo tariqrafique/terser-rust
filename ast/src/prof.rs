@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 thread_local! {
     static ON: Cell<Option<bool>> = const { Cell::new(None) };
+    static EXCL_ON: Cell<Option<bool>> = const { Cell::new(None) };
     static TIMES: RefCell<Vec<(&'static str, Duration, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -23,6 +24,24 @@ pub fn enabled() -> bool {
         Some(on) => on,
         None => {
             let on = std::env::var_os("TERSER_PROF").is_some_and(|v| !v.is_empty() && v != "0");
+            c.set(Some(on));
+            on
+        }
+    })
+}
+
+/// Turn the per-node exclusive sections ([`excl`]) on or off for this thread. They cost two
+/// clock reads each and run per node, so they inflate the totals by about a tenth; phases
+/// ([`time`]) stay cheap. Off unless this is called or `TERSER_PROF=excl`.
+pub fn enable_excl(on: bool) {
+    EXCL_ON.with(|c| c.set(Some(on)));
+}
+
+fn excl_enabled() -> bool {
+    EXCL_ON.with(|c| match c.get() {
+        Some(on) => on,
+        None => {
+            let on = std::env::var_os("TERSER_PROF").is_some_and(|v| v == "excl");
             c.set(Some(on));
             on
         }
@@ -44,7 +63,7 @@ pub fn time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
 pub fn add(name: &'static str, d: Duration) {
     TIMES.with(|t| {
         let mut t = t.borrow_mut();
-        match t.iter_mut().find(|(n, _, _)| *n == name) {
+        match t.iter_mut().find(|(n, _, _)| std::ptr::eq(n.as_ptr(), name.as_ptr()) || *n == name) {
             Some(e) => {
                 e.1 += d;
                 e.2 += 1;
@@ -69,10 +88,11 @@ pub struct Excl(bool);
 
 /// Open the exclusive section `name` until the guard drops: its time is charged to `name`
 /// and not to the section it is nested in, so recursive and nested sections add up to the
-/// wall time of the outermost one. One thread-local read when timing is off.
+/// wall time of the outermost one. One thread-local read when they are off (see
+/// [`enable_excl`]).
 #[inline]
 pub fn excl(name: &'static str) -> Excl {
-    if !enabled() {
+    if !excl_enabled() {
         return Excl(false);
     }
     excl_switch(Some(name));

@@ -26,6 +26,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
     let mut max_iter = 10;
     let mut collapsed = false;
     let mut iife = if cx.opts.collapse_vars { iife_context(cx) } else { None };
+    let mut idle = None;
     loop {
         st.changed = false;
         eliminate_spurious_blocks(&mut stmts, &mut st);
@@ -44,7 +45,13 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
         }
         // tighten-body.js `collapse`: `if (nearest_scope.pinned() || defun_scope.pinned())
         // return statements` (`uses_eval` / `uses_with` reach every enclosing scope).
-        if cx.opts.collapse_vars && !defun_scope_pinned(cx) {
+        // The list collapse last left as it was (and the phantom counts it had): when the
+        // passes above change nothing in the next round, collapse would see the same
+        // statements with the same table and do nothing again.
+        let idle_again = idle.as_ref().is_some_and(|(list, phantom): &(Vec<N>, _)| {
+            list.len() == stmts.len() && list.iter().zip(&stmts).all(|(a, b)| Rc::ptr_eq(a, b)) && *phantom == st.phantom
+        });
+        if cx.opts.collapse_vars && !idle_again && !defun_scope_pinned(cx) {
             let _x = ast::prof::excl("x.collapse.setup");
             let _xx = ast::prof::excl("x.su.scope");
             // `scope_bindings` of this body, when `collapse_scope` took it: asked again below.
@@ -199,6 +206,9 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                 if changed {
                     st.changed = true;
                     collapsed = true;
+                    idle = None;
+                } else {
+                    idle = Some((stmts.clone(), st.phantom.clone()));
                 }
             }
         }
