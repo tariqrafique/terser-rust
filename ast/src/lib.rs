@@ -15,7 +15,8 @@ pub mod fx;
 pub mod prof;
 mod walk;
 pub use walk::{
-    check_ids, children_backwards, data_children, deep_clone, deep_clone_with, map_children, terser_type, transform_children, walk,
+    check_ids, children_backwards, data_children, deep_clone, deep_clone_with, map_children, map_children_same, terser_type, transform_children,
+    walk,
     walk_children,
 };
 
