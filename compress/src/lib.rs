@@ -684,7 +684,7 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
         // terser `if (pass === 0 && this.option("drop_console"))`: before reduce_vars.
         // `reset_opt_flags` (with `reduce_vars`, or after the first pass) clears the
         // empty functions' `SQUEEZED`.
-        let mut squeezed = ast::IdSet::default();
+        let mut squeezed = ast::IdBits::default();
         if pass == 0 {
             if let Some(dc) = &drop_console {
                 tree = call::drop_console(&tree, dc, opts.module, &mut squeezed);
@@ -781,7 +781,7 @@ fn rewrite_completion(n: &N, body: &[N], insert: bool, wrap: impl Fn(Vec<N>) -> 
     eval::edit(n, wrap(next))
 }
 
-fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSet) -> N {
+fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdBits) -> N {
     let collapse_vars = opts.collapse_vars;
     let reduce_vars_on = opts.reduce_vars;
     let unused = opts.unused;
@@ -805,7 +805,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
         consts: vec![HashMap::default()],
         syms: None,
         squeezed: RefCell::new(squeezed),
-        optimized: RefCell::new(ast::IdSet::default()),
+        optimized: RefCell::new(ast::IdBits::default()),
         truthy_falsy: RefCell::new(ast::IdMap::default()),
         write_only: RefCell::new(ast::IdSet::default()),
         stack: Vec::new(),
@@ -817,7 +817,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
         scope_cache: RefCell::new(HashMap::default()),
         scope_def_names: RefCell::new(HashMap::default()),
         scope_all_names: RefCell::new(HashMap::default()),
-        pre_tighten: RefCell::new(ast::IdSet::default()),
+        pre_tighten: RefCell::new(ast::IdBits::default()),
         transform_body: RefCell::new(ast::IdSet::default()),
         foreign_lambda: None,
         injected: RefCell::new(HashMap::default()),
@@ -915,13 +915,13 @@ struct Cx {
     /// terser `SQUEEZED` (`index.js` `Compressor.before`): `before` returns the node.
     /// Flags are keyed by node id, so a rebuild that keeps the id (terser's in-place
     /// edit) keeps them; ids are never reused, so nothing has to be kept alive.
-    squeezed: RefCell<ast::IdSet>,
+    squeezed: RefCell<ast::IdBits>,
     /// terser `OPTIMIZED` (`index.js` `def_optimize`): the per-type optimizer does not run
     /// again. Set by `transform` on what `optimize` returned, and by an optimizer on a node
     /// it made and optimized itself (`make_node(..).optimize(compressor)`, `set_optimized`):
     /// an assignment built by `AST_Conditional` (`x = (y ? 2 : 2)` becomes `x = (y, 2)` and
     /// is not lifted to `y, x = 2`), a switch-built `if` (not turned into `c && s` later).
-    optimized: RefCell<ast::IdSet>,
+    optimized: RefCell<ast::IdBits>,
     /// terser `TRUTHY` / `FALSY` (`def_optimize(AST_Binary)` `||` / `&&`): a logical
     /// expression whose value is known to be truthy (`true`) or falsy (`false`).
     truthy_falsy: RefCell<ast::IdMap<bool>>,
@@ -957,7 +957,7 @@ struct Cx {
     /// Nodes terser `.optimize()`s once where they are made (an inlined lambda
     /// copy): `tighten_body` runs on them before their children are descended,
     /// and never again (`OPTIMIZED`).
-    pre_tighten: RefCell<ast::IdSet>,
+    pre_tighten: RefCell<ast::IdBits>,
     /// A loop body an optimizer made that terser `.transform(compressor)`s at once
     /// (`if_break_in_loop` `drop_it`): `transform` runs it after the loop's optimize.
     transform_body: RefCell<ast::IdSet>,

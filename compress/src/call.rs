@@ -1805,13 +1805,13 @@ impl DropConsole {
 /// terser `index.js` `AST_Toplevel.drop_console`, run before the first pass. A
 /// `console` call becomes `void 0`; a used `console.log.bind(..)` keeps the call with
 /// an empty function (`SQUEEZED`, added to `squeezed`) and no arguments.
-pub(crate) fn drop_console(root: &N, opts: &DropConsole, strict: bool, squeezed: &mut ast::IdSet) -> N {
+pub(crate) fn drop_console(root: &N, opts: &DropConsole, strict: bool, squeezed: &mut ast::IdBits) -> N {
     let table = crate::syms::bind_strict(root, strict);
     let mut parents: Vec<N> = Vec::new();
     drop_console_in(root, opts, &table, &mut parents, squeezed)
 }
 
-fn drop_console_in(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, parents: &mut Vec<N>, squeezed: &mut ast::IdSet) -> N {
+fn drop_console_in(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, parents: &mut Vec<N>, squeezed: &mut ast::IdBits) -> N {
     let mut n = Rc::clone(n);
     let mut edited = false;
     match drop_console_call(&n, opts, table, parents, squeezed) {
@@ -1835,7 +1835,7 @@ fn drop_console_in(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, par
 
 /// The `TreeTransformer` callback: `Ok` replaces the call, `Err` is the call edited in
 /// place (the transformer then descends into it).
-fn drop_console_call(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, parents: &[N], squeezed: &mut ast::IdSet) -> Option<Result<N, N>> {
+fn drop_console_call(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, parents: &[N], squeezed: &mut ast::IdBits) -> Option<Result<N, N>> {
     // `self.TYPE !== "Call"`: not `new`.
     let Data::Call { expr: exp, optional, is_new: false, .. } = &n.data else {
         return None;

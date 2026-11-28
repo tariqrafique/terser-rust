@@ -105,6 +105,57 @@ impl std::hash::Hasher for IdHasher {
 pub type IdMap<V> = std::collections::HashMap<NodeId, V, std::hash::BuildHasherDefault<IdHasher>>;
 pub type IdSet = std::collections::HashSet<NodeId, std::hash::BuildHasherDefault<IdHasher>>;
 
+/// A set of [`NodeId`]s as one bit per id minted: for the flags nearly every node gets and
+/// every visit reads (`SQUEEZED`, `OPTIMIZED`), where a hash set is a probe into a table of
+/// a million entries each time. A sparse set (a few ids out of all) should stay an [`IdSet`]:
+/// this one is as long as its largest id.
+#[derive(Default, Clone, Debug)]
+pub struct IdBits {
+    words: Vec<u64>,
+}
+
+impl IdBits {
+    #[inline]
+    pub fn contains(&self, id: &NodeId) -> bool {
+        let i = id.0 as usize;
+        self.words.get(i >> 6).is_some_and(|w| w >> (i & 63) & 1 != 0)
+    }
+
+    /// Add `id`; true when it was not in the set.
+    #[inline]
+    pub fn insert(&mut self, id: NodeId) -> bool {
+        let i = id.0 as usize;
+        if i >> 6 >= self.words.len() {
+            let want = (i >> 6) + 1;
+            self.words.resize(want.max(self.words.len() * 2).max(64), 0);
+        }
+        let w = &mut self.words[i >> 6];
+        let bit = 1u64 << (i & 63);
+        let new = *w & bit == 0;
+        *w |= bit;
+        new
+    }
+
+    /// Remove `id`; true when it was in the set.
+    #[inline]
+    pub fn remove(&mut self, id: &NodeId) -> bool {
+        let i = id.0 as usize;
+        match self.words.get_mut(i >> 6) {
+            Some(w) => {
+                let bit = 1u64 << (i & 63);
+                let had = *w & bit != 0;
+                *w &= !bit;
+                had
+            }
+            None => false,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.words.clear();
+    }
+}
+
 /// Not `Clone`: a copy would duplicate the id. Use [`Node::make`] (a new node: terser
 /// `make_node` / `clone()`) or [`Node::rebuild`] (the same node edited: terser's in-place edit).
 #[derive(Debug)]
