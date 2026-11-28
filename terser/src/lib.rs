@@ -124,7 +124,7 @@ impl std::error::Error for MinifyError {}
 pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     // Node ids are compared within this tree only; number it from zero.
     ast::reset_ids();
-    let ast = parser::parse(src).map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;
+    let ast = parser::parse_with(src, &parser::ParseOptions::from_minify(opts.as_value())).map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;
     let resolved = resolve_options(opts.as_value());
     let mut props = if mangle_on(opts) { prop_options(&resolved) } else { None };
     if let Some(props) = props.as_mut() {
@@ -145,6 +145,7 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
         ast
     };
     let ast = compress::compress(&ast, &resolved);
+    let format = codegen::OutputOptions::from_minify(opts.as_value());
     let code = if mangle_on(opts) {
         let mut mopts = mangle_options(&resolved);
         mopts.properties = props.is_some();
@@ -161,9 +162,9 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
             }
             None => ast,
         };
-        codegen::print_mangled(&ast, mangled.names, mangled.privates)
+        codegen::print_mangled_with(&ast, mangled.names, mangled.privates, &format)
     } else {
-        codegen::print(&ast)
+        codegen::print_with(&ast, &format)
     };
     Ok(Output { code })
 }
