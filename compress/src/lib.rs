@@ -1841,15 +1841,39 @@ fn finish(orig: &N, data: Data, changed: bool) -> N {
     }
 }
 
+/// `finish` with the data made only when something changed: an unchanged node's data (its
+/// operator and property strings, its lists) is not built to be thrown away.
+#[inline]
+fn finish_with(orig: &N, changed: bool, data: impl FnOnce() -> Data) -> N {
+    if !changed {
+        Rc::clone(orig)
+    } else {
+        orig.rebuild(data())
+    }
+}
+
 fn map_list(list: &[N], cx: &mut Cx) -> (Vec<N>, bool) {
+    match map_list_opt(list, cx) {
+        Some(out) => (out, true),
+        None => (list.to_vec(), false),
+    }
+}
+
+/// `map_list`, `None` when nothing changed: the new list is only made from the first
+/// change on.
+fn map_list_opt(list: &[N], cx: &mut Cx) -> Option<Vec<N>> {
     let mut changed = false;
-    let mut out = Vec::with_capacity(list.len());
-    for n in list {
+    let mut out: Vec<N> = Vec::new();
+    for (i, n) in list.iter().enumerate() {
         let m = transform(n, cx);
-        if !Rc::ptr_eq(&m, n) {
+        if !changed && !Rc::ptr_eq(&m, n) {
             changed = true;
+            out.reserve(list.len());
+            out.extend(list[..i].iter().cloned());
         }
-        out.push(m);
+        if changed {
+            out.push(m);
+        }
         let key = n.id();
         let injected: Vec<N> = {
             let mut pending = cx.pending_vars.borrow_mut();
@@ -1867,11 +1891,15 @@ fn map_list(list: &[N], cx: &mut Cx) -> (Vec<N>, bool) {
         // terser `flatten_fn` splices each `var` in right after the statement,
         // so a later flatten's `var` comes before an earlier one's.
         for var in injected.into_iter().rev() {
-            changed = true;
+            if !changed {
+                changed = true;
+                out.reserve(list.len() + 1);
+                out.extend(list[..=i].iter().cloned());
+            }
             out.push(var);
         }
     }
-    (out, changed)
+    changed.then_some(out)
 }
 
 fn map_opt_bool(n: &Option<N>, cx: &mut Cx) -> (Option<N>, bool) {
@@ -2032,42 +2060,48 @@ pub(crate) fn can_evict(n: &N) -> bool {
 fn map_children(n: &N, cx: &mut Cx) -> N {
     match &n.data {
         Data::Toplevel { body } => {
-            let (body, c) = map_list(body, cx);
-            finish(n, Data::Toplevel { body }, c)
+            match map_list_opt(body, cx) {
+                Some(body) => n.rebuild(Data::Toplevel { body }),
+                None => Rc::clone(n),
+            }
         }
         Data::Simple { body } => {
             let m = transform(body, cx);
             let c = !Rc::ptr_eq(&m, body);
-            finish(n, Data::Simple { body: m }, c)
+            finish_with(n, c, || Data::Simple { body: m })
         }
         Data::StaticBlock { body } => {
-            let (body, c) = map_list(body, cx);
-            finish(n, Data::StaticBlock { body }, c)
+            match map_list_opt(body, cx) {
+                Some(body) => n.rebuild(Data::StaticBlock { body }),
+                None => Rc::clone(n),
+            }
         }
         Data::Block { body } => {
-            let (body, c) = map_list(body, cx);
-            finish(n, Data::Block { body }, c)
+            match map_list_opt(body, cx) {
+                Some(body) => n.rebuild(Data::Block { body }),
+                None => Rc::clone(n),
+            }
         }
         Data::Labeled { label, body } => {
             let label_m = transform(label, cx);
             expose(cx, n, !Rc::ptr_eq(&label_m, label), || Data::Labeled { label: Rc::clone(&label_m), body: Rc::clone(body) });
             let body_m = transform(body, cx);
             let c = !Rc::ptr_eq(&label_m, label) || !Rc::ptr_eq(&body_m, body);
-            finish(n, Data::Labeled { label: label_m, body: body_m }, c)
+            finish_with(n, c, || Data::Labeled { label: label_m, body: body_m })
         }
         Data::Do { body, cond } => {
             let body_m = transform(body, cx);
             expose(cx, n, !Rc::ptr_eq(&body_m, body), || Data::Do { body: Rc::clone(&body_m), cond: Rc::clone(cond) });
             let cond_m = transform_bool(cond, cx);
             let c = !Rc::ptr_eq(&body_m, body) || !Rc::ptr_eq(&cond_m, cond);
-            finish(n, Data::Do { body: body_m, cond: cond_m }, c)
+            finish_with(n, c, || Data::Do { body: body_m, cond: cond_m })
         }
         Data::While { cond, body } => {
             let cond_m = transform_bool(cond, cx);
             expose(cx, n, !Rc::ptr_eq(&cond_m, cond), || Data::While { cond: Rc::clone(&cond_m), body: Rc::clone(body) });
             let body_m = transform(body, cx);
             let c = !Rc::ptr_eq(&cond_m, cond) || !Rc::ptr_eq(&body_m, body);
-            finish(n, Data::While { cond: cond_m, body: body_m }, c)
+            finish_with(n, c, || Data::While { cond: cond_m, body: body_m })
         }
         Data::For { init, cond, step, body } => {
             let prev = cx.in_for_init;
@@ -2085,7 +2119,7 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
                 pop_loop_bindings(cx);
             }
             let c = c1 || c2 || c3 || !Rc::ptr_eq(&body_m, body);
-            finish(n, Data::For { init, cond, step, body: body_m }, c)
+            finish_with(n, c, || Data::For { init, cond, step, body: body_m })
         }
         Data::ForIn { init, object, body } => {
             let prev = cx.in_for_init;
@@ -2105,7 +2139,7 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
                 pop_loop_bindings(cx);
             }
             let c = !Rc::ptr_eq(&init_m, init) || !Rc::ptr_eq(&object_m, object) || !Rc::ptr_eq(&body_m, body);
-            finish(n, Data::ForIn { init: init_m, object: object_m, body: body_m }, c)
+            finish_with(n, c, || Data::ForIn { init: init_m, object: object_m, body: body_m })
         }
         Data::ForOf { init, object, body, await_ } => {
             let prev = cx.in_for_init;
@@ -2125,7 +2159,7 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
                 pop_loop_bindings(cx);
             }
             let c = !Rc::ptr_eq(&init_m, init) || !Rc::ptr_eq(&object_m, object) || !Rc::ptr_eq(&body_m, body);
-            finish(n, Data::ForOf { init: init_m, object: object_m, body: body_m, await_: *await_ }, c)
+            finish_with(n, c, || Data::ForOf { init: init_m, object: object_m, body: body_m, await_: *await_ })
         }
         Data::With { expr, body } => {
             let expr_m = transform(expr, cx);
@@ -2135,7 +2169,7 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let body_m = transform(body, cx);
             cx.in_with = prev;
             let c = !Rc::ptr_eq(&expr_m, expr) || !Rc::ptr_eq(&body_m, body);
-            finish(n, Data::With { expr: expr_m, body: body_m }, c)
+            finish_with(n, c, || Data::With { expr: expr_m, body: body_m })
         }
         Data::If { cond, body, alt } => {
             let cond_m = transform_bool(cond, cx);
@@ -2145,25 +2179,27 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             expose(cx, n, c1 || !Rc::ptr_eq(&body_m, body), || Data::If { cond: Rc::clone(&cond_m), body: Rc::clone(&body_m), alt: alt.clone() });
             let (alt, c3) = map_opt(alt, cx);
             let c = !Rc::ptr_eq(&cond_m, cond) || !Rc::ptr_eq(&body_m, body) || c3;
-            finish(n, Data::If { cond: cond_m, body: body_m, alt }, c)
+            finish_with(n, c, || Data::If { cond: cond_m, body: body_m, alt })
         }
         Data::Switch { expr, body } => {
             let expr_m = transform(expr, cx);
             let c1 = !Rc::ptr_eq(&expr_m, expr);
             expose(cx, n, c1, || Data::Switch { expr: Rc::clone(&expr_m), body: body.clone() });
             let (body, c2) = map_list(body, cx);
-            finish(n, Data::Switch { expr: expr_m, body }, c1 || c2)
+            finish_with(n, c1 || c2, || Data::Switch { expr: expr_m, body })
         }
         Data::Case { expr, body } => {
             let expr_m = transform(expr, cx);
             let c1 = !Rc::ptr_eq(&expr_m, expr);
             expose(cx, n, c1, || Data::Case { expr: Rc::clone(&expr_m), body: body.clone() });
             let (body, c2) = map_list(body, cx);
-            finish(n, Data::Case { expr: expr_m, body }, c1 || c2)
+            finish_with(n, c1 || c2, || Data::Case { expr: expr_m, body })
         }
         Data::Default { body } => {
-            let (body, c) = map_list(body, cx);
-            finish(n, Data::Default { body }, c)
+            match map_list_opt(body, cx) {
+                Some(body) => n.rebuild(Data::Default { body }),
+                None => Rc::clone(n),
+            }
         }
         Data::Try { body, catch, finally } => {
             let body_m = transform_block(body, cx);
@@ -2173,33 +2209,33 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             expose(cx, n, c1 || c2, || Data::Try { body: Rc::clone(&body_m), catch: catch.clone(), finally: finally.clone() });
             let (finally, c3) = map_opt(finally, cx);
             let c = !Rc::ptr_eq(&body_m, body) || c2 || c3;
-            finish(n, Data::Try { body: body_m, catch, finally }, c)
+            finish_with(n, c, || Data::Try { body: body_m, catch, finally })
         }
         Data::Catch { arg, body } => {
             let (arg, c1) = map_opt(arg, cx);
             expose(cx, n, c1, || Data::Catch { arg: arg.clone(), body: Rc::clone(body) });
             let body_m = transform_block(body, cx);
             let c2 = !Rc::ptr_eq(&body_m, body);
-            finish(n, Data::Catch { arg, body: body_m }, c1 || c2)
+            finish_with(n, c1 || c2, || Data::Catch { arg, body: body_m })
         }
         Data::Finally { body } => {
             let m = transform_block(body, cx);
             let c = !Rc::ptr_eq(&m, body);
-            finish(n, Data::Finally { body: m }, c)
+            finish_with(n, c, || Data::Finally { body: m })
         }
         Data::Defs { kind, defs, await_ } => {
             let (defs, c) = map_list(defs, cx);
             if cx.opts.reduce_vars && *kind == ast::DefKind::Const && !cx.in_for_init && cx.syms.is_none() {
                 bind_short_consts(&defs, cx);
             }
-            finish(n, Data::Defs { kind: *kind, defs, await_: *await_ }, c)
+            finish_with(n, c, || Data::Defs { kind: *kind, defs, await_: *await_ })
         }
         Data::VarDef { name, value } => {
             let name_m = transform(name, cx);
             let c1 = !Rc::ptr_eq(&name_m, name);
             expose(cx, n, c1, || Data::VarDef { name: Rc::clone(&name_m), value: value.clone() });
             let (value, c2) = map_opt(value, cx);
-            finish(n, Data::VarDef { name: name_m, value }, c1 || c2)
+            finish_with(n, c1 || c2, || Data::VarDef { name: name_m, value })
         }
         Data::Func { kind, name, args, body, async_, generator } => {
             let (name, c1) = map_opt(name, cx);
@@ -2213,7 +2249,7 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let c4 = !added.is_empty();
             let mut args = args;
             args.extend(added);
-            finish(n, Data::Func { kind: *kind, name, args, body, async_: *async_, generator: *generator }, c1 || c2 || c3 || c4)
+            finish_with(n, c1 || c2 || c3 || c4, || Data::Func { kind: *kind, name, args, body, async_: *async_, generator: *generator })
         }
         Data::Class { stmt, name, extends, props } => {
             let (name, c1) = map_opt(name, cx);
@@ -2221,16 +2257,16 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let (extends, c2) = map_opt(extends, cx);
             expose(cx, n, c1 || c2, || Data::Class { stmt: *stmt, name: name.clone(), extends: extends.clone(), props: props.clone() });
             let (props, c3) = map_list(props, cx);
-            finish(n, Data::Class { stmt: *stmt, name, extends, props }, c1 || c2 || c3)
+            finish_with(n, c1 || c2 || c3, || Data::Class { stmt: *stmt, name, extends, props })
         }
         Data::Return { value } => {
             let (value, c) = map_opt(value, cx);
-            finish(n, Data::Return { value }, c)
+            finish_with(n, c, || Data::Return { value })
         }
         Data::Throw { value } => {
             let m = transform(value, cx);
             let c = !Rc::ptr_eq(&m, value);
-            finish(n, Data::Throw { value: m }, c)
+            finish_with(n, c, || Data::Throw { value: m })
         }
         Data::Break { label } | Data::Continue { label } => {
             let (label_m, c) = map_opt(label, cx);
@@ -2238,7 +2274,7 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
                 Data::Continue { .. } => Data::Continue { label: label_m },
                 _ => Data::Break { label: label_m },
             };
-            finish(n, data, c)
+            finish_with(n, c, || data)
         }
         Data::Import { phase, imported_name, imported_names, module_name, attributes } => {
             let (imported_name, c1) = map_opt(imported_name, cx);
@@ -2252,7 +2288,7 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let module_m = transform(module_name, cx);
             let (attributes, c4) = map_opt(attributes, cx);
             let c = c1 || c2 || !Rc::ptr_eq(&module_m, module_name) || c4;
-            finish(n, Data::Import { phase: phase.clone(), imported_name, imported_names, module_name: module_m, attributes }, c)
+            finish_with(n, c, || Data::Import { phase: phase.clone(), imported_name, imported_names, module_name: module_m, attributes })
         }
         Data::Export { is_default, names, value, definition, module_name, attributes } => {
             let (names, c1) = match names {
@@ -2277,15 +2313,19 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             expose(cx, n, !Rc::ptr_eq(&foreign_m, foreign), || Data::NameMap { foreign: Rc::clone(&foreign_m), name: Rc::clone(name) });
             let name_m = transform(name, cx);
             let c = !Rc::ptr_eq(&foreign_m, foreign) || !Rc::ptr_eq(&name_m, name);
-            finish(n, Data::NameMap { foreign: foreign_m, name: name_m }, c)
+            finish_with(n, c, || Data::NameMap { foreign: foreign_m, name: name_m })
         }
         Data::Array { elements } => {
-            let (elements, c) = map_list(elements, cx);
-            finish(n, Data::Array { elements }, c)
+            match map_list_opt(elements, cx) {
+                Some(elements) => n.rebuild(Data::Array { elements }),
+                None => Rc::clone(n),
+            }
         }
         Data::Object { props } => {
-            let (props, c) = map_list(props, cx);
-            finish(n, Data::Object { props }, c)
+            match map_list_opt(props, cx) {
+                Some(props) => n.rebuild(Data::Object { props }),
+                None => Rc::clone(n),
+            }
         }
         Data::Prop { method, key, value, static_, private, generator, async_ } => {
             let (key, c1) = map_key(key, cx);
@@ -2302,37 +2342,41 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let (key, c1) = map_key(key, cx);
             expose(cx, n, c1, || Data::Field { key: key.clone(), value: value.clone(), static_: *static_, private: *private });
             let (value, c2) = map_opt(value, cx);
-            finish(n, Data::Field { key, value, static_: *static_, private: *private }, c1 || c2)
+            finish_with(n, c1 || c2, || Data::Field { key, value, static_: *static_, private: *private })
         }
         Data::Spread { expr } => {
             let m = transform(expr, cx);
             let c = !Rc::ptr_eq(&m, expr);
-            finish(n, Data::Spread { expr: m }, c)
+            finish_with(n, c, || Data::Spread { expr: m })
         }
         Data::Destructuring { array, names } => {
-            let (names, c) = map_list(names, cx);
-            finish(n, Data::Destructuring { array: *array, names }, c)
+            match map_list_opt(names, cx) {
+                Some(names) => n.rebuild(Data::Destructuring { array: *array, names }),
+                None => Rc::clone(n),
+            }
         }
         Data::Seq { exprs } => {
-            let (exprs, c) = map_list(exprs, cx);
-            finish(n, Data::Seq { exprs }, c)
+            match map_list_opt(exprs, cx) {
+                Some(exprs) => n.rebuild(Data::Seq { exprs }),
+                None => Rc::clone(n),
+            }
         }
         Data::Dot { expr, prop, optional, quote, private } => {
             let m = transform(expr, cx);
             let c = !Rc::ptr_eq(&m, expr);
-            finish(n, Data::Dot { expr: m, prop: prop.clone(), optional: *optional, quote: *quote, private: *private }, c)
+            finish_with(n, c, || Data::Dot { expr: m, prop: prop.clone(), optional: *optional, quote: *quote, private: *private })
         }
         Data::Sub { expr, prop, optional } => {
             let expr_m = transform(expr, cx);
             expose(cx, n, !Rc::ptr_eq(&expr_m, expr), || Data::Sub { expr: Rc::clone(&expr_m), prop: Rc::clone(prop), optional: *optional });
             let prop_m = transform(prop, cx);
             let c = !Rc::ptr_eq(&expr_m, expr) || !Rc::ptr_eq(&prop_m, prop);
-            finish(n, Data::Sub { expr: expr_m, prop: prop_m, optional: *optional }, c)
+            finish_with(n, c, || Data::Sub { expr: expr_m, prop: prop_m, optional: *optional })
         }
         Data::Chain { expr } => {
             let m = transform(expr, cx);
             let c = !Rc::ptr_eq(&m, expr);
-            finish(n, Data::Chain { expr: m }, c)
+            finish_with(n, c, || Data::Chain { expr: m })
         }
         Data::Call { expr, args, optional, is_new } => {
             let expr_m = transform(expr, cx);
@@ -2347,7 +2391,7 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             };
             expose(cx, n, c1, || Data::Call { expr: Rc::clone(&expr_m), args: args.to_vec(), optional: *optional, is_new: *is_new });
             let (args, c2) = map_list(args, cx);
-            finish(n, Data::Call { expr: expr_m, args, optional: *optional, is_new: *is_new }, c1 || c2)
+            finish_with(n, c1 || c2, || Data::Call { expr: expr_m, args, optional: *optional, is_new: *is_new })
         }
         Data::Unary { op, expr, prefix } => {
             // `++`/`--` mark the operand. `delete` does not: only the direct
@@ -2360,7 +2404,7 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let m = if op == "!" { transform_bool(expr, cx) } else { transform(expr, cx) };
             cx.in_lhs = prev_lhs;
             let c = !Rc::ptr_eq(&m, expr);
-            finish(n, Data::Unary { op: op.clone(), expr: m, prefix: *prefix }, c)
+            finish_with(n, c, || Data::Unary { op: op.clone(), expr: m, prefix: *prefix })
         }
         Data::Binary { op, left, right } => {
             let old_bool = cx.in_bool;
@@ -2380,7 +2424,7 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             cx.in_bool = old_bool;
             cx.eq_cmp = old_eq;
             let c = !Rc::ptr_eq(&left_m, left) || !Rc::ptr_eq(&right_m, right);
-            finish(n, Data::Binary { op: op.clone(), left: left_m, right: right_m }, c)
+            finish_with(n, c, || Data::Binary { op: op.clone(), left: left_m, right: right_m })
         }
         Data::Assign { op, left, right, logical } => {
             cx.in_lhs = true;
@@ -2389,14 +2433,14 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             expose(cx, n, !Rc::ptr_eq(&left_m, left), || Data::Assign { op: op.clone(), left: Rc::clone(&left_m), right: Rc::clone(right), logical: *logical });
             let right_m = transform(right, cx);
             let c = !Rc::ptr_eq(&left_m, left) || !Rc::ptr_eq(&right_m, right);
-            finish(n, Data::Assign { op: op.clone(), left: left_m, right: right_m, logical: *logical }, c)
+            finish_with(n, c, || Data::Assign { op: op.clone(), left: left_m, right: right_m, logical: *logical })
         }
         Data::DefaultAssign { left, right } => {
             let left_m = transform(left, cx);
             expose(cx, n, !Rc::ptr_eq(&left_m, left), || Data::DefaultAssign { left: Rc::clone(&left_m), right: Rc::clone(right) });
             let right_m = transform(right, cx);
             let c = !Rc::ptr_eq(&left_m, left) || !Rc::ptr_eq(&right_m, right);
-            finish(n, Data::DefaultAssign { left: left_m, right: right_m }, c)
+            finish_with(n, c, || Data::DefaultAssign { left: left_m, right: right_m })
         }
         Data::Cond { cond, cons, alt } => {
             let cond_m = transform_bool(cond, cx);
@@ -2406,38 +2450,40 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             expose(cx, n, c1 || !Rc::ptr_eq(&cons_m, cons), || Data::Cond { cond: Rc::clone(&cond_m), cons: Rc::clone(&cons_m), alt: Rc::clone(alt) });
             let alt_m = transform(alt, cx);
             let c = !Rc::ptr_eq(&cond_m, cond) || !Rc::ptr_eq(&cons_m, cons) || !Rc::ptr_eq(&alt_m, alt);
-            finish(n, Data::Cond { cond: cond_m, cons: cons_m, alt: alt_m }, c)
+            finish_with(n, c, || Data::Cond { cond: cond_m, cons: cons_m, alt: alt_m })
         }
         Data::Await { expr } => {
             let m = transform(expr, cx);
             let c = !Rc::ptr_eq(&m, expr);
-            finish(n, Data::Await { expr: m }, c)
+            finish_with(n, c, || Data::Await { expr: m })
         }
         Data::Yield { expr, star } => {
             let (expr, c) = map_opt(expr, cx);
-            finish(n, Data::Yield { expr, star: *star }, c)
+            finish_with(n, c, || Data::Yield { expr, star: *star })
         }
         Data::Template { segments } => {
             let (segments, c) = map_segs(segments, cx);
-            finish(n, Data::Template { segments }, c)
+            finish_with(n, c, || Data::Template { segments })
         }
         Data::TaggedTemplate { tag, template } => {
             let tag_m = transform(tag, cx);
             expose(cx, n, !Rc::ptr_eq(&tag_m, tag), || Data::TaggedTemplate { tag: Rc::clone(&tag_m), template: Rc::clone(template) });
             let template_m = transform(template, cx);
             let c = !Rc::ptr_eq(&tag_m, tag) || !Rc::ptr_eq(&template_m, template);
-            finish(n, Data::TaggedTemplate { tag: tag_m, template: template_m }, c)
+            finish_with(n, c, || Data::TaggedTemplate { tag: tag_m, template: template_m })
         }
         Data::DynImport { args, phase } => {
-            let (args, c) = map_list(args, cx);
-            finish(n, Data::DynImport { args, phase: phase.clone() }, c)
+            match map_list_opt(args, cx) {
+                Some(args) => n.rebuild(Data::DynImport { args, phase: phase.clone() }),
+                None => Rc::clone(n),
+            }
         }
         Data::PrivateIn { key, value } => {
             let key_m = transform(key, cx);
             expose(cx, n, !Rc::ptr_eq(&key_m, key), || Data::PrivateIn { key: Rc::clone(&key_m), value: Rc::clone(value) });
             let value_m = transform(value, cx);
             let c = !Rc::ptr_eq(&key_m, key) || !Rc::ptr_eq(&value_m, value);
-            finish(n, Data::PrivateIn { key: key_m, value: value_m }, c)
+            finish_with(n, c, || Data::PrivateIn { key: key_m, value: value_m })
         }
         Data::Directive { .. }
         | Data::Empty

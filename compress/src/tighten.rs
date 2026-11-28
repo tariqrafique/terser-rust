@@ -279,7 +279,7 @@ thread_local! {
     /// See `set_safe_receivers`.
     static SAFE_RECEIVERS: std::cell::RefCell<HashSet<usize>> = Default::default();
     /// See `set_table_escaped`.
-    static TABLE_ESCAPED: std::cell::RefCell<HashSet<String>> = Default::default();
+    static TABLE_ESCAPED: std::cell::RefCell<Option<HashSet<String>>> = Default::default();
     /// See `set_visible`.
     static VISIBLE: std::cell::RefCell<Option<Names>> = Default::default();
     /// See `set_declared_refs`.
@@ -300,6 +300,8 @@ pub(crate) struct Facts {
     pub table: crate::syms::SymTable,
     pub stmts: Vec<N>,
     pub lambda_def: Option<usize>,
+    /// The defun scope `TABLE_ESCAPED` is about.
+    pub escape_defun: Option<usize>,
     pub unsafe_opt: bool,
 }
 
@@ -608,8 +610,20 @@ pub(crate) fn set_safe_receivers(set: HashSet<usize>) {
 /// Names of the defun scope with a reference bound in another defun scope
 /// (terser `may_modify`'s `def.references.some(...)`), from the symbol table:
 /// a reference an optimizer moved out of an inner function still counts.
-pub(crate) fn set_table_escaped(set: HashSet<String>) {
+pub(crate) fn set_table_escaped(set: Option<HashSet<String>>) {
     TABLE_ESCAPED.with(|t| *t.borrow_mut() = set);
+}
+
+/// `TABLE_ESCAPED` has `name`. The set is made from the lent table the first time a scan
+/// asks (the table does not change during a step), not before every step.
+fn table_escaped(name: &str) -> bool {
+    TABLE_ESCAPED.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.is_none() {
+            *t = Some(FACTS.with(|f| f.borrow().as_ref().map(|f| crate::body::table_escaped(&f.table, f.escape_defun)).unwrap_or_default()));
+        }
+        t.as_ref().is_some_and(|set| set.contains(name))
+    })
 }
 
 pub(crate) fn set_referenced(map: HashMap<usize, usize>, orig: HashMap<usize, usize>) {
@@ -1819,7 +1833,7 @@ fn may_modify(name: &str, st: &Scan<'_>) -> bool {
     }
     // A var `flatten_fn` injected keeps the definition (and scope) of the
     // parameter or var it came from: `def.scope` is another function.
-    !st.locals.contains(name) || st.escaped.contains(name) || TABLE_ESCAPED.with(|t| t.borrow().contains(name)) || INJECTED.with(|i| i.borrow().contains_key(name))
+    !st.locals.contains(name) || st.escaped.contains(name) || table_escaped(name) || INJECTED.with(|i| i.borrow().contains_key(name))
 }
 
 fn scan_switch(expr: &N, body: &[N], st: &mut Scan<'_>) {

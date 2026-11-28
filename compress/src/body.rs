@@ -116,6 +116,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                 // node while the statements are as they are here, so the table is lent to
                 // the step; `may_throw_on_access` needs the compressor, so its set is made now.
                 let mut lambda_def = None;
+                let mut escape_defun = None;
                 if let Some(table) = cx.syms.as_ref() {
                     // terser `is_lhs_read_only`: a definition whose `orig[0]` is the
                     // enclosing function expression's own name (`AST_SymbolLambda`),
@@ -124,8 +125,8 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                         Data::Func { kind: FuncKind::Expr, name: Some(name), .. } => table.def_of(name),
                         _ => None,
                     });
-                    let _xx = ast::prof::excl("x.su.table_escaped");
-                    crate::tighten::set_table_escaped(table_escaped(cx));
+                    escape_defun = cx.parents.iter().rev().find(|p| matches!(p.data, Data::Func { .. } | Data::Toplevel { .. } | Data::StaticBlock { .. })).and_then(|p| table.scope_of(p)).map(|scope| table.fn_of[scope]);
+                    crate::tighten::set_table_escaped(None);
                     let mut safe = ast::fx::FxHashSet::default();
                     let _xx = ast::prof::excl("x.su.collect_safe_receivers");
                     for st in &stmts {
@@ -140,7 +141,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                     crate::tighten::set_spread_refs(Default::default(), Default::default());
                     crate::tighten::set_safe_receivers(Default::default());
                     crate::tighten::set_prop_writable(Default::default());
-                    crate::tighten::set_table_escaped(Default::default());
+                    crate::tighten::set_table_escaped(Some(Default::default()));
                     crate::tighten::set_lexical_targets(Default::default());
                     crate::tighten::set_declared_refs(Default::default());
                 }
@@ -158,7 +159,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                 crate::tighten::set_iife(iife.take());
                 let _x2 = ast::prof::excl("x.collapse.step");
                 if let Some(table) = cx.syms.take() {
-                    crate::tighten::lend_facts(crate::tighten::Facts { table, stmts: stmts.clone(), lambda_def, unsafe_opt: cx.opts.unsafe_opt }, eager);
+                    crate::tighten::lend_facts(crate::tighten::Facts { table, stmts: stmts.clone(), lambda_def, escape_defun, unsafe_opt: cx.opts.unsafe_opt }, eager);
                 }
                 let (next, changed) = crate::tighten::collapse_step(
                     stmts,
@@ -1467,6 +1468,13 @@ pub(crate) fn demand_prop_writable(t: &N, table: &crate::syms::SymTable) -> bool
     matches!(t.data, Data::Dot { .. } | Data::Sub { .. }) && !lhs_read_only(t, table)
 }
 
+// The `collect_*` walks below do not enter a nested function. Collapse only asks about
+// nodes it can reach: `extract_candidates`, the scanner and `expr_effects` / `expr_may_throw`
+// / `node_effects` all stop at a function (a class is entered for its `extends`, computed
+// keys, static fields and static blocks, whose methods are functions again), and a collapse
+// moves a value between such places, never out of a function. So an entry for a node inside
+// one was never read, and each block no longer walks every function below it.
+
 /// Assignment and `++` / `--` targets that resolve to a `let` / `const` definition.
 fn collect_lexical_targets(n: &N, table: &crate::syms::SymTable, out: &mut ast::fx::FxHashSet<usize>) {
     let target = match &n.data {
@@ -1488,6 +1496,9 @@ fn collect_lexical_targets(n: &N, table: &crate::syms::SymTable, out: &mut ast::
 /// And `def.references.length - def.replaced` of each assignment or `++` / `--`
 /// target (`replace_all_symbols`).
 fn collect_spread_refs(n: &N, table: &crate::syms::SymTable, out: &mut ast::fx::FxHashMap<usize, usize>, targets: &mut ast::fx::FxHashMap<usize, usize>) {
+    if matches!(n.data, Data::Func { .. }) {
+        return;
+    }
     if let Data::Spread { expr } = &n.data {
         if let (Data::Symbol { kind: ast::SymKind::Ref, .. }, Some(id)) = (&expr.data, table.def_of(expr)) {
             out.insert(crate::syms::ptr(expr), table.defs[id].ref_count());
@@ -1509,6 +1520,9 @@ fn collect_spread_refs(n: &N, table: &crate::syms::SymTable, out: &mut ast::fx::
 /// The property access targets of assignments and `++` / `--` here that
 /// terser's collapse `is_lhs_read_only` lets through.
 fn collect_prop_writable(n: &N, table: &crate::syms::SymTable, out: &mut ast::fx::FxHashSet<usize>) {
+    if matches!(n.data, Data::Func { .. }) {
+        return;
+    }
     let target = match &n.data {
         Data::Assign { left, .. } => Some(left),
         Data::Unary { op, expr, .. } if op == "++" || op == "--" => Some(expr),
@@ -1562,6 +1576,9 @@ fn lhs_read_only(n: &N, table: &crate::syms::SymTable) -> bool {
 /// terser's `may_throw_on_access` clears: `pure_getters` and a value that is
 /// not null, undefined or an object with a getter (`_dot_throw`).
 fn collect_safe_receivers(n: &N, cx: &Cx, out: &mut ast::fx::FxHashSet<usize>) {
+    if matches!(n.data, Data::Func { .. }) {
+        return;
+    }
     if let Data::Dot { expr, optional: false, .. } | Data::Sub { expr, optional: false, .. } = &n.data {
         if matches!(expr.data, Data::Symbol { kind: ast::SymKind::Ref, .. }) && !eval::may_throw_on_access(expr, cx) {
             out.insert(crate::syms::ptr(expr));
@@ -1573,6 +1590,9 @@ fn collect_safe_receivers(n: &N, cx: &Cx, out: &mut ast::fx::FxHashSet<usize>) {
 /// The calls here that the `unsafe` / `builtins_pure` natives or `pure_new` make
 /// side-effect free, for collapse's `has_side_effects` / `may_throw`.
 fn collect_pure_calls(n: &N, cx: &Cx, out: &mut ast::fx::FxHashMap<usize, crate::tighten::PureCall>) {
+    if matches!(n.data, Data::Func { .. }) {
+        return;
+    }
     if let Data::Call { expr, .. } = &n.data {
         if crate::natives::callee_pure_by_options(n, cx) {
             out.insert(crate::syms::ptr(n), crate::tighten::PureCall::Callee);
@@ -1586,6 +1606,9 @@ fn collect_pure_calls(n: &N, cx: &Cx, out: &mut ast::fx::FxHashMap<usize, crate:
 /// terser `is_declared` of every reference here the symbol table knows.
 
 fn collect_declared_refs(n: &N, table: &crate::syms::SymTable, unsafe_opt: bool, out: &mut ast::fx::FxHashMap<usize, bool>) {
+    if matches!(n.data, Data::Func { .. }) {
+        return;
+    }
     if let Data::Symbol { kind: ast::SymKind::Ref | ast::SymKind::Export, name, .. } = &n.data {
         if let Some(id) = table.def_of(n) {
             // `is_declared`: `unsafe` declares `pure_access_globals`.
@@ -1782,13 +1805,10 @@ fn iife_context(cx: &Cx) -> Option<crate::tighten::Iife> {
 /// defun scope being collapsed (its block scopes included), by name. A
 /// reference keeps the scope it was bound in when an optimizer moves it, and
 /// one an optimizer dropped is still counted.
-fn table_escaped(cx: &Cx) -> ast::fx::FxHashSet<String> {
+pub(crate) fn table_escaped(table: &crate::syms::SymTable, defun: Option<usize>) -> ast::fx::FxHashSet<String> {
+    let _x = ast::prof::excl("x.su.table_escaped");
     let mut out = ast::fx::FxHashSet::default();
-    let Some(table) = cx.syms.as_ref() else { return out };
-    let Some(scope) = cx.parents.iter().rev().find(|p| matches!(p.data, Data::Func { .. } | Data::Toplevel { .. } | Data::StaticBlock { .. })).and_then(|p| table.scope_of(p)) else {
-        return out;
-    };
-    let defun = table.fn_of[scope];
+    let Some(defun) = defun else { return out };
     let ref_scope = table.ref_scope.borrow();
     for &d in table.scope_defs.get(&defun).map(|v| v.as_slice()).unwrap_or(&[]) {
         let def = &table.defs[d];
