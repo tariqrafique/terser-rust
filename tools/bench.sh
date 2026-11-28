@@ -1,7 +1,8 @@
 #!/bin/bash
-# tools/bench.sh [--runs N] [--opts JSON] [--min] [--excl] [FILE...] : the port (release `bench` example) and the
+# tools/bench.sh [--runs N] [--opts JSON] [--min] [--excl] [--pgo] [FILE...] : the port (release `bench` example) and the
 # terser oracle (`tools/bench.mjs`) on each file, in-process, median of N runs after a warm-up;
 # one row per file with both times, the ratio and the phase medians. No files: the PERF.md set.
+# --pgo: the profile-guided build of `tools/pgo.sh` (run that first) instead of the plain release build.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 ARGS=()
@@ -11,6 +12,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --runs|-n|--opts) ARGS+=("$1" "$2"); shift 2 ;;
     --excl|--min) PORT_ARGS+=("$1"); shift ;;
+    --pgo) PGO=1; shift ;;
     *) FILES+=("$1"); shift ;;
   esac
 done
@@ -23,10 +25,16 @@ if [ ${#FILES[@]} -eq 0 ]; then
     $I/lbc/lightning/inputAddress/inputAddress-BtCRHZvB.js
   )
 fi
-cargo build --release -p terser --example bench 2>&1 | grep -E "^error" -A8
+BENCH=./target/release/examples/bench
+if [ -n "$PGO" ]; then
+  BENCH=./target/pgo/release/examples/bench
+  [ -x $BENCH ] || { echo "no $BENCH: run tools/pgo.sh" >&2; exit 1; }
+else
+  cargo build --release -p terser --example bench 2>&1 | grep -E "^error" -A8
+fi
 OUT=tools/.out
 mkdir -p $OUT
-./target/release/examples/bench --json "${PORT_ARGS[@]}" "${ARGS[@]}" "${FILES[@]}" > $OUT/bench-port.jsonl || exit 1
+$BENCH --json "${PORT_ARGS[@]}" "${ARGS[@]}" "${FILES[@]}" > $OUT/bench-port.jsonl || exit 1
 node tools/bench.mjs --json "${ARGS[@]}" "${FILES[@]}" > $OUT/bench-terser.jsonl || exit 1
 python3 - $OUT/bench-port.jsonl $OUT/bench-terser.jsonl <<'EOF'
 import json, sys, os
