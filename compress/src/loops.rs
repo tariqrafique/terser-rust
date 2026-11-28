@@ -227,6 +227,8 @@ fn if_break(
     let cond = again_cond.take().unwrap();
     let body = std::mem::replace(&mut again_body, eval::empty(span));
     let _ = again_init;
+    // `self.body = ...transform(compressor)` (index.js 1052-1056).
+    cx.transform_body.borrow_mut().insert(body.id());
     // keep: `self.condition = ..; self.body = ..` (index.js 1018-1058).
     Some(eval::edit(span, Data::For { init: init.clone(), cond: Some(cond), step: step.clone(), body }))
 }

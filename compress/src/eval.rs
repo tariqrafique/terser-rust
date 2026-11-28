@@ -125,6 +125,9 @@ fn opt_table(n: &N, cx: &Cx) -> Option<N> {
         Data::Symbol { kind: SymKind::Ref, .. } => return rewrite_global(n, cx),
         // terser `def_optimize(AST_Boolean)`.
         Data::True | Data::False => return fold_bool(n, cx),
+        // terser `def_optimize(AST_Infinity)`: a literal (`1e500`) is never an lhs, and
+        // `keep_infinity` is not read, so it is `1/0`.
+        Data::Infinity => return Some(infinity(n, false)),
         _ => {}
     }
     // terser calls `evaluate` from inside each optimizer. This port still does
@@ -508,7 +511,7 @@ fn inline_symbolref(n: &N, name: &str, cx: &Cx) -> Option<N> {
                 in_loop: cx.in_loop(),
                 reduce_funcs: cx.opts.reduce_funcs,
                 in_computed_key: cx.in_computed_key(),
-                top_retain: cx.opts.top_retain.as_deref(),
+                top_retain: cx.opts.top_retain.as_ref(),
                 copy_flags: &|old, new| cx.copy_flags(old, new),
             },
         ) {
@@ -816,7 +819,13 @@ fn optimize_if(n: &N, cx: &Cx) -> Option<N> {
     };
     match (body_kind, alt_kind) {
         (StmtClass::Empty, StmtClass::Empty) => {
-            return Some(simple_opt(n, Rc::clone(&cond), cx));
+            // new: `self.condition.clone()`, a copy without the optimizer flags, so a later
+            // descend optimizes it.
+            let copy = atom(&cond, cond.data.clone());
+            if let Some(table) = &cx.syms {
+                table.copy_binding(&cond, &copy);
+            }
+            return Some(simple_opt(n, copy, cx));
         }
         (StmtClass::Expr(cons), StmtClass::Expr(alt_expr)) => {
             // terser `def_optimize(AST_If)` builds the conditional and runs
@@ -1872,13 +1881,16 @@ fn reassoc_lazy(n: &N, cx: &Cx) -> Option<N> {
     let Data::Binary { op, left, right } = &n.data else {
         return None;
     };
-    if !matches!(op.as_str(), "&&" | "||" | "??") {
-        return None;
-    }
     let Data::Binary { op: rop, left: rl, right: rr } = &right.data else {
         return None;
     };
     if rop != op {
+        return None;
+    }
+    // x + ("y" + z)  ==>  x + "y" + z
+    // "x" + (y + "z")==>  "x" + y + "z"
+    let lazy = matches!(op.as_str(), "&&" | "||" | "??");
+    if !lazy && !(op == "+" && (is_string(rl) || (is_string(left) && is_string(rr)))) {
         return None;
     }
     // keep: `self.left = make_node(..); self.right = ..; return self.transform(..)`
@@ -1902,7 +1914,7 @@ fn reassoc_lazy(n: &N, cx: &Cx) -> Option<N> {
     let mut cur_left = new_left(Rc::clone(left), Rc::clone(rl));
     let mut cur_right = Rc::clone(rr);
     while let Data::Binary { op: rop, left: rl, right: rr } = &cur_right.data {
-        if rop != op {
+        if rop != op || !lazy && !(is_string(rl) || (is_string(&cur_left) && is_string(rr))) {
             break;
         }
         cur_left = new_left(cur_left, Rc::clone(rl));
