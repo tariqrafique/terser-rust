@@ -1500,7 +1500,10 @@ impl Parser {
 
     fn token_index_of(&self, node: &N) -> Option<usize> {
         let pos = node.start.as_ref()?.pos;
-        self.tz.tokens.iter().position(|t| t.pos == pos)
+        // The token table is sorted by `pos` (see `Tokenizer::index_of_pos`): the first
+        // token at `pos`, comments included, as a linear scan would find.
+        let i = self.tz.tokens.partition_point(|t| t.pos < pos);
+        (i < self.tz.tokens.len() && self.tz.tokens[i].pos == pos).then_some(i)
     }
 
     fn maybe_unary(&mut self, allow_arrows: bool) -> Result<N, ParseError> {
