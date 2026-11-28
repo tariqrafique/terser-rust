@@ -2,7 +2,7 @@
 
 `--set fixture` runs every `test/compress` case with its own options, the way terser's `test/compress.js` does (`harness/lib/compress-runner.mjs`: `Compressor` with `false_by_default`, `figure_out_scope(mangle)`, `mangle_names`, `mangle_properties`, `OutputStream(format)`). The Rust board passes the case's `fixture` JSON (`{compress, mangle, format, parse, rename}`, `compress.defaults: false` written when the test omitted it) to `terser::minify`.
 
-Board at `e0d50d6`: **2109/2671, 562 failing.** No failure is an error on the terser side; the port panics on 3 cases and fails to parse 11 TypeScript ones.
+Board at `e0d50d6`: **2109/2671, 562 failing.** After T2 (`bd10891`, with the branch merged at `3240127`): 2192/2671 (F3 43/43, F4 39/43, F14 moved to F2b). No failure is an error on the terser side; the port panics on 3 cases and fails to parse 11 TypeScript ones.
 
 ## Method
 
