@@ -1740,7 +1740,7 @@ fn call_targets(parent: &N, sym: &N) -> bool {
 /// terser `parent.is_callee_pure(compressor) || has_annotation(parent, _NOINLINE)`,
 /// the annotation half.
 fn is_pure_or_noinline_call(n: &N) -> bool {
-    matches!(n.data, Data::Call { .. }) && n.has_annotation(ast::ANN_PURE | ast::ANN_NOINLINE)
+    matches!(n.data, Data::Call { .. }) && (crate::call::is_callee_pure(n) || n.has_annotation(ast::ANN_NOINLINE))
 }
 
 fn named_recursive(table: &SymTable, func: &N) -> bool {

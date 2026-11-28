@@ -505,8 +505,11 @@ pub(crate) fn may_side_effect(n: &N, cx: &Cx) -> bool {
             extends.as_ref().is_some_and(|e| may_side_effect(e, cx)) || props.iter().any(|p| prop_may_effect(p, cx))
         }
         Data::Spread { expr } | Data::Chain { expr } => may_side_effect(expr, cx),
-        // `AST_Call`: a pure callee or a pure native method leaves the arguments.
-        Data::Call { expr, args, .. } if crate::natives::callee_pure_by_options(n, cx) || (crate::natives::is_call_pure(expr, cx) && !may_side_effect(expr, cx)) => {
+        // `AST_Call`: a pure callee (annotation, `pure_funcs`, or by `unsafe` /
+        // `builtins_pure` / `pure_new`) or a pure native method leaves the arguments.
+        Data::Call { expr, args, .. }
+            if crate::call::is_callee_pure(n) || crate::natives::callee_pure_by_options(n, cx) || (crate::natives::is_call_pure(expr, cx) && !may_side_effect(expr, cx)) =>
+        {
             args.iter().any(|a| may_side_effect(a, cx))
         }
         // `AST_DynamicImport`: `import.source(x)` only compiles the module (its arguments

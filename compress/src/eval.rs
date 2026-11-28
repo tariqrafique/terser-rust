@@ -2119,9 +2119,13 @@ pub(crate) fn has_side(n: &N, cx: &Cx) -> bool {
         Data::Binary { op, left, right } if !is_assign(op) => has_side(left, cx) || has_side(right, cx),
         Data::Seq { exprs } => exprs.iter().any(|e| has_side(e, cx)),
         Data::Cond { cond, cons, alt } => has_side(cond, cx) || has_side(cons, cx) || has_side(alt, cx),
-        Data::Call { expr, args, .. } if crate::natives::callee_pure_by_options(n, cx) || (crate::natives::is_call_pure(expr, cx) && !has_side(expr, cx)) => {
+        // `AST_Call`: a pure callee or a pure native method leaves its arguments' effects.
+        Data::Call { expr, args, .. }
+            if crate::call::is_callee_pure(n) || crate::natives::callee_pure_by_options(n, cx) || (crate::natives::is_call_pure(expr, cx) && !has_side(expr, cx)) =>
+        {
             args.iter().any(|a| has_side(a, cx))
         }
+        Data::Spread { expr } => has_side(expr, cx),
         _ => true,
     }
 }
