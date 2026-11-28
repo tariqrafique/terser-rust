@@ -106,7 +106,8 @@ struct Analyzer<'a> {
     label_events: Vec<LabelEvent<'a>>,
     rename_events: Vec<RenameEvent<'a>>,
     label_refs: HashMap<usize, usize>,
-    refs: Vec<(&'a N, u32)>,
+    /// References in tree order: the node, its name and kind, the scope it is in.
+    refs: Vec<(&'a N, &'a str, SymKind, u32)>,
     error: Option<ScopeError>,
     privates: Vec<&'a str>,
     private_set: FxSet<&'a str>,
@@ -140,6 +141,11 @@ struct Analyzer<'a> {
     children_parent_is_scope: bool,
     /// `finish_enclosed` ran: `enclosed` lists are sets and closed over the parents.
     enclosed_done: bool,
+    /// `next_mangled`'s view of one scope's `enclosed`: the scope, how often it was asked
+    /// in a row, and (once built) the names its definitions print with, packed.
+    taken_scope: usize,
+    taken_asked: u32,
+    taken: Option<FxSet<u128>>,
     /// One symbol node was bound to two definitions (a node placed twice in the tree):
     /// the per-definition `uses` do not say which name each place prints.
     rebound: bool,
@@ -486,6 +492,9 @@ impl<'a> Analyzer<'a> {
             cache_values: HashSet::new(),
             forced_globals: FxSet::default(),
             enclosed_done: false,
+            taken_scope: usize::MAX,
+            taken_asked: 0,
+            taken: None,
             rebound: false,
         }
     }
@@ -1153,7 +1162,7 @@ impl<'a> Analyzer<'a> {
 
     fn see_symbol(&mut self, n: &'a N, kind: SymKind, name: &'a str) {
         match kind {
-            SymKind::Ref | SymKind::Export => self.refs.push((n, self.cur as u32)),
+            SymKind::Ref | SymKind::Export => self.refs.push((n, name, kind, self.cur as u32)),
             SymKind::Label => self.label_nodes.push(n),
             SymKind::LabelRef => self.refs_label(n),
             SymKind::Var | SymKind::Let | SymKind::Const | SymKind::Using | SymKind::Funarg | SymKind::Catch | SymKind::Import => {
@@ -1206,7 +1215,7 @@ impl<'a> Analyzer<'a> {
         let nscopes = self.scopes.len();
         // References grouped by scope.
         let mut first = vec![0u32; nscopes + 1];
-        for (_, scope) in &refs {
+        for (_, _, _, scope) in &refs {
             first[*scope as usize + 1] += 1;
         }
         for i in 0..nscopes {
@@ -1214,7 +1223,7 @@ impl<'a> Analyzer<'a> {
         }
         let mut fill = first.clone();
         let mut by_scope = vec![0u32; refs.len()];
-        for (i, (_, scope)) in refs.iter().enumerate() {
+        for (i, (_, _, _, scope)) in refs.iter().enumerate() {
             let at = &mut fill[*scope as usize];
             by_scope[*at as usize] = i as u32;
             *at += 1;
@@ -1250,21 +1259,16 @@ impl<'a> Analyzer<'a> {
                     continue;
                 }
                 for &i in &by_scope[first[s] as usize..first[s + 1] as usize] {
-                    if let Data::Symbol { name, .. } = &refs[i as usize].0.data {
-                        if let Some(&id) = bound.get(name.as_str()) {
-                            found[i as usize] = id;
-                        }
+                    if let Some(&id) = bound.get(refs[i as usize].1) {
+                        found[i as usize] = id;
                     }
                 }
             }
         }
         let keep_ref_scope = self.opts.ie8 || self.opts.safari10;
-        for (i, (n, scope)) in refs.iter().enumerate() {
+        for (i, (n, name, kind, scope)) in refs.iter().enumerate() {
             let scope = *scope as usize;
-            if let Data::Symbol { name, kind, .. } = &n.data {
-                if *kind == SymKind::LabelRef || *kind == SymKind::Label {
-                    continue;
-                }
+            {
                 let ptr = Rc::as_ptr(*n) as usize;
                 if keep_ref_scope {
                     self.ref_scope.insert(ptr, scope);
@@ -1275,7 +1279,7 @@ impl<'a> Analyzer<'a> {
                     Some(found[i] as usize)
                 } else {
                     // An undeclared global an earlier reference put in the toplevel's `vars`.
-                    self.scopes[0].vars.get(name.as_str()).copied()
+                    self.scopes[0].vars.get(name).copied()
                 };
                 if let Some(id) = found {
                     self.bind(ptr, id);
@@ -1540,12 +1544,15 @@ impl<'a> Analyzer<'a> {
             let global = self.defs[id].global;
             if let Some(cached) = cache.as_ref().filter(|_| global).and_then(|c| c.get(self.defs[id].name())) {
                 self.defs[id].mangled = Some(cached.clone());
+                self.taken_scope = usize::MAX;
                 continue;
             }
             if self.defs[id].mangled.is_some() || self.unmangleable(id) {
                 continue;
             }
             let name = if let Some(redef) = self.redefined_catch(id) {
+                // A name that no scope counter handed out.
+                self.taken_scope = usize::MAX;
                 self.defs[redef].mangled.clone().unwrap_or_else(|| self.defs[redef].name().to_string())
             } else {
                 let mut scope = self.defs[id].scope;
@@ -1589,6 +1596,60 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// terser `next_mangled`'s test: a definition in `scope.enclosed` prints as `m` (its
+    /// mangled name, or its own name when it is not mangled).
+    ///
+    /// The definitions of one scope are mangled in a row, each asking this of the same
+    /// `enclosed`. After two scans the names are put in a set. The set stays right while only
+    /// this scope's counter hands out names: a name it gave is never asked about again, and
+    /// any other way a definition gets its name resets `taken_scope`.
+    fn name_taken(&mut self, scope: usize, m: &str) -> bool {
+        if self.taken_scope != scope {
+            self.taken_scope = scope;
+            self.taken_asked = 0;
+            self.taken = None;
+        }
+        let packed = pack_name(m);
+        if let (Some(set), Some(key)) = (&self.taken, packed) {
+            let hit = set.contains(&key);
+            debug_assert_eq!(hit, self.name_taken_scan(scope, m), "next_mangled: the name set of scope {scope} is stale for {m}");
+            return hit;
+        }
+        self.taken_asked += 1;
+        if self.taken.is_none() && self.taken_asked > 2 && packed.is_some() {
+            let mut set = FxSet::default();
+            for id in &self.scopes[scope].enclosed {
+                let d = &self.defs[*id];
+                let name = match &d.mangled {
+                    Some(mangled) => mangled.as_str(),
+                    None if self.unmangleable(*id) => d.name(),
+                    None => continue,
+                };
+                // A longer name is never a candidate that is looked up in the set.
+                if let Some(key) = pack_name(name) {
+                    set.insert(key);
+                }
+            }
+            let hit = packed.is_some_and(|key| set.contains(&key));
+            self.taken = Some(set);
+            return hit;
+        }
+        self.name_taken_scan(scope, m)
+    }
+
+    fn name_taken_scan(&self, scope: usize, m: &str) -> bool {
+        self.scopes[scope].enclosed.iter().any(|id| {
+            let d = &self.defs[*id];
+            if let Some(mangled) = &d.mangled {
+                mangled == m
+            } else if self.unmangleable(*id) {
+                d.name() == m
+            } else {
+                false
+            }
+        })
+    }
+
     fn next_mangled(&mut self, mut scope: usize, freq: &NameGen) -> String {
         if self.scopes[scope].block {
             let fs = self.scopes[scope].fn_scope;
@@ -1602,21 +1663,24 @@ impl<'a> Analyzer<'a> {
             if is_reserved(&m) || self.reserved(&m) || self.unmangleable_names.contains(&m) {
                 continue;
             }
-            let hit = self.scopes[scope].enclosed.iter().any(|id| {
-                let d = &self.defs[*id];
-                if let Some(mangled) = &d.mangled {
-                    mangled == &m
-                } else if self.unmangleable(*id) {
-                    d.name() == m
-                } else {
-                    false
-                }
-            });
-            if !hit {
+            if !self.name_taken(scope, &m) {
                 return m;
             }
         }
     }
+}
+
+/// A name of at most 15 bytes as one integer (the length, then the bytes).
+fn pack_name(name: &str) -> Option<u128> {
+    let b = name.as_bytes();
+    if b.len() > 15 {
+        return None;
+    }
+    let mut v = b.len() as u128;
+    for &c in b {
+        v = (v << 8) | c as u128;
+    }
+    Some(v)
 }
 
 fn binding_scope_kind(n: &N) -> Option<SymKind> {

@@ -2763,6 +2763,32 @@ fn encode_string(opts: &OutputOptions, units: &[u16], quote: Option<char>) -> St
     inline_script_escape(&ret)
 }
 
+/// Whether [`inline_script_escape`] could change a string with this content: it holds
+/// `<!--`, `-->`, or `</` before what may start `script` (an `s` in either case, or a
+/// non-ASCII character the case-insensitive match may fold to one).
+fn needs_inline_script_escape(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut at = 0;
+    while let Some(i) = s[at..].find('<') {
+        let i = at + i;
+        match bytes.get(i + 1) {
+            Some(b'/') => {
+                if bytes.get(i + 2).is_some_and(|&b| b == b's' || b == b'S' || b >= 0x80) {
+                    return true;
+                }
+            }
+            Some(b'!') => {
+                if bytes.get(i + 2) == Some(&b'-') && bytes.get(i + 3) == Some(&b'-') {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        at = i + 1;
+    }
+    s.contains("-->")
+}
+
 /// The `inline_script` rewrites of `encode_string`.
 fn inline_script_escape(ret: &str) -> String {
     static SCRIPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -2873,7 +2899,7 @@ fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut Stri
         out.push_str(&s[run..]);
     }
     out.push(q as char);
-    if opts.inline_script && (bytes.contains(&b'<') || bytes.contains(&b'>')) {
+    if opts.inline_script && needs_inline_script_escape(s) {
         let fixed = inline_script_escape(&out[begin..]);
         out.truncate(begin);
         out.push_str(&fixed);

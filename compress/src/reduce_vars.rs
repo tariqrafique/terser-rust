@@ -6,7 +6,7 @@
 //! `lib/compress/inline.js`: constants, and a single-use lambda or class.
 
 use ast::{Data, FuncKind, Key, N, Node, SymKind};
-use std::collections::HashMap;
+use ast::fx::{FxMap as HashMap, FxSet};
 use std::rc::Rc;
 
 use crate::syms::{self, SingleUse, SymbolDef, SymTable};
@@ -31,7 +31,7 @@ struct Tw<'a> {
     null_safe: HashMap<usize, (usize, u64)>,
     /// terser `def.fixed === undefined`: reset from an `init` that is `undefined` (a
     /// parameter, an import) and not written or read since. `fixed` is `None` then.
-    undef: std::collections::HashSet<usize>,
+    undef: FxSet<usize>,
     /// A generation number per `safe` frame, unique over the walk.
     gens: Vec<u64>,
     next_gen: u64,
@@ -44,12 +44,12 @@ pub fn analyze(table: &mut SymTable, root: &N, env: &Env) {
     let mut tw = Tw {
         table,
         env,
-        safe: vec![HashMap::new()],
+        safe: vec![HashMap::default()],
         in_loop: 0,
         in_try: 0,
-        loop_ids: HashMap::new(),
-        null_safe: HashMap::new(),
-        undef: std::collections::HashSet::new(),
+        loop_ids: HashMap::default(),
+        null_safe: HashMap::default(),
+        undef: FxSet::default(),
         gens: vec![0],
         next_gen: 1,
         parents: Vec::new(),
@@ -802,7 +802,7 @@ fn reset_block_variables(tw: &mut Tw, scope: usize) {
 
 /// terser `reduce-vars.js` `push`.
 fn push(tw: &mut Tw) {
-    tw.safe.push(HashMap::new());
+    tw.safe.push(HashMap::default());
     tw.gens.push(tw.next_gen);
     tw.next_gen += 1;
 }
@@ -1369,20 +1369,23 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
     }
     let mut defuns = Vec::new();
     collect(parent, true, &mut defuns);
-    let mut defun_deps: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut defun_deps: HashMap<usize, Vec<usize>> = HashMap::default();
     let mut deps: Vec<(usize, Vec<usize>)> = Vec::new();
-    let mut symbols_of_interest: std::collections::HashSet<usize> = std::collections::HashSet::new();
-    let mut defuns_of_interest: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    // Position of each function in `deps`.
+    let mut dep_at: HashMap<usize, usize> = HashMap::default();
+    let mut symbols_of_interest: FxSet<usize> = FxSet::default();
+    let mut defuns_of_interest: FxSet<usize> = FxSet::default();
     for defun in &defuns {
         let Data::Func { name: Some(fname), .. } = &defun.data else { continue };
         let Some(fname_def) = tw.table.def_of(fname) else { continue };
         // `defun.enclosed`: definitions read inside the function and declared
         // outside it (in `parent`'s function scope, after the filter below).
         let mut enclosed: Vec<usize> = Vec::new();
+        let mut seen: FxSet<usize> = FxSet::default();
         ast::walk(defun, &mut |c| {
             if let Data::Symbol { kind: SymKind::Ref, .. } = &c.data {
                 if let Some(id) = tw.table.def_of(c) {
-                    if !enclosed.contains(&id) {
+                    if seen.insert(id) {
                         enclosed.push(id);
                     }
                 }
@@ -1408,9 +1411,12 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
             enclosing_defs.push(id);
         }
         if !enclosing_defs.is_empty() {
-            match deps.iter_mut().find(|(k, _)| *k == fname_def) {
-                Some(entry) => entry.1 = enclosing_defs,
-                None => deps.push((fname_def, enclosing_defs)),
+            match dep_at.get(&fname_def) {
+                Some(&at) => deps[at].1 = enclosing_defs,
+                None => {
+                    dep_at.insert(fname_def, deps.len());
+                    deps.push((fname_def, enclosing_defs));
+                }
             }
             defuns_of_interest.insert(fname_def);
             symbols_of_interest.insert(fname_def);
@@ -1423,10 +1429,12 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
     // interest and first (non-recursive) reads of the functions of interest.
     struct Order<'a> {
         table: &'a SymTable,
-        symbols: &'a std::collections::HashSet<usize>,
-        defuns: &'a std::collections::HashSet<usize>,
+        symbols: &'a FxSet<usize>,
+        defuns: &'a FxSet<usize>,
         index: usize,
         first_read: Vec<(usize, usize)>,
+        /// Position of each function in `first_read`.
+        read_at: HashMap<usize, usize>,
         last_write: HashMap<usize, usize>,
         stack: Vec<N>,
     }
@@ -1454,9 +1462,10 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
                     }
                 }
                 if o.defuns.contains(&id)
-                    && !o.first_read.iter().any(|(k, _)| *k == id)
+                    && !o.read_at.contains_key(&id)
                     && !o.stack.iter().any(|p| name_defines(o.table, p, id, &o.table.defs[id].name))
                 {
+                    o.read_at.insert(id, o.first_read.len());
                     o.first_read.push((id, o.index));
                 }
             }
@@ -1471,19 +1480,25 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         defuns: &defuns_of_interest,
         index: 1,
         first_read: Vec::new(),
-        last_write: HashMap::new(),
+        read_at: HashMap::default(),
+        last_write: HashMap::default(),
         stack: Vec::new(),
     };
     visit(parent, &mut order);
-    let Order { mut first_read, last_write, .. } = order;
+    let Order { mut first_read, mut read_at, last_write, .. } = order;
     // Move each function's first read as early as the reads of the functions
     // that call it (a `Map` iterated while it grows).
     let mut i = 0;
     while i < first_read.len() {
         let (defun, defun_first_read) = first_read[i];
+        let Some(first) = defun_deps.get(&defun) else {
+            i += 1;
+            continue;
+        };
         let mut queue: Vec<usize> = Vec::new();
-        for &d in defun_deps.get(&defun).into_iter().flatten() {
-            if !queue.contains(&d) {
+        let mut queued: FxSet<usize> = FxSet::default();
+        for &d in first {
+            if queued.insert(d) {
                 queue.push(d);
             }
         }
@@ -1491,17 +1506,17 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         while q < queue.len() {
             let enclosed_defun = queue[q];
             q += 1;
-            let pos = first_read.iter().position(|(k, _)| *k == enclosed_defun);
-            if let Some(p) = pos {
+            if let Some(&p) = read_at.get(&enclosed_defun) {
                 if first_read[p].1 < defun_first_read {
                     continue;
                 }
                 first_read[p].1 = defun_first_read;
             } else {
+                read_at.insert(enclosed_defun, first_read.len());
                 first_read.push((enclosed_defun, defun_first_read));
             }
             for &d in defun_deps.get(&enclosed_defun).into_iter().flatten() {
-                if !queue.contains(&d) {
+                if queued.insert(d) {
                     queue.push(d);
                 }
             }
@@ -1509,7 +1524,7 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         i += 1;
     }
     for (defun, defs) in deps {
-        let Some(&(_, defun_first_read)) = first_read.iter().find(|(k, _)| *k == defun) else { continue };
+        let Some(&(_, defun_first_read)) = read_at.get(&defun).map(|&p| &first_read[p]) else { continue };
         for id in defs {
             let d = &mut tw.table.defs[id];
             if d.fixed.is_none() && !d.fixed_null && !tw.undef.contains(&id) {
@@ -1915,8 +1930,8 @@ fn scope_encloses_conflict(table: &SymTable, nearest: usize, func: &N) -> bool {
 
 /// Scope ids of the scope nodes inside `func` by position. An inlined copy
 /// keeps its original scope id, whose parent chain does not pass through `func`.
-fn nested_scopes(func: &N, table: &SymTable) -> std::collections::HashSet<usize> {
-    let mut nested = std::collections::HashSet::new();
+fn nested_scopes(func: &N, table: &SymTable) -> FxSet<usize> {
+    let mut nested = FxSet::default();
     each_node(func, &mut |node| {
         if let Some(sc) = table.scope_of(node) {
             nested.insert(sc);
@@ -1950,7 +1965,7 @@ fn count_clone_refs(table: &SymTable, func: &N) {
 fn note_fresh_defs(table: &SymTable, func: &N, copy: &N) {
     let Some(func_scope) = table.scope_of(func) else { return };
     let nested = nested_scopes(func, table);
-    let mut refs: HashMap<usize, usize> = HashMap::new();
+    let mut refs: HashMap<usize, usize> = HashMap::default();
     let mut decls: Vec<(ast::NodeId, usize)> = Vec::new();
     each_node(copy, &mut |node| {
         let Data::Symbol { kind, .. } = &node.data else { return };
@@ -1976,7 +1991,7 @@ fn note_fresh_defs(table: &SymTable, func: &N, copy: &N) {
 /// A copy of such a scope inlined into `func` (its `t` refs keep the callee's
 /// definition) counts too: terser's `enclosed` of `func` is the one
 /// `figure_out_scope` computed, which never saw that definition.
-fn injected_var(table: &SymTable, scopes: &std::collections::HashSet<usize>, name: &str) -> bool {
+fn injected_var(table: &SymTable, scopes: &FxSet<usize>, name: &str) -> bool {
     let injected = table.injected_vars.borrow();
     scopes.iter().any(|sc| injected.get(sc).is_some_and(|names| names.contains(name)))
 }
@@ -1985,7 +2000,7 @@ fn injected_var(table: &SymTable, scopes: &std::collections::HashSet<usize>, nam
 /// in it by position (an inlined copy keeps its scope ids; a block in it the
 /// optimizer rebuilt has no scope node of its own any more, but its
 /// definitions still chain up to the copy's function).
-fn defined_inside(table: &SymTable, def_id: usize, func_scope: usize, nested: &std::collections::HashSet<usize>) -> bool {
+fn defined_inside(table: &SymTable, def_id: usize, func_scope: usize, nested: &FxSet<usize>) -> bool {
     let mut scope = table.defs[def_id].scope;
     loop {
         if scope == func_scope || nested.contains(&scope) {

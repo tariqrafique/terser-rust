@@ -27,17 +27,66 @@ pub(crate) fn drop_unused_cx(root: &N, toplevel_vars: bool, toplevel_funcs: bool
 }
 
 fn drop_unused_in(root: &N, toplevel_vars: bool, toplevel_funcs: bool, strict: bool, cx: Option<&crate::Cx>) -> N {
-    // `if (self.pinned()) return`: a direct `eval` or a `with` anywhere inside.
-    if pinned(root) {
+    let table = ast::prof::time("compress.drop_unused.scope", || syms::bind_defs(root, strict));
+    // `if (self.pinned()) return`: a direct `eval` or a `with` anywhere inside, which the
+    // bind marks on every enclosing scope up to the root.
+    debug_assert_eq!(table.scope_pinned.first().copied().unwrap_or(false), pinned(root));
+    if table.scope_pinned.first().copied().unwrap_or(false) {
         return Rc::clone(root);
     }
-    let table = ast::prof::time("compress.drop_unused.scope", || syms::bind_strict(root, strict));
     let saved = NESTED.with(|d| d.replace(0));
     let saved_root = ROOT.with(|r| r.replace(ptr(root)));
+    let saved_defs = BLOCK_DEFS.with(|b| b.replace(block_defs(&table)));
+    let saved_dirty = BLOCK_DIRTY.with(|d| d.replace(0));
     let out = scope(root, &table, toplevel_vars, toplevel_funcs, cx);
     NESTED.with(|d| d.set(saved));
     ROOT.with(|r| r.set(saved_root));
+    BLOCK_DEFS.with(|b| *b.borrow_mut() = saved_defs);
+    BLOCK_DIRTY.with(|d| d.set(saved_dirty));
     out
+}
+
+/// For each scope: whether a declared definition lives in it or in a block scope below it
+/// (up to the next function). Only such a block has names of its own to drop.
+fn block_defs(table: &SymTable) -> Vec<bool> {
+    let mut marks = vec![false; table.scope_parent.len()];
+    for d in &table.defs {
+        if d.undeclared {
+            continue;
+        }
+        let mut s = d.scope;
+        while s < marks.len() && !marks[s] && table.fn_of.get(s).copied() != Some(s) {
+            marks[s] = true;
+            match table.scope_parent[s] {
+                Some(p) => s = p,
+                None => break,
+            }
+        }
+    }
+    marks
+}
+
+/// What the passes change in a block whatever its names: a block statement in a list that
+/// can be spliced into it, a definition without a value after one with (they are
+/// reordered), an empty object pattern (dropped under `pure_getters`).
+fn block_pass_trigger(n: &N) -> bool {
+    match &n.data {
+        Data::Block { body } | Data::Case { body, .. } | Data::Default { body } => {
+            body.iter().any(|s| matches!(&s.data, Data::Block { body } if body.iter().all(evictable)))
+        }
+        Data::Defs { defs, .. } => {
+            let mut valued = false;
+            defs.iter().any(|d| match &d.data {
+                Data::VarDef { name, value } => {
+                    let hit = (value.is_none() && valued) || matches!(&name.data, Data::Destructuring { array: false, names } if names.is_empty());
+                    valued |= value.is_some();
+                    hit
+                }
+                _ => false,
+            })
+        }
+        _ => false,
+    }
 }
 
 /// terser `def.value.drop_side_effect_free(compressor)`. Outside a compress pass the
@@ -55,6 +104,12 @@ thread_local! {
     /// their uses counted, their declarations are left for their own call.
     static NESTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static ROOT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// `block_defs` of the bind `drop_unused_in` runs on.
+    static BLOCK_DEFS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Counts what makes a block's own pass necessary (`block_pass_trigger`, a pass that
+    /// ran, a statement the scope walk changed): a block the count did not move under, and
+    /// without definitions, is left alone.
+    static BLOCK_DIRTY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// The toplevel definitions `top_retain` keeps, for the toplevel's `passes`.
     static RETAINED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
     /// `in_use_ids` of the last `passes` run, for the root lambda's own parameters.
@@ -104,6 +159,9 @@ fn nested() -> bool {
 }
 
 fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<&crate::Cx>) -> N {
+    if matches!(n.data, Data::Block { .. } | Data::Case { .. } | Data::Default { .. } | Data::Defs { .. }) && !nested() && block_pass_trigger(n) {
+        BLOCK_DIRTY.with(|d| d.set(d.get().wrapping_add(1)));
+    }
     match &n.data {
         Data::Toplevel { body: original } => {
             let body = map_same(original, |s| scope(s, table, true, true, cx));
@@ -202,11 +260,26 @@ fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<
             }
         }
         Data::Block { body: original } => {
+            // The count before this block's own trigger (counted at entry).
+            let dirty = |before: u32| BLOCK_DIRTY.with(|d| d.get()) != before;
+            let before = BLOCK_DIRTY.with(|d| d.get()).wrapping_sub(u32::from(!nested() && block_pass_trigger(n)));
             let mapped = map_same(original, |s| scope(s, table, drop_vars, drop_funcs, cx));
-            let body: Option<Vec<N>> = if let (Some(_), false) = (table.scope_of(n).as_ref(), nested()) {
-                let stmts: &[N] = mapped.as_deref().unwrap_or(original);
-                let out = passes(stmts, original, &[], table, table.scope_of(n).as_ref().copied(), true, drop_funcs, false, cx);
-                (!same_list(&out, original)).then_some(out)
+            let body: Option<Vec<N>> = if let (Some(id), false) = (table.scope_of(n), nested()) {
+                // Nothing for the passes to do: no name of this block (or of a loop in
+                // it) to drop, and none of the rewrites that need no name.
+                let idle = mapped.is_none() && !dirty(before) && !BLOCK_DEFS.with(|b| b.borrow().get(id).copied().unwrap_or(true));
+                if idle && !cfg!(debug_assertions) {
+                    None
+                } else {
+                    let stmts: &[N] = mapped.as_deref().unwrap_or(original);
+                    let out = passes(stmts, original, &[], table, Some(id), true, drop_funcs, false, cx);
+                    let changed = !same_list(&out, original);
+                    debug_assert!(!(idle && changed), "drop_unused: a block pass that was to be skipped changed the block");
+                    if !idle {
+                        BLOCK_DIRTY.with(|d| d.set(d.get().wrapping_add(1)));
+                    }
+                    changed.then_some(out)
+                }
             } else {
                 mapped
             };
@@ -259,10 +332,9 @@ struct Use<'a> {
 /// `lambdas`: `stmts` is the body of the scope itself (not a block in it), whose lambdas
 /// have their parameters trimmed (du 262-285).
 fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id: Option<usize>, drop_vars: bool, drop_funcs: bool, lambdas: bool, cx: Option<&crate::Cx>) -> Vec<N> {
-    // `self.pinned()`: `with` keeps every name.
-    if contains_with(stmts) {
-        return stmts.to_vec();
-    }
+    // `self.pinned()`: `drop_unused_in` returned before any scope walk for a root holding a
+    // `with`, so there is none under `stmts`.
+    debug_assert!(!contains_with(stmts));
     let mut u = Use {
         strict: Default::default(),
         nested: Default::default(),
@@ -353,7 +425,15 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
     }
     LAST_IN_USE.with(|l| *l.borrow_mut() = u.in_use.clone());
     if lambdas {
-        out = out.iter().map(|s| trim_iifes(s, table, &u.in_use, keep_fargs())).collect();
+        let keep = keep_fargs();
+        // With `keep_fargs` only an IIFE is trimmed, and there is none (nor an assignment
+        // that leaves one as it is dropped) without a call of something other than a name.
+        let idle = keep && !table.odd_callee;
+        if !idle || cfg!(debug_assertions) {
+            let trimmed: Vec<N> = out.iter().map(|s| trim_iifes(s, table, &u.in_use, keep)).collect();
+            debug_assert!(!idle || same_list(&trimmed, &out), "drop_unused: trim_iifes changed a scope without an odd callee");
+            out = trimmed;
+        }
     }
     out
 }
