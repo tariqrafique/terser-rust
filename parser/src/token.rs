@@ -179,8 +179,7 @@ impl JsCh {
         String::from_utf16_lossy(&self.units[..self.len as usize])
     }
     fn eq(self, s: &str) -> bool {
-        let enc: Vec<u16> = s.encode_utf16().collect();
-        enc.as_slice() == &self.units[..self.len as usize]
+        s.encode_utf16().eq(self.units[..self.len as usize].iter().copied())
     }
     fn is_u(self, u: u16) -> bool {
         self.len == 1 && self.units[0] == u
@@ -735,9 +734,7 @@ impl Tokenizer {
     }
 
     fn looking_at(&self, s: &str) -> bool {
-        let enc: Vec<u16> = s.encode_utf16().collect();
-        let end = self.pos + enc.len();
-        end <= self.text.len() && self.text[self.pos..end] == enc[..]
+        self.looking_at_from(self.pos, s)
     }
 
     fn find_eol(&self) -> Option<usize> {
@@ -940,9 +937,17 @@ impl Tokenizer {
     }
 
     fn looking_at_from(&self, pos: usize, s: &str) -> bool {
-        let enc: Vec<u16> = s.encode_utf16().collect();
-        let end = pos + enc.len();
-        end <= self.text.len() && self.text[pos..end] == enc[..]
+        if pos > self.text.len() {
+            return false;
+        }
+        let mut i = pos;
+        for u in s.encode_utf16() {
+            if self.text.get(i) != Some(&u) {
+                return false;
+            }
+            i += 1;
+        }
+        true
     }
 
     fn starts_with_kw_rel(&self, pos: usize) -> bool {
