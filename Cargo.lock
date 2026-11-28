@@ -35,7 +35,9 @@ name = "codegen"
 version = "0.1.0"
 dependencies = [
  "ast",
+ "regex",
  "ryu",
+ "serde_json",
  "unicode-ident",
 ]
 
