@@ -26,6 +26,16 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 3
 
+# The measured build (`tools/bench.sh`, `rollup-check.py`): one codegen unit and LTO across
+# the crates, since the hot paths (child visitors, `Rc` clones and drops, the allocator shim)
+# cross crate boundaries constantly; no unwinding tables, as nothing built with this profile
+# catches a panic (the harness, which does, is built with `fast`). About 6% fewer
+# instructions than the default release profile, for a build twice as long.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
 [profile.fast]
 inherits = "dev"
 debug = "line-tables-only"
