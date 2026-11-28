@@ -1538,7 +1538,11 @@ fn immediate_abort(n: &N, parent: Option<&N>, st: &Scan<'_>) -> bool {
         } else {
             false
         }
-    }) || (!st.replace_all
+    }) || (matches!(n.data, Data::Symbol { kind: SymKind::Ref, .. })
+        // terser `node instanceof AST_SymbolRef && parent instanceof AST_Call
+        // && has_annotation(parent, _NOINLINE)`.
+        && parent.is_some_and(|p| matches!(p.data, Data::Call { .. }) && p.has_annotation(ast::ANN_NOINLINE)))
+        || (!st.replace_all
         && ref_name(n).is_some_and(|name| {
             !is_declared(n, name, st.declared) && !pure_global(name) && !(st.block_only && INJECTED.with(|i| i.borrow().contains_key(name)))
         }))
