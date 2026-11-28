@@ -405,13 +405,25 @@ fn uses_are_props(scope: &N, table: &SymTable, id: usize, keys: &HashSet<String>
     !bad
 }
 
-/// terser `get_simple_key` of a `[]` property, as `String(key)`.
-fn sub_key(prop: &N) -> Option<String> {
+/// terser `get_simple_key` of a `[]` property, as `String(key)`: an `AST_Constant`'s
+/// value (`NaN`, `Infinity`, `true`, `null`, ...), `undefined` for `void` of a constant.
+/// Any other key (`String` of a node) names no property.
+pub(crate) fn sub_key(prop: &N) -> Option<String> {
+    let constant = |n: &N| {
+        matches!(
+            n.data,
+            Data::String { .. } | Data::Number { .. } | Data::BigInt { .. } | Data::RegExp { .. } | Data::True | Data::False | Data::Null | Data::Infinity
+        )
+    };
     match &prop.data {
         Data::String { value, .. } => Some(value.clone()),
-        Data::Number { value, .. } if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e21 && !(*value == 0.0 && value.is_sign_negative()) => {
-            Some(format!("{}", *value as i64))
-        }
+        Data::Number { value, .. } => Some(crate::eval::js_num_tostring(*value)),
+        Data::BigInt { value } => Some(value.clone()),
+        Data::True => Some("true".into()),
+        Data::False => Some("false".into()),
+        Data::Null => Some("null".into()),
+        Data::Infinity => Some("Infinity".into()),
+        Data::Unary { op, expr, .. } if op == "void" && constant(expr) => Some("undefined".into()),
         _ => None,
     }
 }
