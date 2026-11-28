@@ -662,7 +662,10 @@ fn rewrite_stmt(n: &N, table: &SymTable, u: &Use, scope_id: Option<usize>, drop_
             }
             let is_sym = matches!(name.data, Data::Symbol { .. });
             let id = owned(table, u, name, scope_id);
-            let in_use = !drop_vars || !is_sym || id.is_none_or(|id| u.in_use.contains(&id));
+            // du 330: an empty object pattern is unused when `pure_getters` is `true`.
+            let empty_pattern = matches!(&name.data, Data::Destructuring { array: false, names } if names.is_empty())
+                && u.cx.is_some_and(|cx| cx.opts.pure_getters == crate::PureGetters::On);
+            let in_use = !drop_vars || (!is_sym && !empty_pattern) || (is_sym && id.is_none_or(|id| u.in_use.contains(&id)));
             if in_use {
                 // du 334: an initializer a later write overwrites before any read.
                 let value2 = match (value2, id) {

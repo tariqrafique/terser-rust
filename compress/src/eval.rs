@@ -189,8 +189,78 @@ fn opt_table(n: &N, cx: &Cx) -> Option<N> {
         Data::Defs { .. } => optimize_defs(n),
         // terser `def_optimize(AST_LabeledStatement)`.
         Data::Labeled { .. } => crate::loops::optimize_labeled(n, cx),
+        // terser `def_optimize(AST_Destructuring)`.
+        Data::Destructuring { .. } => optimize_destructuring(n, cx),
         _ => None,
     }
+}
+
+/// terser `def_optimize(AST_Destructuring)`: with `pure_getters: true` and `unused`,
+/// an object pattern drops the `key: name` entries whose binding nothing reads
+/// (not in an `export` declaration, nor before a rest element).
+fn optimize_destructuring(n: &N, cx: &Cx) -> Option<N> {
+    let Data::Destructuring { array: false, names } = &n.data else { return None };
+    if cx.opts.pure_getters != crate::PureGetters::On || !cx.opts.unused {
+        return None;
+    }
+    if names.last().is_some_and(|l| matches!(l.data, Data::Spread { .. })) || destructuring_export_decl(cx) {
+        return None;
+    }
+    let table = cx.syms.as_ref()?;
+    let keep: Vec<N> = names
+        .iter()
+        .filter(|elem| {
+            let Data::Prop { method: None, key: Key::Static { .. }, value, .. } = &elem.data else { return true };
+            let Data::Symbol { kind, .. } = &value.data else { return true };
+            if matches!(kind, SymKind::Ref) {
+                return true;
+            }
+            let Some(id) = table.def_of(value) else { return true };
+            should_retain(&table.defs[id], cx)
+        })
+        .cloned()
+        .collect();
+    if keep.len() == names.len() {
+        return None;
+    }
+    Some(n.rebuild(Data::Destructuring { array: false, names: keep }))
+}
+
+/// `is_destructuring_export_decl`: `[Destructuring...] VarDef, Const|Let|Var, Export`.
+fn destructuring_export_decl(cx: &Cx) -> bool {
+    let mut stage = 0;
+    for parent in cx.parents.iter().rev().skip(1) {
+        if stage == 3 {
+            return true;
+        }
+        if stage == 0 && matches!(parent.data, Data::Destructuring { .. }) {
+            continue;
+        }
+        let ok = match stage {
+            0 => matches!(parent.data, Data::VarDef { .. }),
+            1 => matches!(parent.data, Data::Defs { kind: ast::DefKind::Const | ast::DefKind::Let | ast::DefKind::Var, .. }),
+            _ => matches!(parent.data, Data::Export { .. }),
+        };
+        if !ok {
+            return false;
+        }
+        stage += 1;
+    }
+    stage == 3
+}
+
+/// `should_retain` in `def_optimize(AST_Destructuring)`.
+fn should_retain(def: &crate::syms::SymbolDef, cx: &Cx) -> bool {
+    if def.ref_count() > 0 {
+        return true;
+    }
+    if !def.global {
+        return false;
+    }
+    if cx.opts.toplevel_vars {
+        return cx.opts.top_retain.as_ref().is_some_and(|t| t.retains(&def.name));
+    }
+    true
 }
 
 fn optimize_simple(n: &N, cx: &Cx) -> Option<N> {
