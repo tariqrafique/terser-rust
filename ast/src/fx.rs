@@ -65,3 +65,6 @@ impl Hasher for FxHasher {
 pub type FxBuild = BuildHasherDefault<FxHasher>;
 pub type FxMap<K, V> = HashMap<K, V, FxBuild>;
 pub type FxSet<K> = HashSet<K, FxBuild>;
+/// The same types under the names the compressor imports them by.
+pub type FxHashMap<K, V> = FxMap<K, V>;
+pub type FxHashSet<K> = FxSet<K>;

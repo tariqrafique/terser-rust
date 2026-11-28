@@ -11,7 +11,7 @@
 
 use ast::{Data, Key, N, Node, SymKind};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use ast::fx::FxHashMap as HashMap;
 use std::rc::Rc;
 
 use crate::syms::SymTable;

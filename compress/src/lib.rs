@@ -29,7 +29,7 @@ mod unary;
 use ast::{Data, Key, N, Node, Seg};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use ast::fx::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 
 /// Marks the crate as linked into the minify pipeline.
@@ -584,7 +584,7 @@ fn push_loop_bindings(init: Option<&N>, cx: &mut Cx) -> bool {
     let Data::Defs { defs, .. } = &init.data else {
         return false;
     };
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     for def in defs {
         if let Data::VarDef { name, .. } = &def.data {
             collect_binding(name, &mut names);
@@ -594,7 +594,7 @@ fn push_loop_bindings(init: Option<&N>, cx: &mut Cx) -> bool {
         return false;
     }
     cx.locals.push(names);
-    cx.consts.push(HashMap::new());
+    cx.consts.push(HashMap::default());
     true
 }
 
@@ -794,15 +794,15 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
     drop_unused::set_keep(opts.keep_fargs, opts.keep_fnames.clone(), opts.keep_classnames.clone());
     let mut cx = Cx {
         opts,
-        frames: vec![HashMap::new()],
+        frames: vec![HashMap::default()],
         in_bool: false,
         eq_cmp: false,
         keep_block: false,
         in_with: false,
         in_for_init: false,
         in_lhs: false,
-        locals: vec![HashSet::new()],
-        consts: vec![HashMap::new()],
+        locals: vec![HashSet::default()],
+        consts: vec![HashMap::default()],
         syms: None,
         squeezed: RefCell::new(squeezed),
         optimized: RefCell::new(ast::IdSet::default()),
@@ -814,13 +814,14 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
         iife_args: RefCell::new(ast::IdMap::default()),
         reassoc_at: std::cell::Cell::new(None),
         retransform: std::cell::Cell::new(false),
-        scope_cache: RefCell::new(HashMap::new()),
-        scope_def_names: RefCell::new(HashMap::new()),
+        scope_cache: RefCell::new(HashMap::default()),
+        scope_def_names: RefCell::new(HashMap::default()),
+        scope_all_names: RefCell::new(HashMap::default()),
         pre_tighten: RefCell::new(ast::IdSet::default()),
         transform_body: RefCell::new(ast::IdSet::default()),
         foreign_lambda: None,
-        injected: RefCell::new(HashMap::new()),
-        injected_refs: RefCell::new(HashMap::new()),
+        injected: RefCell::new(HashMap::default()),
+        injected_refs: RefCell::new(HashMap::default()),
         label_refs: RefCell::new(loops::collect_label_refs(root)),
     };
     // terser `Compressor` constructor: `module` sets `directives["use strict"]`.
@@ -854,6 +855,8 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
     }
     cx.syms = Some(table);
     let out = ast::prof::time("compress.transform", || transform(root, &mut cx));
+    tighten::clear_summaries();
+    call::clear_func_facts();
     let out = if let Some(table) = &cx.syms {
         ast::prof::time("compress.drop_replaced", || {
             syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars, cx.opts.top_retain.as_ref())
@@ -947,6 +950,9 @@ struct Cx {
     /// The declared names of each symbol-table scope (`body.rs` `visible_names`), with the
     /// length of its `scope_defs` when they were collected (`define_hoisted` appends).
     scope_def_names: RefCell<HashMap<usize, (usize, std::rc::Rc<HashSet<String>>)>>,
+    /// The names of every definition of each symbol-table scope, undeclared globals
+    /// included (`call.rs` `can_inject_symbols`), cached like `scope_def_names`.
+    scope_all_names: RefCell<HashMap<usize, (usize, std::rc::Rc<HashSet<String>>)>>,
     /// Nodes terser `.optimize()`s once where they are made (an inlined lambda
     /// copy): `tighten_body` runs on them before their children are descended,
     /// and never again (`OPTIMIZED`).
@@ -979,6 +985,21 @@ impl Cx {
         let set = std::rc::Rc::new(f(node));
         self.scope_cache.borrow_mut().insert(key, (Rc::clone(node), std::rc::Rc::clone(&set)));
         set
+    }
+
+    /// The names of scope `id`'s definitions (`SymTable.scope_defs`), cached until
+    /// `define_hoisted` adds one.
+    pub(crate) fn scope_all_names(&self, table: &syms::SymTable, id: usize) -> Option<std::rc::Rc<HashSet<String>>> {
+        let defs = table.scope_defs.get(&id)?;
+        let mut cache = self.scope_all_names.borrow_mut();
+        if let Some((len, names)) = cache.get(&id) {
+            if *len == defs.len() {
+                return Some(std::rc::Rc::clone(names));
+            }
+        }
+        let names: std::rc::Rc<HashSet<String>> = std::rc::Rc::new(defs.iter().map(|&d| table.defs[d].name.clone()).collect());
+        cache.insert(id, (defs.len(), std::rc::Rc::clone(&names)));
+        Some(names)
     }
 
     fn shadowed(&self, name: &str) -> bool {
@@ -1020,45 +1041,45 @@ impl Cx {
         let ptr = Rc::as_ptr(n) as usize;
         match &n.data {
             Data::Func { args, body, .. } => {
-                self.frames.push(HashMap::new());
-                let mut names = HashSet::new();
+                self.frames.push(HashMap::default());
+                let mut names = HashSet::default();
                 for arg in args {
                     collect_binding(arg, &mut names);
                 }
                 scan_hoisted(body, &mut names);
                 self.locals.push(names);
-                self.consts.push(HashMap::new());
+                self.consts.push(HashMap::default());
                 Enter::Scope
             }
             Data::StaticBlock { body } => {
-                self.frames.push(HashMap::new());
-                let mut names = HashSet::new();
+                self.frames.push(HashMap::default());
+                let mut names = HashSet::default();
                 scan_lexical(body, &mut names);
                 self.locals.push(names);
-                self.consts.push(HashMap::new());
+                self.consts.push(HashMap::default());
                 Enter::Scope
             }
             Data::Block { body } => {
-                let mut names = HashSet::new();
+                let mut names = HashSet::default();
                 scan_lexical(body, &mut names);
                 self.locals.push(names);
-                self.consts.push(HashMap::new());
+                self.consts.push(HashMap::default());
                 Enter::Locals
             }
             Data::Catch { arg, .. } => {
-                let mut names = HashSet::new();
+                let mut names = HashSet::default();
                 if let Some(arg) = arg {
                     collect_binding(arg, &mut names);
                 }
                 self.locals.push(names);
-                self.consts.push(HashMap::new());
+                self.consts.push(HashMap::default());
                 Enter::Locals
             }
             Data::Class { .. } => {
                 let already = self.lookup("use strict").is_some();
-                self.frames.push(HashMap::new());
-                self.locals.push(HashSet::new());
-                self.consts.push(HashMap::new());
+                self.frames.push(HashMap::default());
+                self.locals.push(HashSet::default());
+                self.consts.push(HashMap::default());
                 if !already {
                     self.frames.last_mut().unwrap().insert("use strict".into(), ptr);
                 }
@@ -1381,6 +1402,7 @@ fn scan_lexical(body: &[N], names: &mut HashSet<String>) {
 /// walks its children but does not run its optimizer again. That is why a
 /// switch that became `if (c) { stmt; }` is not then rewritten to `c && stmt`.
 fn transform(n: &N, cx: &mut Cx) -> N {
+    let _x = ast::prof::excl("x.transform");
     let ptr = Rc::as_ptr(n) as usize;
     let orig = Rc::clone(n);
     let entry = cx.is_squeezed(n);
@@ -1390,6 +1412,7 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     // terser `Compressor.before`: hoist before descending. An enclosing `use asm` skips it.
     let hoisted;
     let n = if was_scope(&n.data) && !cx.in_asm() && !scope_has_directive(n, "use asm") {
+        let _x = ast::prof::excl("x.hoist");
         hoisted = hoist::hoist(n, cx.opts.hoist_props, cx.opts.hoist_funs, cx.opts.hoist_vars, cx.opts.toplevel_vars, cx.opts.top_retain.as_ref(), cx.syms.as_ref());
         // terser `AST_Definitions.to_assignments`.
         let assigned = hoist::take_assigned();
@@ -1481,7 +1504,10 @@ fn transform(n: &N, cx: &mut Cx) -> N {
         rep
     } else {
         cx.reassoc_at.set(Some(twice.id()));
-        let folded = eval::fold(&twice, cx);
+        let folded = {
+            let _x = ast::prof::excl("x.fold");
+            eval::fold(&twice, cx)
+        };
         cx.reassoc_at.set(None);
         if cx.retransform.replace(false) {
             // terser `return self.transform(compressor)` from inside the optimizer: `self` is
@@ -1547,7 +1573,10 @@ fn transform(n: &N, cx: &mut Cx) -> N {
         // and the descend still runs.
         let dropped = if cx.opts.unused {
             let traced = if trace::on() { Some(trace::code(&out)) } else { None };
-            let dropped = drop_unused::drop_unused_cx(&out, cx.opts.toplevel_vars, cx.opts.toplevel_funcs, cx);
+            let dropped = {
+                let _x = ast::prof::excl("x.drop_unused_cx");
+                drop_unused::drop_unused_cx(&out, cx.opts.toplevel_vars, cx.opts.toplevel_funcs, cx)
+            };
             if let Some(code) = traced {
                 let after = trace::code(&dropped);
                 let after = if after == code { "=".to_string() } else { after };
@@ -1602,6 +1631,7 @@ fn transform(n: &N, cx: &mut Cx) -> N {
 /// skipped. `transform` retargets what it optimizes itself; this covers `hoist` and
 /// `drop_unused`, which rebuild without going through it.
 fn follow_rebuilt(cx: &mut Cx, old: &N, new: &N) {
+    let _x = ast::prof::excl("x.follow_rebuilt");
     if Rc::ptr_eq(old, new) || old.id() != new.id() {
         return;
     }
@@ -1946,7 +1976,10 @@ fn after_descend(n: N, orig: &N, cx: &mut Cx) -> N {
                 Data::Func { body, .. } => body.as_slice(),
                 _ => body.as_slice(),
             };
-            next = eval::opt_ast_lambda(original, next, cx);
+            next = {
+                let _x = ast::prof::excl("x.opt_lambda");
+                eval::opt_ast_lambda(original, next, cx)
+            };
             if same_stmts(body, &next) {
                 n
             } else {
