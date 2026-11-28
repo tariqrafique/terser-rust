@@ -29,7 +29,7 @@ usage: harness board [options]
   --filter <substring>  case id must contain this
   --failed              only cases that failed the previous run
   --case <id>           one case, full expected/actual diff
-  --save-baseline       write pass/fail for this run
+  --save-baseline       write pass/fail for this run (other sets' entries are kept)
   --compare             newly passing and newly failing versus the baseline
   --timeout-ms <n>      per-case limit (default 30000)
 ";
@@ -240,12 +240,7 @@ pub fn run(args: Args) -> Result<(), String> {
     failed_lines.sort();
     write_lines(&cache.join("failed.tsv"), &failed_lines)?;
     if args.save_baseline {
-        let mut body = format!("git {}\n", git_id(&repo));
-        for line in &baseline_lines {
-            body.push_str(line);
-            body.push('\n');
-        }
-        fs::write(cache.join("baseline.tsv"), body).map_err(|err| err.to_string())?;
+        save_baseline(&cache.join("baseline.tsv"), &git_id(&repo), &baseline_lines)?;
     }
 
     let manifest = corpus_hash(&corpus)?;
@@ -498,6 +493,60 @@ fn print_full(outcome: &Outcome) {
     println!();
 }
 
+/// One baseline file for every set. Saving replaces the entries of the
+/// (corpus, set) groups this run scored and keeps the others, so the default
+/// and fixture baselines can be saved by separate runs. Each group records the
+/// commit it was saved at (`git <corpus> <set> <sha>`).
+fn save_baseline(path: &Path, sha: &str, current: &[String]) -> Result<(), String> {
+    let group_of = |line: &str| {
+        let mut parts = line.split('\t');
+        (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string())
+    };
+    let ran: HashSet<(String, String)> = current.iter().map(|l| group_of(l)).collect();
+    let mut shas: Vec<((String, String), String)> = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
+    if let Ok(text) = fs::read_to_string(path) {
+        let mut legacy_sha = None;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("git ") {
+                let parts: Vec<&str> = rest.split(' ').collect();
+                if parts.len() == 3 {
+                    shas.push(((parts[0].into(), parts[1].into()), parts[2].into()));
+                } else {
+                    legacy_sha = Some(rest.to_string());
+                }
+                continue;
+            }
+            let group = group_of(line);
+            if group.1.is_empty() || ran.contains(&group) {
+                continue;
+            }
+            if let Some(legacy) = &legacy_sha {
+                if !shas.iter().any(|(g, _)| *g == group) {
+                    shas.push((group.clone(), legacy.clone()));
+                }
+            }
+            kept.push(line.to_string());
+        }
+    }
+    shas.retain(|(g, _)| !ran.contains(g));
+    let mut ran: Vec<_> = ran.into_iter().collect();
+    ran.sort();
+    for g in ran {
+        shas.push((g, sha.to_string()));
+    }
+    shas.sort();
+    let mut body = String::new();
+    for ((corpus, set), sha) in &shas {
+        body.push_str(&format!("git {corpus} {set} {sha}\n"));
+    }
+    for line in kept.iter().chain(current.iter()) {
+        body.push_str(line);
+        body.push('\n');
+    }
+    fs::write(path, body).map_err(|err| err.to_string())
+}
+
 fn print_compare(path: &Path, current: &[String]) -> Result<(), String> {
     let text = fs::read_to_string(path).map_err(|_| {
         format!(
@@ -508,8 +557,15 @@ fn print_compare(path: &Path, current: &[String]) -> Result<(), String> {
     let mut baseline_sha = String::from("unknown");
     let mut before: HashMap<String, bool> = HashMap::new();
     for line in text.lines() {
-        if let Some(sha) = line.strip_prefix("git ") {
-            baseline_sha = sha.to_string();
+        if let Some(rest) = line.strip_prefix("git ") {
+            let parts: Vec<&str> = rest.split(' ').collect();
+            if parts.len() == 3 {
+                if current.iter().any(|l| l.starts_with(&format!("{}\t{}\t", parts[0], parts[1]))) {
+                    baseline_sha = parts[2].to_string();
+                }
+            } else {
+                baseline_sha = rest.to_string();
+            }
             continue;
         }
         let mut parts = line.split('\t');
