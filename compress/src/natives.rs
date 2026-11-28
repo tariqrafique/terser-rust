@@ -1789,3 +1789,111 @@ pub(crate) fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
         _ => None,
     }
 }
+
+// ----- purity (`inference.js`) -----
+
+/// `feature_variables(compressor)` from the options.
+pub(crate) fn features_of(cx: &Cx) -> Features {
+    Features { sloppy: cx.opts.unsafe_opt, es: cx.opts.builtins_ecma }
+}
+
+/// The `unsafe` / `builtins_pure` half of `AST_SymbolRef.is_declared`: an undeclared
+/// name that `pure_access_globals` lists.
+pub(crate) fn declared_global(name: &str, cx: &Cx) -> bool {
+    (cx.opts.unsafe_opt || cx.opts.builtins_pure) && pure_access_global(name, features_of(cx))
+}
+
+/// terser `global_pure_fns` (`is_callee_pure` with `unsafe`).
+fn global_pure_fn(name: &str) -> bool {
+    matches!(
+        name,
+        "Boolean"
+            | "decodeURI"
+            | "decodeURIComponent"
+            | "Date"
+            | "encodeURI"
+            | "encodeURIComponent"
+            | "Error"
+            | "escape"
+            | "EvalError"
+            | "isFinite"
+            | "isNaN"
+            | "Number"
+            | "Object"
+            | "parseFloat"
+            | "parseInt"
+            | "RangeError"
+            | "ReferenceError"
+            | "String"
+            | "SyntaxError"
+            | "TypeError"
+            | "unescape"
+            | "URIError"
+    )
+}
+
+/// The parts of terser `AST_Call.is_callee_pure` that come from options: `unsafe`
+/// (`global_pure_fns`, `is_pure_builtin_call`), `builtins_pure` and `pure_new`.
+/// The `@__PURE__` annotation and `pure_funcs` are the call site's.
+pub(crate) fn callee_pure_by_options(call: &N, cx: &Cx) -> bool {
+    let Data::Call { expr, args, is_new, .. } = &call.data else {
+        return false;
+    };
+    let f = features_of(cx);
+    if cx.opts.unsafe_opt {
+        // `expr.expression.name === "hasOwnProperty"` with a missing, nullish or
+        // undeclared first argument.
+        let receiver = match &expr.data {
+            Data::Dot { expr, .. } | Data::Sub { expr, .. } => Some(expr),
+            _ => None,
+        };
+        if receiver.is_some_and(|r| matches!(&r.data, Data::Symbol { name, .. } if name == "hasOwnProperty")) {
+            let bad = match args.first() {
+                None => true,
+                Some(arg) => match crate::eval::evaluate(arg, cx) {
+                    Some(Lit::Null | Lit::Undef) => true,
+                    Some(_) => false,
+                    None => matches!(&arg.data, Data::Symbol { name, kind: SymKind::Ref, .. } if !cx.declared_ref(arg, name)),
+                },
+            };
+            if bad {
+                return false;
+            }
+        }
+        if matches!(&expr.data, Data::Symbol { name, kind: SymKind::Ref, .. } if !cx.declared_ref(expr, name) && global_pure_fn(name)) {
+            return true;
+        }
+        if is_pure_builtin_call(cx, call, f) {
+            return true;
+        }
+    } else if cx.opts.builtins_pure && is_pure_builtin_call(cx, call, f) {
+        return true;
+    }
+    *is_new && cx.opts.pure_new
+}
+
+/// terser `AST_Dot.is_call_pure` (`unsafe`): a native method of a literal-typed receiver.
+pub(crate) fn is_call_pure(dot: &N, cx: &Cx) -> bool {
+    if !cx.opts.unsafe_opt {
+        return false;
+    }
+    let Data::Dot { expr, prop, .. } = &dot.data else {
+        return false;
+    };
+    let native = if matches!(expr.data, Data::Array { .. }) {
+        "Array"
+    } else if crate::eval::is_boolean_expr(expr) {
+        "Boolean"
+    } else if crate::eval::is_number(expr) {
+        "Number"
+    } else if matches!(expr.data, Data::RegExp { .. }) {
+        "RegExp"
+    } else if crate::eval::is_string(expr) {
+        "String"
+    } else if !crate::eval::may_throw_on_access(dot, cx) {
+        "Object"
+    } else {
+        return false;
+    };
+    is_pure_native_method(native, prop, features_of(cx))
+}

@@ -2102,6 +2102,9 @@ pub(crate) fn has_side(n: &N, cx: &Cx) -> bool {
         Data::Binary { op, left, right } if !is_assign(op) => has_side(left, cx) || has_side(right, cx),
         Data::Seq { exprs } => exprs.iter().any(|e| has_side(e, cx)),
         Data::Cond { cond, cons, alt } => has_side(cond, cx) || has_side(cons, cx) || has_side(alt, cx),
+        Data::Call { expr, args, .. } if crate::natives::callee_pure_by_options(n, cx) || (crate::natives::is_call_pure(expr, cx) && !has_side(expr, cx)) => {
+            args.iter().any(|a| has_side(a, cx))
+        }
         _ => true,
     }
 }
@@ -2302,7 +2305,8 @@ fn read_is_pure(n: &N, cx: &Cx) -> bool {
             if let Some(table) = &cx.syms {
                 if let Some(id) = table.def_of(n) {
                     return !table.defs[id].undeclared
-                        || ["Number", "String", "Array", "Object", "Function", "Promise"].contains(&name.as_str());
+                        || ["Number", "String", "Array", "Object", "Function", "Promise"].contains(&name.as_str())
+                        || crate::natives::declared_global(name, cx);
                 }
             }
             cx.shadowed(name)
@@ -2332,6 +2336,11 @@ fn is_boolean(n: &N) -> bool {
         Data::Seq { exprs } => exprs.last().is_some_and(is_boolean),
         _ => false,
     }
+}
+
+/// terser `is_boolean()`.
+pub(crate) fn is_boolean_expr(n: &N) -> bool {
+    is_boolean(n)
 }
 
 pub(crate) fn is_number(n: &N) -> bool {
@@ -3172,6 +3181,10 @@ fn expr_has_side_effects(n: &N, cx: &Cx) -> bool {
                 || expr_has_side_effects(expr, cx)
                 || expr_has_side_effects(prop, cx)
         }
+        // `AST_Call`: a pure callee or a pure native method leaves the arguments.
+        Data::Call { expr, args, .. } if crate::natives::callee_pure_by_options(n, cx) || (crate::natives::is_call_pure(expr, cx) && !expr_has_side_effects(expr, cx)) => {
+            args.iter().any(|a| expr_has_side_effects(a, cx))
+        }
         _ => true,
     }
 }
@@ -3180,7 +3193,7 @@ fn symbol_read_pure(n: &N, name: &str, cx: &Cx) -> bool {
     if cx.in_with {
         return false;
     }
-    cx.declared_ref(n, name) || matches!(name, "Number" | "String" | "Array" | "Object" | "Function" | "Promise")
+    cx.declared_ref(n, name) || matches!(name, "Number" | "String" | "Array" | "Object" | "Function" | "Promise") || crate::natives::declared_global(name, cx)
 }
 
 /// terser `lib/compress/inference.js` `may_throw_on_access`: `!pure_getters || _dot_throw`.
@@ -3235,6 +3248,9 @@ pub(crate) fn dot_throw(n: &N, cx: &Cx) -> bool {
                 return false;
             }
             if !strict {
+                return false;
+            }
+            if !cx.declared_ref(n, name) && crate::natives::declared_global(name, cx) {
                 return false;
             }
             let Some(table) = &cx.syms else { return true };

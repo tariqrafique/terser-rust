@@ -502,6 +502,10 @@ pub(crate) fn may_side_effect(n: &N, cx: &Cx) -> bool {
             extends.as_ref().is_some_and(|e| may_side_effect(e, cx)) || props.iter().any(|p| prop_may_effect(p, cx))
         }
         Data::Spread { expr } | Data::Chain { expr } => may_side_effect(expr, cx),
+        // `AST_Call`: a pure callee or a pure native method leaves the arguments.
+        Data::Call { expr, args, .. } if crate::natives::callee_pure_by_options(n, cx) || (crate::natives::is_call_pure(expr, cx) && !may_side_effect(expr, cx)) => {
+            args.iter().any(|a| may_side_effect(a, cx))
+        }
         // `AST_DynamicImport`: `import.source(x)` only compiles the module (its arguments
         // are not looked at).
         Data::DynImport { phase, .. } => phase.as_deref() != Some("source"),
@@ -555,6 +559,10 @@ fn symbol_read_is_pure(n: &N, cx: &Cx) -> bool {
     if cx.declared_ref(n, name) || matches!(name.as_str(), "Number" | "String" | "Array" | "Object" | "Function" | "Promise") {
         return true;
     }
+    // `is_declared`: `(unsafe || builtins_pure) && pure_access_globals(name)`.
+    if crate::natives::declared_global(name, cx) {
+        return true;
+    }
     // terser `AST_Lambda.init_scope_vars` defines `arguments` in every function but an
     // arrow, so a read inside one is declared. The binder does not define it.
     name == "arguments" && cx.parents.iter().any(|p| matches!(p.data, Data::Func { kind: FuncKind::Decl | FuncKind::Expr | FuncKind::Accessor, .. }))
@@ -579,7 +587,7 @@ pub(crate) fn drop_side_effect_free(n: &N, cx: &Cx, first: bool) -> Option<N> {
         Data::Binary { op, left, right } => drop_binary(n, op, left, right, cx, first),
         Data::Assign { logical, left, right, .. } => drop_assign(n, *logical, left, right, cx, first),
         Data::Yield { .. } | Data::Await { .. } => Some(Rc::clone(n)),
-        Data::Call { expr, .. } => drop_call(n, expr, cx),
+        Data::Call { expr, .. } => drop_call(n, expr, cx, first),
         Data::Seq { exprs } => drop_sequence(n, exprs, cx),
         Data::Cond { cond, cons, alt } => drop_cond(n, cond, cons, alt, cx),
         Data::Symbol { .. } => if symbol_read_is_pure(n, cx) { None } else { Some(Rc::clone(n)) },
@@ -762,9 +770,25 @@ fn class_self_referential(name: Option<&N>, extends: Option<&N>, props: &[N], cx
 /// terser `drop_side_effect_free(AST_Call)`. A pure annotation keeps argument
 /// effects. An unreferenced function expression drops its completion value
 /// (`process_expression(false)`).
-fn drop_call(n: &N, expr: &N, cx: &Cx) -> Option<N> {
+fn drop_call(n: &N, expr: &N, cx: &Cx, first: bool) -> Option<N> {
     if let Some(effects) = crate::call::pure_effects(n) {
         return seq_from_parts(n, effects);
+    }
+    let Data::Call { args, .. } = &n.data else {
+        return Some(Rc::clone(n));
+    };
+    // `is_callee_pure` by `unsafe` / `builtins_pure` / `pure_new`: the arguments' effects.
+    if crate::natives::callee_pure_by_options(n, cx) {
+        return seq_from_parts(n, trim_list(args, cx, first));
+    }
+    // `this.expression.is_call_pure(compressor)`: the receiver and the arguments.
+    if crate::natives::is_call_pure(expr, cx) {
+        let Data::Dot { expr: recv, .. } = &expr.data else {
+            return Some(Rc::clone(n));
+        };
+        let mut exprs = vec![Rc::clone(recv)];
+        exprs.extend(args.iter().cloned());
+        return seq_from_parts(n, trim_list(&exprs, cx, first));
     }
     if func_expr_unreferenced(expr, cx) {
         // terser `this.clone()`: the call is a new node even when
