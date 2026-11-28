@@ -437,8 +437,10 @@ fn flatten_call_inner(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: b
             Data::Symbol { name, .. } if !param_unused(p, body) => Some(name.clone()),
             _ => None,
         };
+        // `scope.conflicting_def(name.name)`: `scope.variables` holds what `append_var`
+        // added, so a duplicate parameter after the last one only passes its value.
         match pname {
-            Some(pn) if !inj.conflicts(&pn) => {
+            Some(pn) if !inj.conflicts(&pn) && !declared.contains(&pn) => {
                 let value = value.or_else(|| inj.in_loop.then(|| void0(n)));
                 append_var(&mut decls, &mut exprs, &mut declared, &inj, p, &pn, value, n, cx);
             }
