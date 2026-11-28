@@ -444,6 +444,11 @@ fn flatten_call_inner(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: b
         return None;
     }
     let inj = can_inject_symbols(func, params, body, cx)?;
+    // terser `set_flag(fn, SQUEEZED)` (inline.js 435): the flattened function is not
+    // compressed where it stands. Without it, two functions that call each other
+    // (`reduce_funcs` off, so neither is inlined as a value) were flattened into each
+    // other's remains without end.
+    cx.squeezed.borrow_mut().insert(func.id());
     // `flatten_args`
     let mut decls: Vec<N> = Vec::new();
     let mut exprs: Vec<N> = Vec::new();
