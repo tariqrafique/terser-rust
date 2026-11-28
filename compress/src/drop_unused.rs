@@ -57,12 +57,37 @@ thread_local! {
     static ROOT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The toplevel definitions `top_retain` keeps, for the toplevel's `passes`.
     static RETAINED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// `in_use_ids` of the last `passes` run, for the root lambda's own parameters.
+    static LAST_IN_USE: std::cell::RefCell<HashSet<usize>> = std::cell::RefCell::new(HashSet::new());
 }
 
 thread_local! {
     /// The compress options this pass reads off the compressor: `unused` matching
     /// `/keep_assign/`, and `top_retain` (set by `compress_pass`).
     static OPTIONS: std::cell::RefCell<(bool, Option<crate::TopRetain>)> = const { std::cell::RefCell::new((false, None)) };
+}
+
+thread_local! {
+    /// `keep_fargs`, `keep_fnames`, `keep_classnames` (set by `compress_pass`).
+    static KEEP: std::cell::RefCell<(bool, crate::KeepName, crate::KeepName)> =
+        const { std::cell::RefCell::new((true, crate::KeepName::Off, crate::KeepName::Off)) };
+}
+
+/// Set `keep_fargs`, `keep_fnames` and `keep_classnames` for this compress pass.
+pub(crate) fn set_keep(keep_fargs: bool, keep_fnames: crate::KeepName, keep_classnames: crate::KeepName) {
+    KEEP.with(|k| *k.borrow_mut() = (keep_fargs, keep_fnames, keep_classnames));
+}
+
+fn keep_fargs() -> bool {
+    KEEP.with(|k| k.borrow().0)
+}
+
+fn keep_fname(name: &str) -> bool {
+    KEEP.with(|k| k.borrow().1.keeps(name))
+}
+
+fn keep_classname(name: &str) -> bool {
+    KEEP.with(|k| k.borrow().2.keeps(name))
 }
 
 /// Set the options `drop_unused` reads for this compress pass.
@@ -109,14 +134,26 @@ fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<
             // drop-unused.js: an `AST_Function` name nothing reads is removed
             // (`keep_fnames` off), when the function sits in this scope.
             let name = match (kind, name) {
-                (ast::FuncKind::Expr, Some(nm)) if !outer_nested && def_id(table, nm).is_some_and(|id| table.defs[id].orig_count > 1 || table.defs[id].name == "arguments" || !name_read(original, args, table, id)) => None,
+                (ast::FuncKind::Expr, Some(nm)) if !outer_nested
+                    && def_id(table, nm).is_some_and(|id| {
+                        !keep_fname(&table.defs[id].name)
+                            && (table.defs[id].orig_count > 1 || table.defs[id].name == "arguments" || !name_read(original, args, table, id))
+                    }) => None,
                 _ => name.clone(),
             };
             let body = if is_root { passes(&body, original, args, table, table.scope_of(n).as_ref().copied(), true, true, true, cx) } else { body };
+            // du 262: `!keep_fargs` trims the root lambda's own unused trailing
+            // parameters too (not an accessor's: a method's function).
+            let mut args = args.clone();
+            let accessor = cx.is_some_and(|cx| cx.parent().is_some_and(|p| matches!(p.data, Data::Prop { method: Some(_), .. })));
+            if is_root && !accessor && !keep_fargs() {
+                let in_use = LAST_IN_USE.with(|l| std::mem::take(&mut *l.borrow_mut()));
+                pop_unused_params(&mut args, table, &in_use);
+            }
             renode(n, Data::Func {
                 kind: *kind,
                 name,
-                args: args.clone(),
+                args,
                 body,
                 async_: *async_,
                 generator: *generator,
@@ -278,8 +315,9 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
     for stmt in stmts {
         rewrite_stmt(stmt, table, &u, scope_id, drop_vars, drop_funcs, &mut out);
     }
+    LAST_IN_USE.with(|l| *l.borrow_mut() = u.in_use.clone());
     if lambdas {
-        out = out.iter().map(|s| trim_iifes(s, table, &u.in_use)).collect();
+        out = out.iter().map(|s| trim_iifes(s, table, &u.in_use, keep_fargs())).collect();
     }
     out
 }
@@ -290,14 +328,19 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
 /// (the port has no option for it), so `trim` holds only for an IIFE that does not refer
 /// to its name and is not `pinned()`. The call's arguments were already replaced by
 /// `0` or dropped (`def_optimize(AST_Call)`, `call.rs` `trim_unused`).
-fn trim_iifes(n: &N, table: &SymTable, in_use: &HashSet<usize>) -> N {
+fn trim_iifes(n: &N, table: &SymTable, in_use: &HashSet<usize>, keep_fargs: bool) -> N {
     match &n.data {
+        // `!(node instanceof AST_Accessor)`: a method's or accessor's function keeps
+        // its parameters; it is a scope of its own either way.
+        Data::Prop { method: Some(_), .. } if !keep_fargs => Rc::clone(n),
+        // `!compressor.option("keep_fargs")`: every lambda in this scope is trimmed.
+        Data::Func { .. } if !keep_fargs => trim_params(n, table, in_use, true).unwrap_or_else(|| Rc::clone(n)),
         Data::Func { .. } | Data::Class { .. } => Rc::clone(n),
         Data::Call { expr, args, optional, is_new } if matches!(expr.data, Data::Func { .. }) => {
-            let callee = trim_params(expr, table, in_use).unwrap_or_else(|| Rc::clone(expr));
+            let callee = trim_params(expr, table, in_use, !keep_fargs).unwrap_or_else(|| Rc::clone(expr));
             let mut changed = !Rc::ptr_eq(&callee, expr);
             let args: Vec<N> = args.iter().map(|a| {
-                let m = trim_iifes(a, table, in_use);
+                let m = trim_iifes(a, table, in_use, keep_fargs);
                 changed |= !Rc::ptr_eq(&m, a);
                 m
             }).collect();
@@ -309,7 +352,7 @@ fn trim_iifes(n: &N, table: &SymTable, in_use: &HashSet<usize>) -> N {
         _ => {
             let mut changed = false;
             let out = ast::map_children(n, &mut |c| {
-                let m = trim_iifes(c, table, in_use);
+                let m = trim_iifes(c, table, in_use, keep_fargs);
                 changed |= !Rc::ptr_eq(&m, c);
                 m
             });
@@ -390,7 +433,7 @@ fn scan_in_use(nodes: &[N], table: &SymTable) -> HashSet<usize> {
 fn trim_iifes_in(n: &N, table: &SymTable, in_use: &HashSet<usize>) -> N {
     let mut changed = false;
     let out = ast::map_children(n, &mut |c| {
-        let m = trim_iifes(c, table, in_use);
+        let m = trim_iifes(c, table, in_use, true);
         changed |= !Rc::ptr_eq(&m, c);
         m
     });
@@ -398,14 +441,24 @@ fn trim_iifes_in(n: &N, table: &SymTable, in_use: &HashSet<usize>) -> N {
 }
 
 /// The callee of an IIFE with its unused trailing parameters popped (`a.pop()`, in place).
-fn trim_params(func: &N, table: &SymTable, in_use: &HashSet<usize>) -> Option<N> {
+/// `force` is `!keep_fargs`: any lambda, whatever its name or `pinned()`.
+fn trim_params(func: &N, table: &SymTable, in_use: &HashSet<usize>, force: bool) -> Option<N> {
     let Data::Func { kind, name, args, body, async_, generator } = &func.data else { return None };
     // `!node.name || node.name.unreferenced()`: a name still here after the name drop
     // (du 251-259) is read.
-    if !matches!(kind, ast::FuncKind::Expr | ast::FuncKind::Arrow) || name.is_some() || lambda_pinned(body) {
+    if !force && (!matches!(kind, ast::FuncKind::Expr | ast::FuncKind::Arrow) || name.is_some() || lambda_pinned(body)) {
         return None;
     }
     let mut params = args.clone();
+    pop_unused_params(&mut params, table, in_use);
+    if params.len() == args.len() {
+        return None;
+    }
+    Some(renode(func, Data::Func { kind: *kind, name: name.clone(), args: params, body: body.clone(), async_: *async_, generator: *generator }))
+}
+
+/// `a.pop()` while the last parameter is unused (du 269-285).
+fn pop_unused_params(params: &mut Vec<N>, table: &SymTable, in_use: &HashSet<usize>) {
     while let Some(last) = params.last() {
         let mut sym = last;
         if let Data::Spread { expr } = &sym.data {
@@ -420,10 +473,6 @@ fn trim_params(func: &N, table: &SymTable, in_use: &HashSet<usize>) -> Option<N>
         }
         params.pop();
     }
-    if params.len() == args.len() {
-        return None;
-    }
-    Some(renode(func, Data::Func { kind: *kind, name: None, args: params, body: body.clone(), async_: *async_, generator: *generator }))
 }
 
 /// terser `AST_Scope.pinned()`: `uses_eval` (an `eval` read whose parent is a call) or
@@ -510,7 +559,7 @@ fn scan_ref_scoped(n: &N, table: &SymTable, u: &mut Use, record_inits: bool) {
         {
             // drop-unused.js pass 1: a class with side effects has its parts that run
             // at definition time walked (all of it when it refers to itself).
-            if !class_pure(n, table) {
+            if !class_pure(n, table, u.cx) {
                 if class_self_referential(n, table) {
                     ast::walk_children(n, &mut |c| scan_ref_scoped(c, table, u, record_inits));
                 } else {
@@ -662,7 +711,10 @@ fn rewrite_stmt(n: &N, table: &SymTable, u: &Use, scope_id: Option<usize>, drop_
             }
             let is_sym = matches!(name.data, Data::Symbol { .. });
             let id = owned(table, u, name, scope_id);
-            let in_use = !drop_vars || !is_sym || id.is_none_or(|id| u.in_use.contains(&id));
+            // du 330: an empty object pattern is unused when `pure_getters` is `true`.
+            let empty_pattern = matches!(&name.data, Data::Destructuring { array: false, names } if names.is_empty())
+                && u.cx.is_some_and(|cx| cx.opts.pure_getters == crate::PureGetters::On);
+            let in_use = !drop_vars || (!is_sym && !empty_pattern) || (is_sym && id.is_none_or(|id| u.in_use.contains(&id)));
             if in_use {
                 // du 334: an initializer a later write overwrites before any read.
                 let value2 = match (value2, id) {
@@ -808,7 +860,7 @@ fn rewrite_stmt(n: &N, table: &SymTable, u: &Use, scope_id: Option<usize>, drop_
     if drop_funcs {
         if let Data::Class { stmt: true, name: Some(name), .. } = &n.data {
             if owned(table, u, name, scope_id).is_some_and(|id| !u.in_use.contains(&id)) {
-                if class_pure(n, table) {
+                if class_pure(n, table, u.cx) {
                     return;
                 }
                 let kept = rewrite_expr(n, table, u, scope_id, drop_vars, true).unwrap_or_else(|| Rc::clone(n));
@@ -1083,9 +1135,13 @@ fn one(n: &N, table: &SymTable, u: &Use, scope_id: Option<usize>, drop_vars: boo
 /// `!AST_Class.has_side_effects`: no `extends` with effects, no static block,
 /// computed key, or static initializer with effects. A read of an undeclared
 /// name may throw (`AST_SymbolRef.has_side_effects`).
-fn class_pure(n: &N, table: &SymTable) -> bool {
+fn class_pure(n: &N, table: &SymTable, cx: Option<&crate::Cx>) -> bool {
     let Data::Class { extends, props, .. } = &n.data else { return true };
-    let effects = |e: &N| has_side_effects(e) || reads_undeclared(e, table);
+    // Inside a compress pass, the compressor's `has_side_effects` (`pure_getters`).
+    let effects = |e: &N| match cx {
+        Some(cx) => crate::unary::may_side_effect(e, cx),
+        None => has_side_effects(e) || reads_undeclared(e, table),
+    };
     if extends.as_ref().is_some_and(effects) {
         return false;
     }
@@ -1312,6 +1368,11 @@ fn is_arguments(n: &N) -> bool {
 /// goes when nothing in the class reads it. `None` when it stays.
 pub(crate) fn drop_class_name(n: &N, table: &SymTable) -> Option<N> {
     let Data::Class { stmt: false, name: Some(nm), extends, props } = &n.data else { return None };
+    if let Data::Symbol { name, .. } = &nm.data {
+        if keep_classname(name) {
+            return None;
+        }
+    }
     let read = match def_id(table, nm) {
         Some(id) => props.iter().chain(extends.iter()).any(|p| name_read(std::slice::from_ref(p), &[], table, id)),
         // An inlined declaration's copy has a new name node (`reduce_vars`
@@ -1383,7 +1444,7 @@ fn map_scope(n: &N, data: &Data, table: &SymTable, drop_vars: bool, drop_funcs: 
             // removed (`keep_classnames` off).
             let name = match (stmt, name) {
                 (false, Some(nm)) if def_id(table, nm).is_some_and(|id| {
-                    !props.iter().chain(extends.iter()).any(|p| name_read(std::slice::from_ref(p), &[], table, id))
+                    !keep_classname(&table.defs[id].name) && !props.iter().chain(extends.iter()).any(|p| name_read(std::slice::from_ref(p), &[], table, id))
                 }) => None,
                 _ => name.clone(),
             };

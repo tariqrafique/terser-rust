@@ -44,6 +44,9 @@ pub struct SymbolDef {
     /// terser `def.export`: an `export` declaration (`export const x`).
     /// During compress terser leaves it 0 for a name in `export { ... }`.
     pub exported: bool,
+    /// terser `MASK_EXPORT_WANT_MANGLE`: `export default function f` / `class C`,
+    /// exported but still mangled.
+    pub export_mangle: bool,
     /// Named in `export { ... }`: the export list still reads it.
     pub export_listed: bool,
     /// terser `def_optimize(AST_Assign)` sets `fixed = false` while the walk continues.
@@ -432,13 +435,14 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
                 walk(def, scope, scopes, table);
                 let default_decl = *is_default
                     && matches!(def.data, Data::Func { kind: ast::FuncKind::Decl, .. } | Data::Class { stmt: true, .. });
-                if !default_decl {
-                    let mut bound = Vec::new();
-                    exported_names(def, &mut bound);
-                    for name in bound {
-                        if let Some(id) = resolve(scopes, scope, &name) {
-                            table.defs[id].exported = true;
-                        }
+                // terser `mark_export`: a default function or class declaration is
+                // `MASK_EXPORT_WANT_MANGLE`, still exposed but mangleable.
+                let mut bound = Vec::new();
+                exported_names(def, &mut bound);
+                for name in bound {
+                    if let Some(id) = resolve(scopes, scope, &name) {
+                        table.defs[id].exported = true;
+                        table.defs[id].export_mangle = default_decl;
                     }
                 }
             }
@@ -763,6 +767,7 @@ fn define(
         fixed_null: false,
         var_decl: matches!(kind, SymKind::Var | SymKind::Let | SymKind::Const | SymKind::Using | SymKind::Catch),
         exported: false,
+        export_mangle: false,
         export_listed: false,
         suppress_fixed: Cell::new(false),
         assignments: 0,
@@ -862,6 +867,7 @@ impl SymTable {
                     fixed_null: false,
                     var_decl: o.var_decl,
                     exported: false,
+                    export_mangle: false,
                     export_listed: false,
                     suppress_fixed: Cell::new(false),
                     assignments: 0,

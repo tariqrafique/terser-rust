@@ -122,7 +122,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                     crate::tighten::set_lexical_targets(lexical);
                     let mut declared = std::collections::HashMap::new();
                     for st in &stmts {
-                        collect_declared_refs(st, table, &mut declared);
+                        collect_declared_refs(st, table, cx.opts.unsafe_opt, &mut declared);
                     }
                     crate::tighten::set_declared_refs(declared);
                     let mut spread = std::collections::HashMap::new();
@@ -134,6 +134,10 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                     let mut safe = std::collections::HashSet::new();
                     for st in &stmts {
                         collect_safe_receivers(st, cx, &mut safe);
+                    }
+                    // An IIFE argument is a candidate value too (`extract_args`).
+                    for arg in iife.iter().flat_map(|i| i.args.iter()) {
+                        collect_safe_receivers(arg, cx, &mut safe);
                     }
                     crate::tighten::set_safe_receivers(safe);
                     let mut writable = std::collections::HashSet::new();
@@ -164,6 +168,13 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                 stmts = next;
                 for id in crate::tighten::take_moved_writes() {
                     cx.write_only.borrow_mut().remove(&id);
+                }
+                for value in crate::tighten::take_value_defs() {
+                    if let Some(table) = cx.syms.as_mut() {
+                        if let Some(id) = table.def_of(&value) {
+                            table.defs[id].single_use = crate::syms::SingleUse::No;
+                        }
+                    }
                 }
                 if changed {
                     st.changed = true;
@@ -1455,14 +1466,15 @@ fn collect_safe_receivers(n: &N, cx: &Cx, out: &mut std::collections::HashSet<us
 
 /// terser `is_declared` of every reference here the symbol table knows.
 
-fn collect_declared_refs(n: &N, table: &crate::syms::SymTable, out: &mut std::collections::HashMap<usize, bool>) {
-    if let Data::Symbol { kind: ast::SymKind::Ref | ast::SymKind::Export, .. } = &n.data {
+fn collect_declared_refs(n: &N, table: &crate::syms::SymTable, unsafe_opt: bool, out: &mut std::collections::HashMap<usize, bool>) {
+    if let Data::Symbol { kind: ast::SymKind::Ref | ast::SymKind::Export, name, .. } = &n.data {
         if let Some(id) = table.def_of(n) {
-            out.insert(crate::syms::ptr(n), !table.defs[id].undeclared);
+            // `is_declared`: `unsafe` declares `pure_access_globals`.
+            out.insert(crate::syms::ptr(n), !table.defs[id].undeclared || (unsafe_opt && crate::pure_access_global(name)));
         }
         return;
     }
-    ast::walk_children(n, &mut |c| collect_declared_refs(c, table, out));
+    ast::walk_children(n, &mut |c| collect_declared_refs(c, table, unsafe_opt, out));
 }
 
 /// `AST_Scope.pinned()` without the symbol table: a `with` or a direct `eval` in the

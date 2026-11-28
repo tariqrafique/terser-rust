@@ -111,6 +111,43 @@ struct Opts {
     pure_new: bool,
     /// terser `builtins_ecma`, `5` unless set (read as given, not as `ecma`).
     builtins_ecma: f64,
+    /// terser `keep_fargs`, on by default (also with `defaults: false`).
+    keep_fargs: bool,
+    /// terser `keep_fnames` / `keep_classnames`: `false`, `true`, or a `RegExp`.
+    keep_fnames: KeepName,
+    keep_classnames: KeepName,
+}
+
+/// terser `utils/index.js` `keep_name(keep_setting, name)`.
+#[derive(Clone, Debug)]
+pub(crate) enum KeepName {
+    Off,
+    All,
+    Pattern(Option<regex::Regex>),
+}
+
+impl KeepName {
+    fn of(v: &Value) -> Self {
+        match v {
+            Value::Bool(true) => KeepName::All,
+            Value::Object(obj) if obj.get("__terser_type").and_then(Value::as_str) == Some("RegExp") => {
+                match TopRetain::of(v) {
+                    Some(TopRetain::Pattern(re)) => KeepName::Pattern(re),
+                    _ => KeepName::Off,
+                }
+            }
+            _ => KeepName::Off,
+        }
+    }
+
+    /// `keep_name(setting, name)`.
+    pub(crate) fn keeps(&self, name: &str) -> bool {
+        match self {
+            KeepName::Off => false,
+            KeepName::All => true,
+            KeepName::Pattern(re) => re.as_ref().is_some_and(|re| re.is_match(name)),
+        }
+    }
 }
 
 /// terser `unsafe_methods`: `false`, `true`, or a `RegExp`.
@@ -186,6 +223,9 @@ impl Opts {
             keep_infinity: false,
             pure_new: false,
             builtins_ecma: 5.0,
+            keep_fargs: true,
+            keep_fnames: KeepName::Off,
+            keep_classnames: KeepName::Off,
         }
     }
 
@@ -243,6 +283,9 @@ impl Opts {
             keep_infinity: false,
             pure_new: false,
             builtins_ecma: 5.0,
+            keep_fargs: true,
+            keep_fnames: KeepName::Off,
+            keep_classnames: KeepName::Off,
         }
     }
 
@@ -352,6 +395,15 @@ impl Opts {
                 opts.passes = n.max(1) as u32;
             }
         }
+        if let Some(v) = obj.get("keep_fargs") {
+            opts.keep_fargs = truthy(v);
+        }
+        if let Some(v) = obj.get("keep_fnames") {
+            opts.keep_fnames = KeepName::of(v);
+        }
+        if let Some(v) = obj.get("keep_classnames") {
+            opts.keep_classnames = KeepName::of(v);
+        }
         if let Some(v) = bool_key(obj, "hoist_props") {
             opts.hoist_props = v;
         }
@@ -444,6 +496,18 @@ fn truthy(v: &Value) -> bool {
         Value::String(s) => !s.is_empty(),
         Value::Array(_) | Value::Object(_) => true,
     }
+}
+
+/// terser `native-objects.js` `pure_access_globals` (`es` 5).
+pub(crate) fn pure_access_global(name: &str) -> bool {
+    matches!(
+        name,
+        "Array" | "Boolean" | "clearInterval" | "clearTimeout" | "console" | "Date" | "decodeURI"
+            | "decodeURIComponent" | "encodeURI" | "encodeURIComponent" | "Error" | "escape" | "eval"
+            | "EvalError" | "Function" | "isFinite" | "isNaN" | "JSON" | "Math" | "Number" | "parseFloat"
+            | "parseInt" | "RangeError" | "ReferenceError" | "RegExp" | "Object" | "setInterval"
+            | "setTimeout" | "String" | "SyntaxError" | "TypeError" | "unescape" | "URIError"
+    )
 }
 
 /// terser `Compressor` constructor `this.top_retain`: a `RegExp` tests the name, a
@@ -723,6 +787,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
     let module = opts.module;
     drop_unused::set_options(opts.keep_assign, opts.top_retain.clone());
     eval::set_options(opts.unsafe_opt, opts.typeofs, opts.builtins_ecma);
+    drop_unused::set_keep(opts.keep_fargs, opts.keep_fnames.clone(), opts.keep_classnames.clone());
     let mut cx = Cx {
         opts,
         frames: vec![HashMap::new()],
@@ -763,7 +828,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
         let mut set = ast::IdSet::default();
         for (nid, id) in table.node_def.borrow().iter() {
             let d = &table.defs[*id];
-            let unmangleable = (d.global && !mangle_toplevel) || d.undeclared || d.pinned || d.exported || d.name == "arguments";
+            let unmangleable = (d.global && !mangle_toplevel) || d.undeclared || d.pinned || (d.exported && !d.export_mangle) || d.name == "arguments";
             if !unmangleable {
                 set.insert(*nid);
             }
@@ -920,6 +985,13 @@ impl Cx {
             }
         }
         self.shadowed(name)
+    }
+
+    /// terser `AST_SymbolRef.is_declared`: declared, or (with `unsafe`) one of
+    /// `pure_access_globals` (`builtins_ecma` is 5, so not `globalThis`).
+    fn is_declared(&self, n: &N, name: &str) -> bool {
+        // `(unsafe || builtins_pure) && pure_access_globals(name)` (`builtins_ecma` for `globalThis`).
+        self.declared_ref(n, name) || natives::declared_global(name, self)
     }
 
     fn const_value(&self, name: &str) -> Option<&N> {

@@ -25,11 +25,16 @@ struct Tw<'a> {
     safe: Vec<HashMap<usize, bool>>,
     in_loop: u32,
     in_try: u32,
-    /// `var` initialized here does not dominate later reads.
-    conditional_var: u32,
     loop_ids: HashMap<usize, u32>,
     /// terser `defs_to_safe_ids`: the `safe_ids` frame a `fixed === null` def was marked in.
-    null_safe: HashMap<usize, usize>,
+    /// Frame index and the frame's generation (`gens`): a write to a popped frame is lost.
+    null_safe: HashMap<usize, (usize, u64)>,
+    /// terser `def.fixed === undefined`: reset from an `init` that is `undefined` (a
+    /// parameter, an import) and not written or read since. `fixed` is `None` then.
+    undef: std::collections::HashSet<usize>,
+    /// A generation number per `safe` frame, unique over the walk.
+    gens: Vec<u64>,
+    next_gen: u64,
     /// Node stack. The last entry is the node being walked. `mark_escaped` reads parents off it.
     parents: Vec<N>,
 }
@@ -42,9 +47,11 @@ pub fn analyze(table: &mut SymTable, root: &N, env: &Env) {
         safe: vec![HashMap::new()],
         in_loop: 0,
         in_try: 0,
-        conditional_var: 0,
         loop_ids: HashMap::new(),
         null_safe: HashMap::new(),
+        undef: std::collections::HashSet::new(),
+        gens: vec![0],
+        next_gen: 1,
         parents: Vec::new(),
     };
     walk(root, &mut tw);
@@ -271,6 +278,19 @@ pub fn inline_ref(n: &N, table: &SymTable, at: &At) -> Option<N> {
     None
 }
 
+/// terser `fn.clone(true)` + `figure_out_scope` of a lambda moved into another
+/// scope (`inline_into_call`'s `_INLINE` branch): a declaration becomes a function
+/// expression (`make_node(AST_Function, fn, fn)`), its own names get fresh
+/// definitions.
+pub(crate) fn lambda_copy(table: &SymTable, fixed: &N) -> N {
+    let copy = table.clone_deep(fixed);
+    count_clone_refs(table, fixed);
+    note_fresh_defs(table, fixed, &copy);
+    let out = expr_value(&copy);
+    table.copy_binding(&copy, &out);
+    out
+}
+
 /// Numeric value of a fixed constant expression. terser `evaluate.js` for `+`, `-`, and arithmetic.
 fn eval_num(n: &N) -> Option<f64> {
     match &n.data {
@@ -309,6 +329,7 @@ fn walk(n: &N, tw: &mut Tw) {
             for stmt in body {
                 walk(stmt, tw);
             }
+            handle_defined_after_hoist(n, tw);
         }
         Data::Func { args, body, .. } => {
             // terser `reduce-vars.js` `mark_lambda`: push a safe_ids frame, reset this function's variables, descend, pop.
@@ -331,10 +352,10 @@ fn walk(n: &N, tw: &mut Tw) {
             for stmt in body {
                 walk(stmt, tw);
             }
+            pop(tw);
             // terser `reduce-vars.js` `handle_defined_after_hoist`: a hoisted
             // function can run before a `var` initializer it reads.
-            clear_use_before_init(body, tw);
-            pop(tw);
+            handle_defined_after_hoist(n, tw);
         }
         Data::Block { body } | Data::StaticBlock { body } => {
             if let Some(&scope) = tw.table.scope_of(n).as_ref() {
@@ -347,15 +368,11 @@ fn walk(n: &N, tw: &mut Tw) {
         Data::If { cond, body, alt } => {
             walk(cond, tw);
             push(tw);
-            tw.conditional_var += 1;
             walk(body, tw);
-            tw.conditional_var -= 1;
             pop(tw);
             if let Some(alt) = alt {
                 push(tw);
-                tw.conditional_var += 1;
                 walk(alt, tw);
-                tw.conditional_var -= 1;
                 pop(tw);
             }
         }
@@ -460,13 +477,13 @@ fn walk(n: &N, tw: &mut Tw) {
                 || (block && (tw.in_loop != 0 || tw.in_try != 0))
                 ;
             if special {
-                        tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
                         walk(value, tw);
                         tw.parents.pop();
                         return;
                     }
-                    if safe_to_assign(tw, id) {
-                        tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(Rc::clone(value));
+                    if safe_to_assign_value(tw, id, true) {
+                        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(Rc::clone(value));
                         tw.loop_ids.insert(id, tw.in_loop);
                         mark(tw, id, false);
                         walk(value, tw);
@@ -474,74 +491,76 @@ fn walk(n: &N, tw: &mut Tw) {
                         tw.parents.pop();
                         return;
                     } else {
-                        tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
                     }
                 }
                 walk(value, tw);
             }
         }
         Data::Assign { op, left, right, logical } => {
-            // terser `reduce-vars.js` `AST_Assign`.
-            // The right-hand side of `&&=` / `||=` / `??=` runs only sometimes.
-            if *logical {
-                tw.conditional_var += 1;
-            }
-            let mut done = false;
             // terser `reduce-vars.js` `AST_Assign`: a destructuring target is suppressed.
             if matches!(left.data, Data::Destructuring { .. }) {
                 suppress(left, tw);
                 walk(right, tw);
-                done = true;
+                tw.parents.pop();
+                return;
             }
-            if done {
-            } else if let Some(id) = sym_ref(left).and_then(|()| def_of(tw, left)) {
-                // An assignment inside `&&` / `if` / a label that can break may not run,
-                // so it must not become the value later reads inline.
-                // `safe_to_assign` rejects `const` (its `orig` is `AST_SymbolConst`):
-                // `const n=1; return n=2, n` keeps the read as `n`.
-                // `if (is_modified(compressor, tw, node, value, 0)) return finish_walk()`:
-                // `(c = {..}).a = 3` writes into the value.
-                let value = if op == "=" { right } else { n };
-                let safe = !*logical
-                    && tw.conditional_var == 0
-                    && !tw.table.defs[id].is_const
-                    && safe_to_assign_value(tw, id, true)
-                    && !is_modified(tw, n, Some(value), 0, false);
+            let logical = *logical;
+            let eq = op == "=";
+            let handled = 'assign: {
+                let Some(id) = sym_ref(left).and_then(|()| def_of(tw, left)) else { break 'assign false };
+                let safe = safe_to_assign_value(tw, id, true);
                 tw.table.defs[id].assignments = tw.table.defs[id].assignments.saturating_add(1);
-                // `if (!fixed && node.operator != "=" && !node.logical) return finish_walk()`.
-                let prev = if op == "=" { None } else { tw.table.defs[id].fixed.clone() };
-                if safe && (op == "=" || prev.is_some()) {
-                    // A compound assignment's value is `old fixed <op> right`
-                    // (`make_node(AST_Binary, node, ...)`); it escapes as the assignment itself.
-                    if op != "=" {
-                        tw.table.defs[id].chained = true;
-                    }
-                    let (value, escaped) = match prev {
-                        None => (Rc::clone(right), Rc::clone(right)),
-                        Some(old) => (
-                            span_node(n, Data::Binary { op: op[..op.len() - 1].into(), left: old, right: Rc::clone(right) }),
-                            Rc::clone(n),
-                        ),
-                    };
-                    tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(value);
-                    tw.table.defs[id].references.push(left.id());
-                    mark(tw, id, false);
-                    walk(right, tw);
-                    mark(tw, id, true);
-                    // terser `reduce-vars.js` `AST_Assign`: the assignment expression can escape.
-                    mark_escaped(tw, id, n, Some(escaped), 0, 1, ref_scope(tw, 0));
-                    done = true;
-                } else {
-                    // The left-hand reference is modified, which clears `fixed`.
-                    tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                if !safe {
+                    break 'assign false;
                 }
-            }
-            if !done {
-                walk(left, tw);
+                let fixed = tw.table.defs[id].fixed.clone();
+                if fixed.is_none() && !eq && !logical {
+                    break 'assign false;
+                }
+                let value = if eq { Rc::clone(right) } else { Rc::clone(n) };
+                if is_modified(tw, n, Some(&value), 0, false) {
+                    break 'assign false;
+                }
+                tw.table.defs[id].references.push(left.id());
+                if logical {
+                    // The right-hand side runs only sometimes: `fixed` stays, and
+                    // the name is no longer safe to read.
+                    mark(tw, id, false);
+                    push(tw);
+                    walk(right, tw);
+                    pop(tw);
+                    break 'assign true;
+                }
+                // A compound assignment's value is `old fixed <op> right`
+                // (`make_node(AST_Binary, node, ...)`).
+                let new_fixed = match fixed {
+                    Some(old) if !eq => {
+                        tw.table.defs[id].chained = true;
+                        span_node(n, Data::Binary { op: op[..op.len() - 1].into(), left: old, right: Rc::clone(right) })
+                    }
+                    _ => Rc::clone(right),
+                };
+                tw.undef.remove(&id);
+                tw.table.defs[id].fixed_null = false;
+                tw.table.defs[id].fixed = Some(new_fixed);
+                mark(tw, id, false);
                 walk(right, tw);
-            }
-            if *logical {
-                tw.conditional_var -= 1;
+                mark(tw, id, true);
+                mark_escaped(tw, id, n, Some(value), 0, 1, ref_scope(tw, 0));
+                true
+            };
+            if !handled {
+                // `finish_walk`: the right-hand side of `&&=` / `||=` / `??=` is a
+                // frame of its own.
+                walk(left, tw);
+                if logical {
+                    push(tw);
+                    walk(right, tw);
+                    pop(tw);
+                } else {
+                    walk(right, tw);
+                }
             }
         }
         Data::Unary { op, expr, .. } if matches!(op.as_str(), "++" | "--") => {
@@ -551,7 +570,7 @@ fn walk(n: &N, tw: &mut Tw) {
                 // `++` on a `const` drops `fixed`. The read stays the name (`reassign_const`).
                 if tw.table.defs[id].is_const {
                     tw.table.defs[id].assignments = tw.table.defs[id].assignments.saturating_add(1);
-                    tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                    tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
                     walk(expr, tw);
                     tw.parents.pop();
                     return;
@@ -571,14 +590,14 @@ fn walk(n: &N, tw: &mut Tw) {
                                 right: span_node(n, Data::Number { value: 1.0, raw: "1".into() }),
                             },
                         );
-                        tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(value);
+                        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(value);
                         mark(tw, id, true);
                         true
                     } else {
                         false
                     }
                 } else {
-                    tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                    tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
                     false
                 }
             } else {
@@ -597,7 +616,7 @@ fn walk(n: &N, tw: &mut Tw) {
         Data::Symbol { kind: SymKind::Catch, .. } => {
             // terser `reduce-vars.js` `AST_SymbolCatch`: a catch binding is not fixed.
             if let Some(id) = def_of(tw, n) {
-                tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
             }
         }
         _ => walk_children(n, tw),
@@ -610,11 +629,34 @@ fn walk(n: &N, tw: &mut Tw) {
 fn walk_children(n: &N, tw: &mut Tw) {
     match &n.data {
         // terser `reduce-vars.js` `AST_Call`: the callee, then the arguments (not `_walk`'s order).
-        Data::Call { expr, args, .. } => {
+        // An optional call pushes a frame it never pops (`AST_Chain` unrolls it).
+        Data::Call { expr, args, optional, .. } => {
             walk(expr, tw);
+            if *optional {
+                push(tw);
+            }
             for a in args {
                 walk(a, tw);
             }
+        }
+        // terser `reduce-vars.js` `AST_Chain`: the optional parts' frames
+        // apply left to right and are all dropped when the chain is done.
+        Data::Chain { expr } => {
+            let depth = tw.safe.len();
+            walk(expr, tw);
+            tw.safe.truncate(depth);
+            tw.gens.truncate(depth);
+        }
+        // terser `reduce-vars.js` `AST_PropAccess`: an optional access pushes
+        // a frame before its property (popped at `AST_Chain`).
+        Data::Dot { expr, optional: true, .. } => {
+            walk(expr, tw);
+            push(tw);
+        }
+        Data::Sub { expr, prop, optional: true } => {
+            walk(expr, tw);
+            push(tw);
+            walk(prop, tw);
         }
         Data::ForIn { init, object, body } | Data::ForOf { init, object, body, .. } => {
             // terser `reduce-vars.js` `AST_ForIn`: `suppress(this.init)` clears `fixed`.
@@ -691,20 +733,30 @@ fn reset_def(tw: &mut Tw, id: usize) {
     // terser `reset_def`: a funarg named `arguments` in a function that uses
     // `arguments` is not fixed. A `function arguments(){}` shares that binding.
     // terser `def.orig[0] instanceof AST_SymbolFunarg && def.scope.uses_arguments`.
-    let funarg_args = d.funarg && tw.table.scope_uses_arguments.get(d.scope).copied().unwrap_or(false);
+    // A function declaration named `arguments` joins the implicit `arguments` parameter
+    // (`orig[0]`) of a function, not of the toplevel.
+    let uses_args = tw.table.scope_uses_arguments.get(d.scope).copied().unwrap_or(false);
+    let funarg_args = (d.funarg || (d.name == "arguments" && d.is_defun && d.scope != 0)) && uses_args;
+    tw.undef.remove(&id);
     let d = &mut tw.table.defs[id];
-    if d.pinned || funarg_args || (d.name == "arguments" && (d.is_defun || d.funarg)) {
+    if d.pinned || funarg_args {
         d.fixed = None;
     } else if d.is_const || !exposed {
         // terser scope.js defines a `var` with `init` null, so it resets to
         // `fixed === null` and `AST_VarDef` assigns the initializer.
         // A function expression's name a `var` redeclares has the `var`'s `init`.
-        if d.var_decl && (!d.is_defun || d.init.is_none()) {
+        // A function declaration of the same name is `init` whichever comes
+        // first (`def_function`: `if (!def.init || def.init instanceof AST_Defun)`).
+        let defun_init = matches!(d.init.as_ref().map(|i| &i.data), Some(Data::Func { kind: FuncKind::Decl, .. }));
+        if d.var_decl && !defun_init {
             d.fixed = None;
             d.fixed_null = true;
         } else {
             d.fixed = d.init.clone();
             d.fixed_null = false;
+            if d.fixed.is_none() {
+                tw.undef.insert(id);
+            }
         }
         return;
     } else {
@@ -719,7 +771,7 @@ fn reset_variables(tw: &mut Tw, scope: usize) {
     for id in ids {
         reset_def(tw, id);
         if tw.table.defs[id].fixed_null {
-            tw.null_safe.insert(id, tw.safe.len() - 1);
+            tw.null_safe.insert(id, (tw.safe.len() - 1, tw.gens[tw.safe.len() - 1]));
             mark(tw, id, true);
         } else if tw.table.defs[id].fixed.is_some() {
             tw.loop_ids.insert(id, tw.in_loop);
@@ -745,11 +797,14 @@ fn reset_block_variables(tw: &mut Tw, scope: usize) {
 /// terser `reduce-vars.js` `push`.
 fn push(tw: &mut Tw) {
     tw.safe.push(HashMap::new());
+    tw.gens.push(tw.next_gen);
+    tw.next_gen += 1;
 }
 
 /// terser `reduce-vars.js` `pop`.
 fn pop(tw: &mut Tw) {
     tw.safe.pop();
+    tw.gens.pop();
 }
 
 /// terser `reduce-vars.js` `mark`.
@@ -799,9 +854,13 @@ fn safe_to_assign(tw: &mut Tw, id: usize) -> bool {
 /// name can take it when the write is in the scope that declares the function
 /// (`def.fixed.parent_scope === scope`).
 fn safe_to_assign_value(tw: &mut Tw, id: usize, value_node: bool) -> bool {
+    // `if (def.fixed === undefined) return true;`
+    if tw.undef.contains(&id) {
+        return true;
+    }
     if tw.table.defs[id].fixed_null {
-        if let Some(frame) = tw.null_safe.remove(&id) {
-            if let Some(f) = tw.safe.get_mut(frame) {
+        if let Some((frame, gen)) = tw.null_safe.remove(&id) {
+            if let Some(f) = tw.safe.get_mut(frame).filter(|_| tw.gens[frame] == gen) {
                 f.insert(id, false);
             }
             return true;
@@ -839,7 +898,8 @@ fn safe_to_assign_value(tw: &mut Tw, id: usize, value_node: bool) -> bool {
         let scope = d.scope;
         return declared_here && defun_scope(tw) == Some(scope);
     }
-    true
+    // `def.orig.every(sym => !(sym instanceof AST_SymbolConst || ...))`.
+    !d.is_const
 }
 
 /// terser `sym.scope` of a reference to a non-block declaration: the nearest
@@ -866,7 +926,7 @@ fn on_ref(tw: &mut Tw, id: usize, node: &N) {
     tw.table.defs[id].references.push(node.id());
     let mut fixed_value = None;
     if (tw.table.defs[id].fixed.is_none() && !tw.table.defs[id].fixed_null) || !safe_to_read(tw, id) {
-        tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
         tw.table.defs[id].single_use = SingleUse::No;
     } else if let Some(fixed) = tw.table.defs[id].fixed.clone() {
         fixed_value = Some(Rc::clone(&fixed));
@@ -878,7 +938,7 @@ fn on_ref(tw: &mut Tw, id: usize, node: &N) {
         } else if tw.env.unused && !exposed(&tw.table.defs[id], tw.env) && ref_once(tw, id) {
             // A read of a block declaration keeps its block scope; any other read's
             // scope is the defun scope (`scope.js` `figure_out_scope`).
-            let same = ref_scope(tw, 0) == Some(tw.table.defs[id].scope)
+            let same = symbol_scope(tw.table, &tw.parents, id) == Some(tw.table.defs[id].scope)
                 && !(tw.table.defs[id].block_scoped && in_unbound_block_scope(tw, 0, id));
             let yes = (is_lambda(&fixed) && !func_scope_pinned(tw.table, &fixed))
                 || matches!(fixed.data, Data::Class { .. })
@@ -891,7 +951,7 @@ fn on_ref(tw: &mut Tw, id: usize, node: &N) {
             if matches!(tw.table.defs[id].single_use, SingleUse::Yes) {
                 tw.table.defs[id].single_use = SingleUse::Modified;
             } else {
-                tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
             }
         }
     }
@@ -1224,10 +1284,16 @@ fn has_side_effects(n: &N) -> bool {
         Data::Symbol { kind: SymKind::Ref, .. } => false,
         Data::Hole => false,
         Data::Array { elements } => elements.iter().any(|e| matches!(e.data, Data::Spread { .. }) || has_side_effects(e)),
+        // `AST_ObjectKeyVal`: the computed key and the value; a method or accessor:
+        // the computed key only.
         Data::Object { props } => props.iter().any(|p| match &p.data {
-            Data::Prop { key: Key::Static { .. }, value, method: None, .. } => has_side_effects(value),
+            Data::Prop { key, value, method, .. } => {
+                matches!(key, Key::Computed(k) if has_side_effects(k)) || (method.is_none() && has_side_effects(value))
+            }
             _ => true,
         }),
+        // `AST_Lambda`.
+        Data::Func { .. } => false,
         _ => true,
     }
 }
@@ -1237,9 +1303,12 @@ fn may_throw(n: &N) -> bool {
     match &n.data {
         Data::Array { elements } => elements.iter().any(|e| matches!(e.data, Data::Spread { .. }) || may_throw(e)),
         Data::Object { props } => props.iter().any(|p| match &p.data {
-            Data::Prop { key: Key::Static { .. }, value, method: None, .. } => may_throw(value),
+            Data::Prop { key, value, method, .. } => {
+                matches!(key, Key::Computed(k) if may_throw(k)) || (method.is_none() && may_throw(value))
+            }
             _ => true,
         }),
+        Data::Func { .. } => false,
         Data::Hole | Data::BigInt { .. } | Data::RegExp { .. } | Data::Infinity => false,
         _ => !is_literal(n) && !matches!(n.data, Data::Unary { .. } | Data::Binary { .. }),
     }
@@ -1261,7 +1330,7 @@ fn suppress(n: &N, tw: &mut Tw) {
     match &n.data {
         Data::Symbol { .. } => {
             if let Some(id) = def_of(tw, n) {
-                tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
                 if matches!(n.data, Data::Symbol { kind: SymKind::Ref, .. }) {
                     tw.table.defs[id].references.push(n.id());
                 }
@@ -1279,128 +1348,191 @@ fn suppress(n: &N, tw: &mut Tw) {
     }
 }
 
-/// A hoisted `function` can observe a `var` before its initializer runs.
-/// terser `reduce-vars.js` `handle_defined_after_hoist`.
-fn clear_use_before_init(stmts: &[N], tw: &mut Tw) {
-    let mut reads: HashMap<String, Vec<usize>> = HashMap::new();
-    for stmt in stmts {
-        if let Data::Func { kind: ast::FuncKind::Decl, name: Some(name), body, .. } = &stmt.data {
-            if let Some(fname) = sym_str(name) {
-                let mut ids = Vec::new();
-                collect_local_refs(body, tw, &mut ids);
-                reads.insert(fname, ids);
+/// terser `reduce-vars.js` `handle_defined_after_hoist`: a hoisted function can
+/// run before a `var` initializer it reads (directly or through other function
+/// declarations), so such a variable is not fixed.
+fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
+    let Some(parent_scope) = tw.table.scope_of(parent) else { return };
+    // `walk(parent, ...)`: function declarations, not inside other scopes or
+    // expression statements.
+    fn collect(n: &N, top: bool, out: &mut Vec<N>) {
+        if !top {
+            match &n.data {
+                Data::Func { kind: FuncKind::Decl, .. } => {
+                    out.push(Rc::clone(n));
+                    return;
+                }
+                Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. } | Data::Toplevel { .. } | Data::Simple { .. } => return,
+                _ => {}
             }
         }
+        ast::transform_children(n, &mut |c| collect(c, false, out));
     }
-    if reads.is_empty() {
-        return;
-    }
-    let mut init_at: HashMap<usize, usize> = HashMap::new();
-    let mut calls: Vec<(usize, String)> = Vec::new();
-    for (i, stmt) in stmts.iter().enumerate() {
-        if let Data::Defs { defs, .. } = &stmt.data {
-            for def in defs {
-                if let Data::VarDef { name, value: Some(_) } = &def.data {
-                    if let Some(id) = def_of(tw, name) {
-                        init_at.insert(id, i);
+    let mut defuns = Vec::new();
+    collect(parent, true, &mut defuns);
+    let mut defun_deps: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut deps: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut symbols_of_interest: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut defuns_of_interest: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for defun in &defuns {
+        let Data::Func { name: Some(fname), .. } = &defun.data else { continue };
+        let Some(fname_def) = tw.table.def_of(fname) else { continue };
+        // `defun.enclosed`: definitions read inside the function and declared
+        // outside it (in `parent`'s function scope, after the filter below).
+        let mut enclosed: Vec<usize> = Vec::new();
+        ast::walk(defun, &mut |c| {
+            if let Data::Symbol { kind: SymKind::Ref, .. } = &c.data {
+                if let Some(id) = tw.table.def_of(c) {
+                    if !enclosed.contains(&id) {
+                        enclosed.push(id);
                     }
                 }
             }
+            false
+        });
+        let mut enclosing_defs = Vec::new();
+        for id in enclosed {
+            let d = &tw.table.defs[id];
+            let fixed_false = d.fixed.is_none() && !d.fixed_null && !tw.undef.contains(&id);
+            if fixed_false || id == fname_def || tw.table.fn_of.get(d.scope).copied() != Some(parent_scope) {
+                continue;
+            }
+            symbols_of_interest.insert(id);
+            // A reference to another function declaration.
+            if d.assignments == 0 && d.orig_count == 1 && d.is_defun {
+                defuns_of_interest.insert(id);
+                defuns_of_interest.insert(fname_def);
+                symbols_of_interest.insert(fname_def);
+                defun_deps.entry(fname_def).or_default().push(id);
+                continue;
+            }
+            enclosing_defs.push(id);
         }
-        collect_calls(stmt, &reads, i, &mut calls);
+        if !enclosing_defs.is_empty() {
+            match deps.iter_mut().find(|(k, _)| *k == fname_def) {
+                Some(entry) => entry.1 = enclosing_defs,
+                None => deps.push((fname_def, enclosing_defs)),
+            }
+            defuns_of_interest.insert(fname_def);
+            symbols_of_interest.insert(fname_def);
+        }
     }
-    for (at, fname) in calls {
-        if let Some(ids) = reads.get(&fname) {
-            for id in ids {
-                if init_at.get(id).is_some_and(|init| at < *init) {
-                    tw.table.defs[*id].fixed_null = false; tw.table.defs[*id].fixed = None;
+    if deps.is_empty() {
+        return;
+    }
+    // `walk_parent`: symbols in AST order, last writes of the symbols of
+    // interest and first (non-recursive) reads of the functions of interest.
+    struct Order<'a> {
+        table: &'a SymTable,
+        symbols: &'a std::collections::HashSet<usize>,
+        defuns: &'a std::collections::HashSet<usize>,
+        index: usize,
+        first_read: Vec<(usize, usize)>,
+        last_write: HashMap<usize, usize>,
+        stack: Vec<N>,
+    }
+    fn visit(n: &N, o: &mut Order) {
+        if let Data::Symbol { kind, .. } = &n.data {
+            if let Some(id) = o.table.def_of(n) {
+                o.index += 1;
+                if o.symbols.contains(&id) {
+                    let decl = matches!(
+                        kind,
+                        SymKind::Var
+                            | SymKind::Let
+                            | SymKind::Const
+                            | SymKind::Using
+                            | SymKind::Funarg
+                            | SymKind::Defun
+                            | SymKind::Lambda
+                            | SymKind::Class
+                            | SymKind::DefClass
+                            | SymKind::Catch
+                            | SymKind::Import
+                    );
+                    if decl || o.stack.last().is_some_and(|p| is_lhs(n, p)) {
+                        o.last_write.insert(id, o.index);
+                    }
                 }
+                if o.defuns.contains(&id)
+                    && !o.first_read.iter().any(|(k, _)| *k == id)
+                    && !o.stack.iter().any(|p| name_defines(o.table, p, id, &o.table.defs[id].name))
+                {
+                    o.first_read.push((id, o.index));
+                }
+            }
+        }
+        o.stack.push(Rc::clone(n));
+        ast::transform_children(n, &mut |c| visit(c, o));
+        o.stack.pop();
+    }
+    let mut order = Order {
+        table: tw.table,
+        symbols: &symbols_of_interest,
+        defuns: &defuns_of_interest,
+        index: 1,
+        first_read: Vec::new(),
+        last_write: HashMap::new(),
+        stack: Vec::new(),
+    };
+    visit(parent, &mut order);
+    let Order { mut first_read, last_write, .. } = order;
+    // Move each function's first read as early as the reads of the functions
+    // that call it (a `Map` iterated while it grows).
+    let mut i = 0;
+    while i < first_read.len() {
+        let (defun, defun_first_read) = first_read[i];
+        let mut queue: Vec<usize> = Vec::new();
+        for &d in defun_deps.get(&defun).into_iter().flatten() {
+            if !queue.contains(&d) {
+                queue.push(d);
+            }
+        }
+        let mut q = 0;
+        while q < queue.len() {
+            let enclosed_defun = queue[q];
+            q += 1;
+            let pos = first_read.iter().position(|(k, _)| *k == enclosed_defun);
+            if let Some(p) = pos {
+                if first_read[p].1 < defun_first_read {
+                    continue;
+                }
+                first_read[p].1 = defun_first_read;
+            } else {
+                first_read.push((enclosed_defun, defun_first_read));
+            }
+            for &d in defun_deps.get(&enclosed_defun).into_iter().flatten() {
+                if !queue.contains(&d) {
+                    queue.push(d);
+                }
+            }
+        }
+        i += 1;
+    }
+    for (defun, defs) in deps {
+        let Some(&(_, defun_first_read)) = first_read.iter().find(|(k, _)| *k == defun) else { continue };
+        for id in defs {
+            let d = &mut tw.table.defs[id];
+            if d.fixed.is_none() && !d.fixed_null && !tw.undef.contains(&id) {
+                continue;
+            }
+            let last_write = last_write.get(&id).copied().unwrap_or(0);
+            if defun_first_read < last_write {
+                d.fixed_null = false;
+                d.fixed = None;
+                tw.undef.remove(&id);
             }
         }
     }
 }
 
-fn collect_local_refs(stmts: &[N], tw: &Tw, ids: &mut Vec<usize>) {
-    fn walk(n: &N, tw: &Tw, ids: &mut Vec<usize>) {
-        match &n.data {
-            Data::Symbol { kind: SymKind::Ref, .. } => {
-                if let Some(id) = def_of(tw, n) {
-                    ids.push(id);
-                }
-            }
-            Data::Func { body, .. } => {
-                for s in body {
-                    walk(s, tw, ids);
-                }
-            }
-            Data::Block { body } | Data::Default { body } => {
-                for s in body {
-                    walk(s, tw, ids);
-                }
-            }
-            Data::Return { value: Some(v) } | Data::Simple { body: v } | Data::Unary { expr: v, .. } => walk(v, tw, ids),
-            Data::Binary { left, right, .. } | Data::Assign { left, right, .. } => {
-                walk(left, tw, ids);
-                walk(right, tw, ids);
-            }
-            Data::Call { expr, args, .. } => {
-                walk(expr, tw, ids);
-                for a in args {
-                    walk(a, tw, ids);
-                }
-            }
-            _ => {}
-        }
-    }
-    for s in stmts {
-        walk(s, tw, ids);
-    }
-}
-
-fn collect_calls(n: &N, funs: &HashMap<String, Vec<usize>>, at: usize, calls: &mut Vec<(usize, String)>) {
-    match &n.data {
-        Data::Call { expr, args, .. } => {
-            if let Data::Symbol { name, kind: SymKind::Ref, .. } = &expr.data {
-                if funs.contains_key(name) {
-                    calls.push((at, name.clone()));
-                }
-            }
-            collect_calls(expr, funs, at, calls);
-            for a in args {
-                collect_calls(a, funs, at, calls);
-            }
-        }
-        Data::Func { .. } => {}
-        Data::Block { body } | Data::Default { body } => {
-            for s in body {
-                collect_calls(s, funs, at, calls);
-            }
-        }
-        Data::Simple { body } | Data::Return { value: Some(body) } | Data::Unary { expr: body, .. } => {
-            collect_calls(body, funs, at, calls);
-        }
-        Data::Binary { left, right, .. } | Data::Assign { left, right, .. } => {
-            collect_calls(left, funs, at, calls);
-            collect_calls(right, funs, at, calls);
-        }
-        Data::If { cond, body, alt } => {
-            collect_calls(cond, funs, at, calls);
-            collect_calls(body, funs, at, calls);
-            if let Some(alt) = alt {
-                collect_calls(alt, funs, at, calls);
-            }
-        }
-        Data::VarDef { value, .. } => {
-            if let Some(value) = value {
-                collect_calls(value, funs, at, calls);
-            }
-        }
-        Data::Defs { defs, .. } => {
-            for d in defs {
-                collect_calls(d, funs, at, calls);
-            }
-        }
-        _ => {}
+/// terser `inference.js` `is_lhs`.
+fn is_lhs(node: &N, parent: &N) -> bool {
+    match &parent.data {
+        Data::Unary { op, .. } => matches!(op.as_str(), "delete" | "++" | "--"),
+        Data::Assign { left, .. } => Rc::ptr_eq(left, node),
+        Data::ForIn { init, .. } | Data::ForOf { init, .. } => Rc::ptr_eq(init, node),
+        _ => false,
     }
 }
 
@@ -1475,12 +1607,13 @@ fn bind_iife_params(tw: &mut Tw, func: &N) {
         if tw.table.defs[id].orig_count > 1 {
             continue;
         }
-        if tw.table.defs[id].fixed.is_some() {
-            tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+        // `d.fixed === undefined`, else `d.fixed = false`.
+        if !tw.undef.contains(&id) {
+            tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
             continue;
         }
         let value = call_args.get(i).cloned().unwrap_or_else(|| void0(func));
-        tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(value);
+        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(value);
         tw.loop_ids.insert(id, tw.in_loop);
         mark(tw, id, true);
     }

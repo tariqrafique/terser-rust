@@ -6,7 +6,7 @@ Goal: byte-exact terser 5.51.4 output, the lwc-rollup options first. The acorn/E
 
 ## Status (2026-11-28)
 
-- Default board fully green: compress 2671/2671, lwc 339/339, bundles 3/3; mangle and roundtrip sets all green. Fixture set (each test with its own options) 2335/2671: `FIXTURE.md` (T2 mangler/API/harness and T3 driver done; T1, T4, T5, T6 in progress).
+- Default board fully green: compress 2671/2671, lwc 339/339, bundles 3/3; mangle and roundtrip sets all green. Fixture set (each test with its own options) 2494/2671: `FIXTURE.md` (T1 output/parser, T2 mangler/API/harness, T3 driver, T5 calls/global_defs done; T4 unsafe and T6 reduce_vars/drop_unused in progress).
 - lwc-rollup: all 779 inputs match terser byte for byte (`tools/rollup-check.py 100000000`, mangling on), re-checked after every board merge.
 - Known open cases: `functions/issue_2657` (terser never re-collapses after the flatten), `arrow/issue_2136_2`.
 

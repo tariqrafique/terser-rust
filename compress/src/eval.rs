@@ -198,8 +198,78 @@ fn opt_table(n: &N, cx: &Cx) -> Option<N> {
         Data::Labeled { .. } => crate::loops::optimize_labeled(n, cx),
         // terser `def_optimize(AST_Function)` (`opt_AST_Lambda` ran with the body).
         Data::Func { kind: FuncKind::Expr, .. } => crate::object::unsafe_arrow(n, cx),
+        // terser `def_optimize(AST_Destructuring)`.
+        Data::Destructuring { .. } => optimize_destructuring(n, cx),
         _ => None,
     }
+}
+
+/// terser `def_optimize(AST_Destructuring)`: with `pure_getters: true` and `unused`,
+/// an object pattern drops the `key: name` entries whose binding nothing reads
+/// (not in an `export` declaration, nor before a rest element).
+fn optimize_destructuring(n: &N, cx: &Cx) -> Option<N> {
+    let Data::Destructuring { array: false, names } = &n.data else { return None };
+    if cx.opts.pure_getters != crate::PureGetters::On || !cx.opts.unused {
+        return None;
+    }
+    if names.last().is_some_and(|l| matches!(l.data, Data::Spread { .. })) || destructuring_export_decl(cx) {
+        return None;
+    }
+    let table = cx.syms.as_ref()?;
+    let keep: Vec<N> = names
+        .iter()
+        .filter(|elem| {
+            let Data::Prop { method: None, key: Key::Static { .. }, value, .. } = &elem.data else { return true };
+            let Data::Symbol { kind, .. } = &value.data else { return true };
+            if matches!(kind, SymKind::Ref) {
+                return true;
+            }
+            let Some(id) = table.def_of(value) else { return true };
+            should_retain(&table.defs[id], cx)
+        })
+        .cloned()
+        .collect();
+    if keep.len() == names.len() {
+        return None;
+    }
+    Some(n.rebuild(Data::Destructuring { array: false, names: keep }))
+}
+
+/// `is_destructuring_export_decl`: `[Destructuring...] VarDef, Const|Let|Var, Export`.
+fn destructuring_export_decl(cx: &Cx) -> bool {
+    let mut stage = 0;
+    for parent in cx.parents.iter().rev().skip(1) {
+        if stage == 3 {
+            return true;
+        }
+        if stage == 0 && matches!(parent.data, Data::Destructuring { .. }) {
+            continue;
+        }
+        let ok = match stage {
+            0 => matches!(parent.data, Data::VarDef { .. }),
+            1 => matches!(parent.data, Data::Defs { kind: ast::DefKind::Const | ast::DefKind::Let | ast::DefKind::Var, .. }),
+            _ => matches!(parent.data, Data::Export { .. }),
+        };
+        if !ok {
+            return false;
+        }
+        stage += 1;
+    }
+    stage == 3
+}
+
+/// `should_retain` in `def_optimize(AST_Destructuring)`.
+fn should_retain(def: &crate::syms::SymbolDef, cx: &Cx) -> bool {
+    if def.ref_count() > 0 {
+        return true;
+    }
+    if !def.global {
+        return false;
+    }
+    if cx.opts.toplevel_vars {
+        return cx.opts.top_retain.as_ref().is_some_and(|t| t.retains(&def.name));
+    }
+    true
 }
 
 fn optimize_simple(n: &N, cx: &Cx) -> Option<N> {
@@ -293,8 +363,9 @@ fn optimize_default_assign(n: &N, cx: &Cx) -> Option<N> {
     let lit = eval(right, cx)?;
     if matches!(lit, Lit::Undef) {
         // `[x = undefined] = foo` to `[x] = foo`. A parameter keeps its
-        // default (`keep_fargs` is on) unless its lambda is an IIFE's callee.
+        // default with `keep_fargs` unless its lambda is an IIFE's callee.
         let keep = match cx.parent() {
+            Some(lambda) if matches!(lambda.data, Data::Func { .. }) && !cx.opts.keep_fargs => false,
             Some(lambda) if matches!(lambda.data, Data::Func { .. }) => {
                 let len = cx.parents.len();
                 let iife = if len >= 3 { cx.parents.get(len - 3) } else { None };
@@ -3236,7 +3307,7 @@ fn symbol_read_pure(n: &N, name: &str, cx: &Cx) -> bool {
     if cx.in_with {
         return false;
     }
-    cx.declared_ref(n, name) || matches!(name, "Number" | "String" | "Array" | "Object" | "Function" | "Promise") || crate::natives::declared_global(name, cx)
+    cx.is_declared(n, name) || matches!(name, "Number" | "String" | "Array" | "Object" | "Function" | "Promise")
 }
 
 /// terser `lib/compress/inference.js` `may_throw_on_access`: `!pure_getters || _dot_throw`.
@@ -3287,7 +3358,7 @@ pub(crate) fn dot_throw(n: &N, cx: &Cx) -> bool {
         }
         Data::Seq { exprs } => exprs.last().is_some_and(|e| dot_throw(e, cx)),
         Data::Symbol { name, kind: SymKind::Ref, .. } => {
-            if name == "arguments" && scope_is_lambda(cx) {
+            if name == "arguments" && scope_is_lambda(n, cx) {
                 return false;
             }
             if !strict {
@@ -3298,6 +3369,10 @@ pub(crate) fn dot_throw(n: &N, cx: &Cx) -> bool {
             }
             let Some(table) = &cx.syms else { return true };
             let Some(id) = table.def_of(n) else { return true };
+            // `is_undeclared_ref(this) && this.is_declared(compressor)`.
+            if table.defs[id].undeclared && cx.is_declared(n, name) {
+                return false;
+            }
             if symbol_is_immutable(table, id) {
                 return false;
             }
@@ -3365,7 +3440,21 @@ fn symbol_is_immutable(table: &crate::syms::SymTable, id: usize) -> bool {
 /// terser `symbol.scope instanceof AST_Lambda` for a symbol in an expression under
 /// `cx.parents` that does not name a block declaration: its scope is the defun scope
 /// (`scope.js` `get_defun_scope`), so blocks and loops are skipped.
-fn scope_is_lambda(cx: &Cx) -> bool {
+/// terser `this.scope instanceof AST_Lambda` for a reference: the scope it was bound
+/// in (lifted out of block scopes), which stays with the node when an optimizer
+/// moves it out of its function; the stack when the table does not know it.
+fn scope_is_lambda(n: &N, cx: &Cx) -> bool {
+    if let Some(table) = &cx.syms {
+        if let Some(mut s) = table.ref_scope_of(n) {
+            while table.fn_of.get(s).is_some_and(|&f| f != s) && !table.class_scopes.contains(&s) {
+                match table.scope_parent.get(s).copied().flatten() {
+                    Some(p) => s = p,
+                    None => break,
+                }
+            }
+            return s != 0 && !table.class_scopes.contains(&s);
+        }
+    }
     for p in cx.parents.iter().rev() {
         match &p.data {
             Data::Func { .. } => return true,
