@@ -777,6 +777,10 @@ fn class_self_referential(name: Option<&N>, extends: Option<&N>, props: &[N], cx
 /// effects. An unreferenced function expression drops its completion value
 /// (`process_expression(false)`).
 fn drop_call(n: &N, expr: &N, cx: &Cx, first: bool) -> Option<N> {
+    // `is_nullish_shortcircuited(this)`: only the callee expression runs.
+    if crate::eval::is_nullish_shortcircuited(n, cx) {
+        return drop_side_effect_free(expr, cx, first);
+    }
     if let Some(effects) = crate::call::pure_effects(n) {
         return seq_from_parts(n, effects);
     }
@@ -838,6 +842,10 @@ fn func_expr_unreferenced(expr: &N, cx: &Cx) -> bool {
 
 /// terser `drop_side_effect_free(AST_Dot)` / `AST_Sub`.
 fn drop_access(n: &N, expr: &N, prop: Option<&N>, optional: bool, cx: &Cx, first: bool) -> Option<N> {
+    // `is_nullish_shortcircuited(this)`: only the receiver runs.
+    if crate::eval::is_nullish_shortcircuited(n, cx) {
+        return drop_side_effect_free(expr, cx, first);
+    }
     if !optional && crate::eval::may_throw_on_access(expr, cx) {
         return Some(Rc::clone(n));
     }
@@ -1008,8 +1016,38 @@ pub(crate) fn opt_arguments(n: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
             return None;
         }
     }
-    if *index < 0.0 || index.fract() != 0.0 || *index >= args.len() as f64 {
-        return None;
+    let added = PENDING_PARAMS.with(|p| p.borrow().get(&func.id()).cloned().unwrap_or_default());
+    let len = args.len() + added.len();
+    let whole = *index >= 0.0 && index.fract() == 0.0;
+    if !(whole && *index < args.len() as f64) {
+        // `argname` is `undefined`: with `keep_fargs: false` and `index < argnames.length + 5`
+        // the function gets `argument_<n>` parameters up to the index (`fn.create_symbol`).
+        if cx.opts.keep_fargs || !(*index < (len + 5) as f64) {
+            return None;
+        }
+        let mut names = added;
+        let i = *index as usize;
+        if !whole || *index < 0.0 {
+            return None;
+        }
+        if i < len {
+            let name = names[i - args.len()].clone();
+            return Some(atom(n, Data::Symbol { name, kind: SymKind::Ref, quote: None }));
+        }
+        let taken = |s: &str| declared.contains(s) || seen.contains(s);
+        while args.len() + names.len() <= i {
+            let base = format!("argument_{}", args.len() + names.len());
+            let mut name = base.clone();
+            let mut k = 0;
+            while taken(&name) || names.contains(&name) {
+                name = format!("{base}${k}");
+                k += 1;
+            }
+            names.push(name);
+        }
+        let name = names[i - args.len()].clone();
+        PENDING_PARAMS.with(|p| p.borrow_mut().insert(func.id(), names));
+        return Some(atom(n, Data::Symbol { name, kind: SymKind::Ref, quote: None }));
     }
     let param = &args[*index as usize];
     if cx.lookup("use strict").is_some() {
@@ -1060,4 +1098,16 @@ pub(crate) fn has_undefined_flag(n: &N) -> bool {
 /// A new `minify` numbers its nodes from zero again.
 pub(crate) fn clear_undefined_flags() {
     UNDEFINED_FLAG.with(|s| s.borrow_mut().clear());
+}
+
+thread_local! {
+    /// `argument_<n>` parameters `opt_arguments` added, by function id: the function is
+    /// rebuilt with them once its body is transformed (`fn.argnames.push(argname)`).
+    static PENDING_PARAMS: std::cell::RefCell<ast::IdMap<Vec<String>>> = std::cell::RefCell::new(ast::IdMap::default());
+}
+
+/// The parameters `opt_arguments` added to function `func`, taken.
+pub(crate) fn take_added_params(func: &N) -> Vec<N> {
+    let names = PENDING_PARAMS.with(|p| p.borrow_mut().remove(&func.id())).unwrap_or_default();
+    names.into_iter().map(|name| atom(func, Data::Symbol { name, kind: SymKind::Funarg, quote: None })).collect()
 }

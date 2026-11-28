@@ -2164,7 +2164,12 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let (args, c2) = map_list(args, cx);
             expose(cx, n, c1 || c2, || func(&name, &args));
             let (body, c3) = map_list(body, cx);
-            finish(n, Data::Func { kind: *kind, name, args, body, async_: *async_, generator: *generator }, c1 || c2 || c3)
+            // `arguments[i]` past the parameters added `argument_<i>` (`OPT_ARGUMENTS`).
+            let added = unary::take_added_params(n);
+            let c4 = !added.is_empty();
+            let mut args = args;
+            args.extend(added);
+            finish(n, Data::Func { kind: *kind, name, args, body, async_: *async_, generator: *generator }, c1 || c2 || c3 || c4)
         }
         Data::Class { stmt, name, extends, props } => {
             let (name, c1) = map_opt(name, cx);

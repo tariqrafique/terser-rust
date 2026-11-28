@@ -166,7 +166,8 @@ fn opt_table(n: &N, cx: &Cx) -> Option<N> {
         // terser `def_optimize(AST_DefaultAssign)`.
         Data::DefaultAssign { .. } => optimize_default_assign(n, cx),
         // terser `def_optimize(AST_Dot)` / `def_optimize(AST_Sub)`.
-        Data::Dot { .. } | Data::Sub { .. } if cx.opts.properties || cx.opts.evaluate => fold_prop_access(n, cx),
+        // (`unsafe_proto` and `arguments` work without `properties` / `evaluate`.)
+        Data::Dot { .. } | Data::Sub { .. } => fold_prop_access(n, cx),
         // terser `def_optimize(AST_Chain)`.
         Data::Chain { .. } => optimize_chain(n, cx),
         // terser `def_optimize(AST_UnaryPostfix)`.
@@ -3398,7 +3399,7 @@ pub(crate) fn is_nullish(n: &N, cx: &Cx) -> bool {
     is_null_or_undefined(n, cx) || is_nullish_shortcircuited(n, cx)
 }
 
-fn is_nullish_shortcircuited(n: &N, cx: &Cx) -> bool {
+pub(crate) fn is_nullish_shortcircuited(n: &N, cx: &Cx) -> bool {
     match &n.data {
         Data::Dot { expr, optional, .. } | Data::Sub { expr, optional, .. } | Data::Call { expr, optional, .. } => {
             (*optional && is_null_or_undefined(expr, cx)) || is_nullish_shortcircuited(expr, cx)
