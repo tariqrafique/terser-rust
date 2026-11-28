@@ -7,6 +7,27 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+/// Hashes an address (or any `usize`) by one multiply.
+#[derive(Default, Clone, Copy)]
+pub struct PtrHasher(u64);
+
+impl std::hash::Hasher for PtrHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    fn write_usize(&mut self, v: usize) {
+        self.0 = (v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+pub type PtrMap<V> = HashMap<usize, V, std::hash::BuildHasherDefault<PtrHasher>>;
+pub type PtrSet = std::collections::HashSet<usize, std::hash::BuildHasherDefault<PtrHasher>>;
+
 pub struct PErr {
     pub message: String,
     pub line: u32,
@@ -28,35 +49,10 @@ pub enum TokVal {
     Undef,
     /// Punctuation, an operator, a keyword or an atom.
     Static(&'static str),
-    Str(String),
+    /// A slice of the source: byte offset and byte length.
+    Src(u32, u32),
+    Str(Box<str>),
     Num(f64),
-}
-
-impl TokVal {
-    /// JavaScript string concatenation (`+`) of the token value.
-    pub fn error_string(&self) -> String {
-        match self {
-            TokVal::Undef => "undefined".to_string(),
-            TokVal::Static(s) => s.to_string(),
-            TokVal::Str(s) => s.clone(),
-            TokVal::Num(n) => js_num_to_string(*n),
-        }
-    }
-    pub fn ast_string(&self) -> String {
-        match self {
-            TokVal::Undef => String::new(),
-            TokVal::Static(s) => s.to_string(),
-            TokVal::Str(s) => s.clone(),
-            TokVal::Num(n) => js_num_to_string(*n),
-        }
-    }
-    pub fn as_str(&self) -> Option<&str> {
-        match self {
-            TokVal::Str(s) => Some(s),
-            TokVal::Static(s) => Some(s),
-            _ => None,
-        }
-    }
 }
 
 /// `Number.prototype.toString(10)`, including `e+` for positive exponents.
@@ -674,8 +670,14 @@ pub struct LiveTok {
     snap: Option<Rc<Tok>>,
 }
 
-pub struct Tokenizer {
+pub struct Tokenizer<'a> {
+    src: &'a str,
     text: Vec<u16>,
+    /// For each non-ASCII character of the source, the UTF-16 position after it and the
+    /// number of bytes by which byte offsets are ahead of UTF-16 positions from there on.
+    nonascii: Vec<(u32, u32)>,
+    /// The entries of `nonascii` at or before the last position asked for.
+    na_cursor: usize,
     pub pos: usize,
     tokpos: usize,
     line: u32,
@@ -695,9 +697,9 @@ pub struct Tokenizer {
     previous_token: Option<usize>,
     /// terser `LATEST_RAW`, as a range of the source.
     latest_raw: (usize, usize),
-    pub template_raws: HashMap<usize, String>,
+    pub template_raws: PtrMap<String>,
     /// Cooked string contents that contain lone surrogates, by token.
-    units: HashMap<usize, Vec<u16>>,
+    units: PtrMap<Vec<u16>>,
     pub tokens: Vec<LiveTok>,
     /// The comment lists (JS arrays, shared between tokens); a list's identity is its index.
     pub lists: Vec<Vec<Comment>>,
@@ -710,12 +712,32 @@ pub struct Tokenizer {
     shebang: bool,
 }
 
-impl Tokenizer {
-    pub fn new(src: &str, html5_comments: bool, shebang: bool) -> Self {
-        let text: Vec<u16> = if src.is_ascii() { src.bytes().map(u16::from).collect() } else { src.encode_utf16().collect() };
+impl<'a> Tokenizer<'a> {
+    pub fn new(src: &'a str, html5_comments: bool, shebang: bool) -> Self {
+        let bytes = src.as_bytes();
+        let mut text: Vec<u16> = Vec::with_capacity(bytes.len());
+        let mut nonascii = Vec::new();
+        let mut i = 0;
+        let mut delta = 0u32;
+        while i < bytes.len() {
+            let run = bytes[i..].iter().position(|&b| b >= 0x80).unwrap_or(bytes.len() - i);
+            text.extend(bytes[i..i + run].iter().map(|&b| u16::from(b)));
+            i += run;
+            if let Some(ch) = src[i..].chars().next() {
+                let mut buf = [0u16; 2];
+                let units = ch.encode_utf16(&mut buf);
+                text.extend_from_slice(units);
+                delta += (ch.len_utf8() - units.len()) as u32;
+                nonascii.push((text.len() as u32, delta));
+                i += ch.len_utf8();
+            }
+        }
         let n = text.len();
         let mut tz = Self {
+            src,
             text,
+            nonascii,
+            na_cursor: 0,
             pos: 0,
             tokpos: 0,
             line: 1,
@@ -733,8 +755,8 @@ impl Tokenizer {
             prev_was_dot: false,
             previous_token: None,
             latest_raw: (0, 0),
-            template_raws: HashMap::new(),
-            units: HashMap::new(),
+            template_raws: PtrMap::default(),
+            units: PtrMap::default(),
             tokens: Vec::with_capacity(n / 5 + 16),
             lists: Vec::with_capacity(n / 5 + 16),
             pos_index: vec![0; n + 2],
@@ -747,6 +769,48 @@ impl Tokenizer {
         tz
     }
 
+    /// The byte offset in the source of the UTF-16 position `pos` (a character boundary).
+    fn byte_of(&mut self, pos: usize) -> usize {
+        if self.nonascii.is_empty() {
+            return pos;
+        }
+        let mut c = self.na_cursor;
+        if c > 0 && self.nonascii[c - 1].0 as usize > pos {
+            c = self.nonascii.partition_point(|e| e.0 as usize <= pos);
+        } else {
+            while c < self.nonascii.len() && self.nonascii[c].0 as usize <= pos {
+                c += 1;
+            }
+        }
+        self.na_cursor = c;
+        pos + if c == 0 { 0 } else { self.nonascii[c - 1].1 as usize }
+    }
+
+    /// The source between two UTF-16 positions as a token value.
+    fn src_val(&mut self, start: usize, end: usize) -> TokVal {
+        let a = self.byte_of(start);
+        let b = self.byte_of(end);
+        TokVal::Src(a as u32, (b - a) as u32)
+    }
+
+    fn val_of<'t>(&'t self, value: &'t TokVal) -> Option<&'t str> {
+        match value {
+            TokVal::Static(s) => Some(s),
+            TokVal::Src(at, len) => Some(self.src.get(*at as usize..(*at + *len) as usize).unwrap_or("")),
+            TokVal::Str(s) => Some(s),
+            TokVal::Undef | TokVal::Num(_) => None,
+        }
+    }
+
+    /// The token's value as the `ast::Tok` holds it.
+    fn ast_string(&self, value: &TokVal) -> String {
+        match value {
+            TokVal::Undef => String::new(),
+            TokVal::Num(n) => js_num_to_string(*n),
+            other => self.val_of(other).unwrap_or("").to_string(),
+        }
+    }
+
     fn fresh_list(&mut self) -> u32 {
         self.lists.push(Vec::new());
         (self.lists.len() - 1) as u32
@@ -757,7 +821,7 @@ impl Tokenizer {
         let t = &self.tokens[idx];
         Tok {
             ty: t.ty.name(),
-            value: t.value.ast_string(),
+            value: self.ast_string(&t.value),
             line: t.line,
             col: t.col,
             pos: t.pos,
@@ -799,8 +863,8 @@ impl Tokenizer {
 
     /// The snapshots that no longer show their token as the table holds it, by address, with
     /// the token a node holding one should show: the first token at its position.
-    pub fn stale_snaps(&self) -> HashMap<usize, usize> {
-        let mut out = HashMap::new();
+    pub fn stale_snaps(&self) -> PtrMap<usize> {
+        let mut out = PtrMap::default();
         for (old, idx) in &self.stale {
             let target = self.index_of_pos(self.tokens[*idx].pos).unwrap_or(*idx);
             out.insert(Rc::as_ptr(old) as usize, target);
@@ -830,8 +894,13 @@ impl Tokenizer {
         self.text[self.latest_raw.0..self.latest_raw.1].contains(&(b'\\' as u16))
     }
 
+    /// JavaScript string concatenation (`+`) of the token value.
     pub fn val_str(&self, idx: usize) -> String {
-        self.tokens[idx].value.error_string()
+        match &self.tokens[idx].value {
+            TokVal::Undef => "undefined".to_string(),
+            TokVal::Num(n) => js_num_to_string(*n),
+            other => self.val_of(other).unwrap_or("").to_string(),
+        }
     }
     pub fn ty(&self, idx: usize) -> &'static str {
         self.tokens[idx].ty.name()
@@ -840,7 +909,17 @@ impl Tokenizer {
         self.tokens[idx].ty
     }
     pub fn str_val(&self, idx: usize) -> Option<&str> {
-        self.tokens[idx].value.as_str()
+        self.val_of(&self.tokens[idx].value)
+    }
+    /// Whether the token's value is the string `v`.
+    #[inline(always)]
+    pub fn val_is(&self, idx: usize, v: &str) -> bool {
+        match &self.tokens[idx].value {
+            TokVal::Static(s) => *s == v,
+            TokVal::Src(at, len) => *len as usize == v.len() && self.src.as_bytes().get(*at as usize..(*at + *len) as usize) == Some(v.as_bytes()),
+            TokVal::Str(s) => **s == *v,
+            TokVal::Undef | TokVal::Num(_) => false,
+        }
     }
     pub fn nlb(&self, idx: usize) -> bool {
         self.tokens[idx].nlb
@@ -1003,17 +1082,6 @@ impl Tokenizer {
         }
         self.previous_token = Some(idx);
         idx
-    }
-
-    /// [`Tokenizer::push_token`] with `regex_allowed` worked out from the type and value.
-    fn make_token(&mut self, ty: TT, value: TokVal) -> usize {
-        let v = value.as_str().unwrap_or("");
-        let regex_allowed = (ty == TT::Operator && !is_unary_postfix(v))
-            || (ty == TT::Keyword && is_kw_before_expr(v))
-            || (ty == TT::Punc && is_punc_before_expr(v))
-            || ty == TT::Arrow;
-        let dot = ty == TT::Punc && matches!(v, "." | "?.");
-        self.push_token(ty, value, regex_allowed, dot)
     }
 
     /// terser `token(type, value, true)` for a comment: the token is only its `nlb`, and
@@ -1220,12 +1288,12 @@ impl Tokenizer {
             let allow_e = re_hex().is_match(without_n);
             let valid = parse_js_number(without_n, allow_e);
             if !has_dot && re_bigint().is_match(&num) && valid.is_some() {
-                return Ok(self.make_token(TT::BigInt, TokVal::Str(without_n.to_string())));
+                return Ok(self.push_token(TT::BigInt, TokVal::Str(without_n.into()), false, false));
             }
             return Err(self.parse_error("Invalid or unexpected token"));
         }
         match parse_js_number(&num, true) {
-            Some(v) => Ok(self.make_token(TT::Num, TokVal::Num(v))),
+            Some(v) => Ok(self.push_token(TT::Num, TokVal::Num(v), false, false)),
             None => Err(self.parse_error(format!("Invalid syntax: {num}"))),
         }
     }
@@ -1366,8 +1434,8 @@ impl Tokenizer {
 
     fn finish_units(units: Vec<u16>) -> (TokVal, Option<Vec<u16>>) {
         match String::from_utf16(&units) {
-            Ok(s) => (TokVal::Str(s), None),
-            Err(_) => (TokVal::Str(String::from_utf16_lossy(&units)), Some(units)),
+            Ok(s) => (TokVal::Str(s.into()), None),
+            Err(_) => (TokVal::Str(String::from_utf16_lossy(&units).into()), Some(units)),
         }
     }
 
@@ -1376,7 +1444,6 @@ impl Tokenizer {
         let quote_unit = self.text[start_pos];
         // A string without escapes, line terminators or surrogates is a slice of the source.
         let body = &self.text[start_pos + 1..];
-        let mut ascii = true;
         let mut len = None;
         for (i, &u) in body.iter().enumerate() {
             if u == quote_unit {
@@ -1387,21 +1454,15 @@ impl Tokenizer {
                 if (0xd800..=0xdfff).contains(&u) || u == 0x2028 || u == 0x2029 {
                     break;
                 }
-                ascii = false;
             } else if u == b'\\' as u16 || u == 0x0a || u == 0x0d {
                 break;
             }
         }
         if let Some(len) = len {
-            let units = &body[..len];
-            let value = if ascii {
-                String::from_utf8(units.iter().map(|&u| u as u8).collect()).unwrap_or_default()
-            } else {
-                String::from_utf16_lossy(units)
-            };
+            let value = self.src_val(start_pos + 1, start_pos + 1 + len);
             self.pos += len + 2;
             self.col += len as u32 + 2;
-            let idx = self.push_token(TT::Str, TokVal::Str(value), false, false);
+            let idx = self.push_token(TT::Str, value, false, false);
             self.latest_raw = (start_pos, self.pos);
             self.tokens[idx].quote = Some(quote_unit as u8 as char);
             return Ok(idx);
@@ -1470,7 +1531,7 @@ impl Tokenizer {
                     .previous_token
                     .map(|p| {
                         let t = &self.tokens[p];
-                        t.ty == TT::Name || (t.ty == TT::Punc && matches!(t.value.as_str(), Some(")" | "]")))
+                        t.ty == TT::Name || (t.ty == TT::Punc && matches!(t.value, TokVal::Static(")" | "]")))
                     })
                     .unwrap_or(false);
                 let escaped = self
@@ -1617,7 +1678,7 @@ impl Tokenizer {
         }
         let flags = self.read_name()?;
         let value = format!("/{source}/{flags}");
-        Ok(self.push_token(TT::Regexp, TokVal::Str(value), false, false))
+        Ok(self.push_token(TT::Regexp, TokVal::Str(value.into()), false, false))
     }
 
     /// terser `read_operator`: `op` grows while the next character makes a longer operator.
@@ -1697,10 +1758,10 @@ impl Tokenizer {
             }
         }
         let name = match word {
-            Ok((start, end)) => units_string(&self.text[start..end]),
-            Err(name) => name,
+            Ok((start, end)) => self.src_val(start, end),
+            Err(name) => TokVal::Str(name.into()),
         };
-        self.push_token(TT::Name, TokVal::Str(name), false, false)
+        self.push_token(TT::Name, name, false, false)
     }
 
     fn read_word(&mut self) -> Result<usize, PErr> {
@@ -1710,8 +1771,11 @@ impl Tokenizer {
 
     fn read_private_word(&mut self) -> Result<usize, PErr> {
         self.bump_ascii();
-        let name = self.read_name()?;
-        Ok(self.push_token(TT::PrivateName, TokVal::Str(name), false, false))
+        let name = match self.read_name_range()? {
+            Ok((start, end)) => self.src_val(start, end),
+            Err(name) => TokVal::Str(name.into()),
+        };
+        Ok(self.push_token(TT::PrivateName, name, false, false))
     }
 
     fn is_option_chain_op(&self) -> bool {
@@ -2024,10 +2088,12 @@ impl Tokenizer {
     /// `_ts_gt_operator`'s `S.token.value = S.token.value.slice(1)`.
     pub fn drop_first_char(&mut self, tok: usize) {
         match &mut self.tokens[tok].value {
-            TokVal::Str(s) => {
-                s.remove(0);
-            }
+            TokVal::Str(s) => *s = s[1..].into(),
             TokVal::Static(s) => *s = &s[1..],
+            TokVal::Src(at, len) => {
+                *at += 1;
+                *len -= 1;
+            }
             _ => {}
         }
         if let Some(old) = self.tokens[tok].snap.take() {
