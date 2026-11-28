@@ -595,6 +595,19 @@ fn inline_symbolref(n: &N, name: &str, cx: &Cx) -> Option<N> {
             if matches!(value.data, Data::Func { .. }) && !optimized {
                 cx.pre_tighten.borrow_mut().insert(value.id());
             }
+            // A single-use value not optimized yet in this pass (an IIFE argument,
+            // read in the body before the arguments are descended) is optimized here,
+            // at the reference (`fixed.optimize(compressor)`): a `NaN` from the last
+            // pass is `0/0` under a parameter `NaN` (`def_optimize(AST_NaN)`'s
+            // `find_variable`), a global `undefined` is `void 0`.
+            // (A constant for several reads is `make_node_from_constant`'s new node, which
+            // terser returns unoptimized.)
+            let single = table.def_of(n).and_then(|id| table.defs[id].fixed.as_ref()).is_some_and(|f| Rc::ptr_eq(f, &value));
+            if single && !optimized {
+                if let Some(out) = optimize_atom(&value, cx) {
+                    return Some(out);
+                }
+            }
             return Some(value);
         }
     }
@@ -602,6 +615,21 @@ fn inline_symbolref(n: &N, name: &str, cx: &Cx) -> Option<N> {
         return Some(Rc::clone(value));
     }
     None
+}
+
+/// terser `.optimize(compressor)` of a value `inline_into_symbolref` moves, for the
+/// nodes whose optimizer reads the reference's scope: `AST_SymbolRef`, `AST_NaN`
+/// (the port's `NaN` number) and `AST_Infinity`.
+fn optimize_atom(value: &N, cx: &Cx) -> Option<N> {
+    match &value.data {
+        Data::Symbol { kind: ast::SymKind::Ref, .. } => rewrite_global(value, cx),
+        Data::Number { value: v, .. } if v.is_nan() => {
+            let out = nan_node(value, cx);
+            (!matches!(out.data, Data::Number { .. })).then_some(out)
+        }
+        Data::Infinity => (!keep_infinity(value, cx)).then(|| infinity(value, false)),
+        _ => None,
+    }
 }
 
 /// terser `def_optimize(AST_SymbolRef)` on an assignment target: an undeclared
