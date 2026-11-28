@@ -192,14 +192,22 @@ pub fn mangle_map(root: &N) -> Result<(HashMap<usize, String>, HashMap<String, S
 }
 
 pub fn mangle_map_with(root: &N, opts: &MangleOptions) -> Result<(HashMap<usize, String>, HashMap<String, String>), ScopeError> {
-    let m = mangle(root, opts)?;
-    Ok((m.names, m.privates))
+    let mut a = Analyzer::new();
+    let m = mangle_in(&mut a, root, opts)?;
+    let mut map = HashMap::new();
+    for (ptr, id) in &a.node_def {
+        if let Some(name) = m.names.get(*ptr) {
+            let _ = id;
+            map.insert(*ptr, name.to_string());
+        }
+    }
+    Ok((map, m.privates))
 }
 
 /// The name mangler's result.
 pub struct Mangled {
     /// Mangled name of each renamed symbol node (`Rc::as_ptr`).
-    pub names: HashMap<usize, String>,
+    pub names: codegen::Names,
     /// Mangled name of each private name (`#x`).
     pub privates: HashMap<String, String>,
     /// Symbol references bound to undeclared globals (`Rc::as_ptr`).
@@ -211,7 +219,10 @@ pub struct Mangled {
 /// terser `figure_out_scope`, `compute_char_frequency`, `mangle_names` and
 /// the naming of `mangle_private_properties`.
 pub fn mangle(root: &N, opts: &MangleOptions) -> Result<Mangled, ScopeError> {
-    let mut a = Analyzer::new();
+    mangle_in(&mut Analyzer::new(), root, opts)
+}
+
+fn mangle_in(a: &mut Analyzer, root: &N, opts: &MangleOptions) -> Result<Mangled, ScopeError> {
     a.opts = opts.clone();
     a.scopes[0].strict = opts.module;
     a.walk(root);
@@ -254,14 +265,11 @@ pub fn mangle(root: &N, opts: &MangleOptions) -> Result<Mangled, ScopeError> {
         freq.sort();
     }
     a.assign(&freq);
-    let mut map = HashMap::new();
-    for (ptr, id) in &a.node_def {
-        if let Some(m) = a.defs[*id].mangled.clone() {
-            if m != a.defs[*id].name {
-                map.insert(*ptr, m);
-            }
-        }
-    }
+    let map: codegen::Names = a
+        .node_def
+        .iter()
+        .filter_map(|(ptr, id)| a.defs[*id].mangled.clone().filter(|m| *m != a.defs[*id].name).map(|m| (*ptr, m)))
+        .collect();
     let mut privates = HashMap::new();
     let mut n = -1i32;
     for name in &a.privates {

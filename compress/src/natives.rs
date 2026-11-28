@@ -1958,7 +1958,7 @@ pub(crate) fn unsafe_function(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N>
     let Data::Func { args: fargs, body: fbody, .. } = &fun.data else {
         return None;
     };
-    let print = |node: &N| codegen::print_mangled(node, mangled.names.clone(), mangled.privates.clone());
+    let print = |node: &N| codegen::print_mangled(node, &mangled.names, &mangled.privates);
     let names: Vec<String> = fargs.iter().map(print).collect();
     // `AST_BlockStatement.prototype._codegen.call(fun, ..)`, then `/^{|}$/g` removed.
     let block = print(&ast::Node::new(Data::Block { body: fbody.clone() }));

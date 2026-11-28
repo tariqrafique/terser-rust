@@ -11,6 +11,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+pub mod fx;
 pub mod prof;
 mod walk;
 pub use walk::{
