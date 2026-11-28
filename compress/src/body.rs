@@ -17,7 +17,7 @@ struct St {
     changed: bool,
     /// terser `def.references` still counts writes that `join_object_assignments`
     /// moved into the literal. Name → removed references, for `collapse`.
-    phantom: std::collections::HashMap<String, usize>,
+    phantom: ast::fx::FxHashMap<String, usize>,
 }
 
 pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
@@ -100,7 +100,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                         };
                         // A parameter or `var` with the lambda's own name is the same
                         // definition, whose `orig[0]` is the `AST_SymbolLambda`.
-                        let mut own = std::collections::HashSet::new();
+                        let mut own = ast::fx::FxHashSet::default();
                         if !matches!(kind, ast::FuncKind::Decl) {
                             if let Some(Data::Symbol { name, .. }) = name.as_ref().map(|n| &n.data) {
                                 own.insert(name.clone());
@@ -112,48 +112,21 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                 }
                 let _xx = ast::prof::excl("x.su.visible");
                 crate::tighten::set_visible(visible_names(cx, foreign(cx)));
+                // What collapse asks the symbol table (`tighten.rs` `Facts`) is answered per
+                // node while the statements are as they are here, so the table is lent to
+                // the step; `may_throw_on_access` needs the compressor, so its set is made now.
+                let mut lambda_def = None;
                 if let Some(table) = cx.syms.as_ref() {
-                    let mut map = std::collections::HashMap::new();
-                    let mut orig = std::collections::HashMap::new();
-                    let _xx = ast::prof::excl("x.su.collect_vardef_refs");
-                    for st in &stmts {
-                        collect_vardef_refs(st, table, &mut map, &mut orig);
-                    }
                     // terser `is_lhs_read_only`: a definition whose `orig[0]` is the
                     // enclosing function expression's own name (`AST_SymbolLambda`),
                     // redeclared by a `var` (`usize::MAX - 1`).
-                    let lambda_def = cx.parents.iter().rev().find(|p| matches!(p.data, Data::Func { .. })).and_then(|f| match &f.data {
+                    lambda_def = cx.parents.iter().rev().find(|p| matches!(p.data, Data::Func { .. })).and_then(|f| match &f.data {
                         Data::Func { kind: FuncKind::Expr, name: Some(name), .. } => table.def_of(name),
                         _ => None,
                     });
-                    if let Some(lam) = lambda_def {
-                        for st in &stmts {
-                            mark_lambda_vardefs(st, table, lam, &mut map);
-                        }
-                    }
-                    crate::tighten::set_referenced(map, orig);
                     let _xx = ast::prof::excl("x.su.table_escaped");
                     crate::tighten::set_table_escaped(table_escaped(cx));
-                    let mut lexical = std::collections::HashSet::new();
-                    let _xx = ast::prof::excl("x.su.collect_lexical_targets");
-                    for st in &stmts {
-                        collect_lexical_targets(st, table, &mut lexical);
-                    }
-                    crate::tighten::set_lexical_targets(lexical);
-                    let mut declared = std::collections::HashMap::new();
-                    let _xx = ast::prof::excl("x.su.collect_declared_refs");
-                    for st in &stmts {
-                        collect_declared_refs(st, table, cx.opts.unsafe_opt, &mut declared);
-                    }
-                    crate::tighten::set_declared_refs(declared);
-                    let mut spread = std::collections::HashMap::new();
-                    let mut targets = std::collections::HashMap::new();
-                    let _xx = ast::prof::excl("x.su.collect_spread_refs");
-                    for st in &stmts {
-                        collect_spread_refs(st, table, &mut spread, &mut targets);
-                    }
-                    crate::tighten::set_spread_refs(spread, targets);
-                    let mut safe = std::collections::HashSet::new();
+                    let mut safe = ast::fx::FxHashSet::default();
                     let _xx = ast::prof::excl("x.su.collect_safe_receivers");
                     for st in &stmts {
                         collect_safe_receivers(st, cx, &mut safe);
@@ -163,12 +136,6 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                         collect_safe_receivers(arg, cx, &mut safe);
                     }
                     crate::tighten::set_safe_receivers(safe);
-                    let mut writable = std::collections::HashSet::new();
-                    let _xx = ast::prof::excl("x.su.collect_prop_writable");
-                    for st in &stmts {
-                        collect_prop_writable(st, table, &mut writable);
-                    }
-                    crate::tighten::set_prop_writable(writable);
                 } else {
                     crate::tighten::set_spread_refs(Default::default(), Default::default());
                     crate::tighten::set_safe_receivers(Default::default());
@@ -178,15 +145,21 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                     crate::tighten::set_declared_refs(Default::default());
                 }
                 let _xx = ast::prof::excl("x.su.rest");
-                let mut pure = std::collections::HashMap::new();
+                let mut pure = ast::fx::FxHashMap::default();
                 if cx.opts.unsafe_opt || cx.opts.builtins_pure || cx.opts.pure_new {
                     for st in stmts.iter().chain(iife.iter().flat_map(|i| i.args.iter())) {
                         collect_pure_calls(st, cx, &mut pure);
                     }
                 }
                 crate::tighten::set_pure_calls(pure);
+                // An IIFE's parameters and arguments are not in `stmts`: the sets are made
+                // at once then, so a query about one of them finds nothing, as before.
+                let eager = iife.is_some();
                 crate::tighten::set_iife(iife.take());
                 let _x2 = ast::prof::excl("x.collapse.step");
+                if let Some(table) = cx.syms.take() {
+                    crate::tighten::lend_facts(crate::tighten::Facts { table, stmts: stmts.clone(), lambda_def, unsafe_opt: cx.opts.unsafe_opt }, eager);
+                }
                 let (next, changed) = crate::tighten::collapse_step(
                     stmts,
                     cx.opts.unused,
@@ -197,6 +170,9 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                     &st.phantom,
                     scope.3,
                 );
+                if let Some(table) = crate::tighten::return_facts() {
+                    cx.syms = Some(table);
+                }
                 drop(_x2);
                 iife = crate::tighten::take_iife();
                 stmts = next;
@@ -399,7 +375,7 @@ fn visible_names(cx: &Cx, skip_self: bool) -> Option<crate::names::Names> {
 
 /// The names of the declared definitions of scope `id` (`SymTable.scope_defs`), cached
 /// until `define_hoisted` adds one.
-fn scope_def_names(cx: &Cx, table: &crate::syms::SymTable, id: usize) -> Option<Rc<std::collections::HashSet<String>>> {
+fn scope_def_names(cx: &Cx, table: &crate::syms::SymTable, id: usize) -> Option<Rc<ast::fx::FxHashSet<String>>> {
     let defs = table.scope_defs.get(&id)?;
     let mut cache = cx.scope_def_names.borrow_mut();
     if let Some((len, names)) = cache.get(&id) {
@@ -407,7 +383,7 @@ fn scope_def_names(cx: &Cx, table: &crate::syms::SymTable, id: usize) -> Option<
             return Some(Rc::clone(names));
         }
     }
-    let names: std::collections::HashSet<String> = defs.iter().filter(|&&d| !table.defs[d].undeclared).map(|&d| table.defs[d].name.clone()).collect();
+    let names: ast::fx::FxHashSet<String> = defs.iter().filter(|&&d| !table.defs[d].undeclared).map(|&d| table.defs[d].name.clone()).collect();
     let names = Rc::new(names);
     cache.insert(id, (defs.len(), Rc::clone(&names)));
     Some(names)
@@ -417,9 +393,9 @@ fn scope_def_names(cx: &Cx, table: &crate::syms::SymTable, id: usize) -> Option<
 /// reference counts (`Cx.injected_refs`): terser appends each to one scope's
 /// `variables`, so a name resolves to it only through that scope, and only
 /// when no nearer scope defines the name.
-fn visible_injected(cx: &Cx) -> std::collections::HashMap<String, usize> {
+fn visible_injected(cx: &Cx) -> ast::fx::FxHashMap<String, usize> {
     let refs = cx.injected_refs.borrow();
-    let mut out = std::collections::HashMap::new();
+    let mut out = ast::fx::FxHashMap::default();
     if refs.is_empty() {
         return out;
     }
@@ -1052,7 +1028,7 @@ fn sequencesize_2(stmts: &mut Vec<N>, cx: &mut Cx, st: &mut St) {
 /// terser `tighten-body.js` `join_object_assignments`: leading `name.prop = const`
 /// writes after `var name = {...}` move into the literal. Returns the new
 /// definitions and the expressions left over.
-fn join_object_assignments(defn: &N, body: &N, cx: &Cx, phantom: &mut std::collections::HashMap<String, usize>) -> Option<(N, Vec<N>)> {
+fn join_object_assignments(defn: &N, body: &N, cx: &Cx, phantom: &mut ast::fx::FxHashMap<String, usize>) -> Option<(N, Vec<N>)> {
     let Data::Defs { kind, defs, await_ } = &defn.data else { return None };
     if *kind == DefKind::Using {
         return None;
@@ -1412,8 +1388,87 @@ fn append_defs(n: &N, more: &[N]) -> N {
     eval::edit(n, Data::Defs { kind: *kind, defs, await_: *await_ })
 }
 
+/// The sets collapse reads from the symbol table, over `stmts` (`tighten.rs` `Facts`): the
+/// `demand_*` functions below answer the same per node.
+pub(crate) fn collect_table_facts(stmts: &[N], table: &crate::syms::SymTable, lambda_def: Option<usize>, unsafe_opt: bool) {
+    let _x = ast::prof::excl("x.su.materialize");
+    let mut map = ast::fx::FxHashMap::default();
+    let mut orig = ast::fx::FxHashMap::default();
+    for st in stmts {
+        collect_vardef_refs(st, table, &mut map, &mut orig);
+    }
+    if let Some(lam) = lambda_def {
+        for st in stmts {
+            mark_lambda_vardefs(st, table, lam, &mut map);
+        }
+    }
+    crate::tighten::set_referenced(map, orig);
+    let mut lexical = ast::fx::FxHashSet::default();
+    for st in stmts {
+        collect_lexical_targets(st, table, &mut lexical);
+    }
+    crate::tighten::set_lexical_targets(lexical);
+    let mut declared = ast::fx::FxHashMap::default();
+    for st in stmts {
+        collect_declared_refs(st, table, unsafe_opt, &mut declared);
+    }
+    crate::tighten::set_declared_refs(declared);
+    let mut spread = ast::fx::FxHashMap::default();
+    let mut targets = ast::fx::FxHashMap::default();
+    for st in stmts {
+        collect_spread_refs(st, table, &mut spread, &mut targets);
+    }
+    crate::tighten::set_spread_refs(spread, targets);
+    let mut writable = ast::fx::FxHashSet::default();
+    for st in stmts {
+        collect_prop_writable(st, table, &mut writable);
+    }
+    crate::tighten::set_prop_writable(writable);
+}
+
+/// `collect_lexical_targets` for one assignment or `++` / `--` target outside nested functions.
+pub(crate) fn demand_lexical_target(t: &N, table: &crate::syms::SymTable) -> bool {
+    matches!(t.data, Data::Symbol { .. }) && table.def_of(t).is_some_and(|id| table.defs[id].lexical)
+}
+
+/// `collect_declared_refs` for one node.
+pub(crate) fn demand_declared_ref(n: &N, table: &crate::syms::SymTable, unsafe_opt: bool) -> Option<bool> {
+    let Data::Symbol { kind: ast::SymKind::Ref | ast::SymKind::Export, name, .. } = &n.data else { return None };
+    let id = table.def_of(n)?;
+    Some(!table.defs[id].undeclared || (unsafe_opt && crate::pure_access_global(name)))
+}
+
+/// `collect_vardef_refs` and `mark_lambda_vardefs` for the name of one `var` definition
+/// outside nested functions and classes: (`REFERENCED`, `ORIG`).
+pub(crate) fn demand_vardef(name: &N, table: &crate::syms::SymTable, lambda_def: Option<usize>) -> Option<(usize, usize)> {
+    let id = table.def_of(name)?;
+    let referenced = if lambda_def == Some(id) { usize::MAX - 1 } else { table.referenced(name).unwrap_or(usize::MAX) };
+    Some((referenced, table.defs[id].orig_count.saturating_sub(table.defs[id].eliminated.get()) as usize))
+}
+
+/// `collect_spread_refs` for the operand of one spread.
+pub(crate) fn demand_spread_ref(expr: &N, table: &crate::syms::SymTable) -> Option<usize> {
+    if !matches!(expr.data, Data::Symbol { kind: ast::SymKind::Ref, .. }) {
+        return None;
+    }
+    table.def_of(expr).map(|id| table.defs[id].ref_count())
+}
+
+/// `collect_spread_refs` for one assignment or `++` / `--` target.
+pub(crate) fn demand_target_ref(t: &N, table: &crate::syms::SymTable) -> Option<usize> {
+    if !matches!(t.data, Data::Symbol { kind: ast::SymKind::Ref, .. }) {
+        return None;
+    }
+    table.referenced(t)
+}
+
+/// `collect_prop_writable` for one assignment or `++` / `--` target.
+pub(crate) fn demand_prop_writable(t: &N, table: &crate::syms::SymTable) -> bool {
+    matches!(t.data, Data::Dot { .. } | Data::Sub { .. }) && !lhs_read_only(t, table)
+}
+
 /// Assignment and `++` / `--` targets that resolve to a `let` / `const` definition.
-fn collect_lexical_targets(n: &N, table: &crate::syms::SymTable, out: &mut std::collections::HashSet<usize>) {
+fn collect_lexical_targets(n: &N, table: &crate::syms::SymTable, out: &mut ast::fx::FxHashSet<usize>) {
     let target = match &n.data {
         Data::Func { .. } => return,
         Data::Assign { left, .. } => Some(left),
@@ -1432,7 +1487,7 @@ fn collect_lexical_targets(n: &N, table: &crate::syms::SymTable, out: &mut std::
 /// (`...x`): the collapse scanner stops at one with more than one reference.
 /// And `def.references.length - def.replaced` of each assignment or `++` / `--`
 /// target (`replace_all_symbols`).
-fn collect_spread_refs(n: &N, table: &crate::syms::SymTable, out: &mut std::collections::HashMap<usize, usize>, targets: &mut std::collections::HashMap<usize, usize>) {
+fn collect_spread_refs(n: &N, table: &crate::syms::SymTable, out: &mut ast::fx::FxHashMap<usize, usize>, targets: &mut ast::fx::FxHashMap<usize, usize>) {
     if let Data::Spread { expr } = &n.data {
         if let (Data::Symbol { kind: ast::SymKind::Ref, .. }, Some(id)) = (&expr.data, table.def_of(expr)) {
             out.insert(crate::syms::ptr(expr), table.defs[id].ref_count());
@@ -1453,7 +1508,7 @@ fn collect_spread_refs(n: &N, table: &crate::syms::SymTable, out: &mut std::coll
 
 /// The property access targets of assignments and `++` / `--` here that
 /// terser's collapse `is_lhs_read_only` lets through.
-fn collect_prop_writable(n: &N, table: &crate::syms::SymTable, out: &mut std::collections::HashSet<usize>) {
+fn collect_prop_writable(n: &N, table: &crate::syms::SymTable, out: &mut ast::fx::FxHashSet<usize>) {
     let target = match &n.data {
         Data::Assign { left, .. } => Some(left),
         Data::Unary { op, expr, .. } if op == "++" || op == "--" => Some(expr),
@@ -1506,7 +1561,7 @@ fn lhs_read_only(n: &N, table: &crate::syms::SymTable) -> bool {
 /// The symbols read as the object of a property access (`x.p`, `x[k]`) that
 /// terser's `may_throw_on_access` clears: `pure_getters` and a value that is
 /// not null, undefined or an object with a getter (`_dot_throw`).
-fn collect_safe_receivers(n: &N, cx: &Cx, out: &mut std::collections::HashSet<usize>) {
+fn collect_safe_receivers(n: &N, cx: &Cx, out: &mut ast::fx::FxHashSet<usize>) {
     if let Data::Dot { expr, optional: false, .. } | Data::Sub { expr, optional: false, .. } = &n.data {
         if matches!(expr.data, Data::Symbol { kind: ast::SymKind::Ref, .. }) && !eval::may_throw_on_access(expr, cx) {
             out.insert(crate::syms::ptr(expr));
@@ -1517,7 +1572,7 @@ fn collect_safe_receivers(n: &N, cx: &Cx, out: &mut std::collections::HashSet<us
 
 /// The calls here that the `unsafe` / `builtins_pure` natives or `pure_new` make
 /// side-effect free, for collapse's `has_side_effects` / `may_throw`.
-fn collect_pure_calls(n: &N, cx: &Cx, out: &mut std::collections::HashMap<usize, crate::tighten::PureCall>) {
+fn collect_pure_calls(n: &N, cx: &Cx, out: &mut ast::fx::FxHashMap<usize, crate::tighten::PureCall>) {
     if let Data::Call { expr, .. } = &n.data {
         if crate::natives::callee_pure_by_options(n, cx) {
             out.insert(crate::syms::ptr(n), crate::tighten::PureCall::Callee);
@@ -1530,7 +1585,7 @@ fn collect_pure_calls(n: &N, cx: &Cx, out: &mut std::collections::HashMap<usize,
 
 /// terser `is_declared` of every reference here the symbol table knows.
 
-fn collect_declared_refs(n: &N, table: &crate::syms::SymTable, unsafe_opt: bool, out: &mut std::collections::HashMap<usize, bool>) {
+fn collect_declared_refs(n: &N, table: &crate::syms::SymTable, unsafe_opt: bool, out: &mut ast::fx::FxHashMap<usize, bool>) {
     if let Data::Symbol { kind: ast::SymKind::Ref | ast::SymKind::Export, name, .. } = &n.data {
         if let Some(id) = table.def_of(n) {
             // `is_declared`: `unsafe` declares `pure_access_globals`.
@@ -1630,7 +1685,7 @@ fn iife_context(cx: &Cx) -> Option<crate::tighten::Iife> {
     // `fn_strict`: the function's own `"use strict"`.
     let fn_strict = body.iter().any(|s| matches!(&s.data, Data::Directive { value, .. } if value == "use strict"));
     // `fn.variables`: its parameters and declarations, and `arguments`.
-    let mut vars: std::collections::HashSet<String> = match (table, scope) {
+    let mut vars: ast::fx::FxHashSet<String> = match (table, scope) {
         (Some(t), Some(s)) => t.scope_defs.get(&s).map(|d| d.iter().map(|&d| t.defs[d].name.clone()).collect()).unwrap_or_default(),
         _ => crate::tighten::scope_bindings(params, body),
     };
@@ -1642,7 +1697,7 @@ fn iife_context(cx: &Cx) -> Option<crate::tighten::Iife> {
     // is not global is found: `redefined_within_scope` sees the name in the
     // definition's own scope, and `defun_scope` (this function) never encloses
     // an argument's scopes. `this` counts outside nested non-arrow functions.
-    fn overlapping(n: &N, scan_this: bool, strict: bool, vars: &std::collections::HashSet<String>, table: Option<&crate::syms::SymTable>) -> bool {
+    fn overlapping(n: &N, scan_this: bool, strict: bool, vars: &ast::fx::FxHashSet<String>, table: Option<&crate::syms::SymTable>) -> bool {
         match &n.data {
             Data::Symbol { name, kind: ast::SymKind::Ref, .. } => {
                 if vars.contains(name) {
@@ -1727,8 +1782,8 @@ fn iife_context(cx: &Cx) -> Option<crate::tighten::Iife> {
 /// defun scope being collapsed (its block scopes included), by name. A
 /// reference keeps the scope it was bound in when an optimizer moves it, and
 /// one an optimizer dropped is still counted.
-fn table_escaped(cx: &Cx) -> std::collections::HashSet<String> {
-    let mut out = std::collections::HashSet::new();
+fn table_escaped(cx: &Cx) -> ast::fx::FxHashSet<String> {
+    let mut out = ast::fx::FxHashSet::default();
     let Some(table) = cx.syms.as_ref() else { return out };
     let Some(scope) = cx.parents.iter().rev().find(|p| matches!(p.data, Data::Func { .. } | Data::Toplevel { .. } | Data::StaticBlock { .. })).and_then(|p| table.scope_of(p)) else {
         return out;
@@ -1749,7 +1804,7 @@ fn table_escaped(cx: &Cx) -> std::collections::HashSet<String> {
 
 /// Per `var` name node: terser `def.references.length - def.replaced`, and
 /// `def.orig.length` (`get_lhs`'s `declared`).
-fn mark_lambda_vardefs(n: &N, table: &crate::syms::SymTable, lam: usize, out: &mut std::collections::HashMap<usize, usize>) {
+fn mark_lambda_vardefs(n: &N, table: &crate::syms::SymTable, lam: usize, out: &mut ast::fx::FxHashMap<usize, usize>) {
     match &n.data {
         Data::Func { .. } | Data::Class { .. } => {}
         Data::VarDef { name, .. } if table.def_of(name) == Some(lam) => {
@@ -1759,7 +1814,7 @@ fn mark_lambda_vardefs(n: &N, table: &crate::syms::SymTable, lam: usize, out: &m
     }
 }
 
-fn collect_vardef_refs(n: &N, table: &crate::syms::SymTable, out: &mut std::collections::HashMap<usize, usize>, orig: &mut std::collections::HashMap<usize, usize>) {
+fn collect_vardef_refs(n: &N, table: &crate::syms::SymTable, out: &mut ast::fx::FxHashMap<usize, usize>, orig: &mut ast::fx::FxHashMap<usize, usize>) {
     match &n.data {
         Data::Func { .. } | Data::Class { .. } => {}
         Data::VarDef { name, .. } => {

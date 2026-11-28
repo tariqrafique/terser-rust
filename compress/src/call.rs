@@ -7,7 +7,7 @@
 
 use ast::{Data, FuncKind, Key, N, Node, SymKind};
 use std::cell::Cell;
-use std::collections::HashSet;
+use ast::fx::FxHashSet as HashSet;
 use std::rc::Rc;
 
 use crate::eval;
@@ -447,7 +447,7 @@ fn flatten_call_inner(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: b
     // `flatten_args`
     let mut decls: Vec<N> = Vec::new();
     let mut exprs: Vec<N> = Vec::new();
-    let mut declared: HashSet<String> = HashSet::new();
+    let mut declared: HashSet<String> = HashSet::default();
     for i in (params.len()..args.len()).rev() {
         exprs.push(Rc::clone(&args[i]));
     }
@@ -546,7 +546,7 @@ fn free_ref_shadowed(func: &N, cx: &Cx) -> bool {
                 }
             }
             Data::Func { name, args, body, .. } => {
-                let mut own = HashSet::new();
+                let mut own = HashSet::default();
                 if let Some(nm) = name {
                     binding_names(nm, &mut own);
                 }
@@ -727,7 +727,7 @@ impl Inject {
 
 /// terser `can_inject_symbols`.
 fn can_inject_symbols(func: &N, params: &[N], body: &[N], cx: &Cx) -> Option<Inject> {
-    let mut block_scoped: HashSet<String> = HashSet::new();
+    let mut block_scoped: HashSet<String> = HashSet::default();
     let mut in_loop = false;
     let stack = &cx.parents;
     if stack.len() < 2 {
@@ -789,7 +789,7 @@ fn can_inject_symbols(func: &N, params: &[N], body: &[N], cx: &Cx) -> Option<Inj
     let inline = cx.opts.inline;
     // `conflicting_def`: names declared in this scope or any parent, and names
     // this scope's code reads from outside it.
-    let mut taken: HashSet<String> = HashSet::new();
+    let mut taken: HashSet<String> = HashSet::default();
     for frame in &cx.locals {
         taken.extend(frame.iter().cloned());
     }
@@ -817,14 +817,14 @@ fn can_inject_symbols(func: &N, params: &[N], body: &[N], cx: &Cx) -> Option<Inj
         }
         None => {
             let free = cx.cached_names(scope, 1, |sc| {
-                let mut set = HashSet::new();
+                let mut set = HashSet::default();
                 free_refs(sc, &mut set);
                 set
             });
             taken.extend(free.iter().cloned());
         }
     }
-    let mut scope_vars: HashSet<String> = HashSet::new();
+    let mut scope_vars: HashSet<String> = HashSet::default();
     match &scope.data {
         Data::Func { args, body, .. } => {
             for a in args {
@@ -961,7 +961,7 @@ fn free_refs(scope: &N, out: &mut HashSet<String>) {
                 }
             }
             Data::Func { name, args, body, .. } => {
-                let mut own = HashSet::new();
+                let mut own = HashSet::default();
                 if let Some(nm) = name {
                     binding_names(nm, &mut own);
                 }
@@ -981,7 +981,7 @@ fn free_refs(scope: &N, out: &mut HashSet<String>) {
             // Block scopes: their `let` / `const` / class names (and a catch
             // parameter) are not in the enclosing scope's `enclosed`.
             Data::Block { .. } | Data::StaticBlock { .. } | Data::Switch { .. } | Data::For { .. } | Data::ForIn { .. } | Data::ForOf { .. } | Data::Catch { .. } => {
-                let mut own = HashSet::new();
+                let mut own = HashSet::default();
                 match &n.data {
                     Data::Block { body } | Data::StaticBlock { body } => lexical_names(body, &mut own),
                     Data::Switch { body, .. } => {
@@ -1385,7 +1385,7 @@ fn lambda_constant(n: &N) -> bool {
     let Data::Func { kind, name, args, body, .. } = &n.data else {
         return false;
     };
-    let mut bound = HashSet::new();
+    let mut bound = HashSet::default();
     if let Some(name) = name.as_ref().and_then(sym_str) {
         bound.insert(name.to_string());
     }

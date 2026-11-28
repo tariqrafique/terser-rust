@@ -6,7 +6,7 @@
 //! candidate into the first safe read.
 
 use ast::{Data, DefKind, Key, Node, SymKind, N};
-use std::collections::{HashMap, HashSet};
+use ast::fx::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 
 use crate::names::Names;
@@ -193,7 +193,7 @@ fn walk(n: &N, env: &Env<'_>) -> N {
 
 /// Statement list of a function, toplevel, static block, or block.
 fn tighten_scope(stmts: &[N], env: &Env<'_>, params: &[N], in_fn: bool) -> Vec<N> {
-    let mut locals = HashSet::new();
+    let mut locals = HashSet::default();
     for param in params {
         if let Some(name) = sym_name(param) {
             locals.insert(name.to_string());
@@ -286,6 +286,119 @@ thread_local! {
     static PURE_CALLS: std::cell::RefCell<HashMap<usize, PureCall>> = Default::default();
 }
 
+/// What collapse asks the symbol table about the statements it was given. The answers
+/// used to be sets filled by a walk over every statement (nested functions included) before
+/// each step, which made every block pay for its whole subtree whether or not a candidate
+/// asked. Now the step borrows the table (`lend_facts`) and each question is answered for
+/// its node (`body.rs` `demand_*`) while the tree is the one the walk would have seen: the
+/// first node the step makes (`node` / `renode`) fills the sets from the original
+/// statements (`materialize`), and from then on they answer, exactly as before, so a node
+/// the step made or moved is still not in them.
+pub(crate) struct Facts {
+    pub table: crate::syms::SymTable,
+    pub stmts: Vec<N>,
+    pub lambda_def: Option<usize>,
+    pub unsafe_opt: bool,
+}
+
+thread_local! {
+    static FACTS: std::cell::RefCell<Option<Facts>> = const { std::cell::RefCell::new(None) };
+    /// The sets are not filled yet: `FACTS` answers.
+    static ON_DEMAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn lend_facts(facts: Facts, eager: bool) {
+    FACTS.with(|f| *f.borrow_mut() = Some(facts));
+    ON_DEMAND.with(|d| d.set(true));
+    if eager {
+        materialize();
+    }
+}
+
+pub(crate) fn return_facts() -> Option<crate::syms::SymTable> {
+    ON_DEMAND.with(|d| d.set(false));
+    FACTS.with(|f| f.borrow_mut().take()).map(|f| f.table)
+}
+
+/// Fill the sets from the statements the step started with.
+#[inline]
+fn materialize() {
+    if ON_DEMAND.with(|d| d.replace(false)) {
+        FACTS.with(|f| {
+            if let Some(f) = f.borrow().as_ref() {
+                crate::body::collect_table_facts(&f.stmts, &f.table, f.lambda_def, f.unsafe_opt);
+            }
+        });
+    }
+}
+
+/// `f(facts)` while the sets are not filled.
+#[inline]
+fn on_demand<T>(f: impl FnOnce(&Facts) -> T) -> Option<T> {
+    if !ON_DEMAND.with(|d| d.get()) {
+        return None;
+    }
+    FACTS.with(|x| x.borrow().as_ref().map(f))
+}
+
+fn declared_ref(n: &N) -> Option<bool> {
+    match on_demand(|f| crate::body::demand_declared_ref(n, &f.table, f.unsafe_opt)) {
+        Some(v) => v,
+        None => DECLARED_REFS.with(|d| d.borrow().get(&ptr(n)).copied()),
+    }
+}
+
+/// `REFERENCED` of a `var` definition's name.
+fn referenced_of(name: &N) -> Option<usize> {
+    match on_demand(|f| crate::body::demand_vardef(name, &f.table, f.lambda_def)) {
+        Some(v) => v.map(|v| v.0),
+        None => REFERENCED.with(|r| r.borrow().get(&ptr(name)).copied()),
+    }
+}
+
+/// `ORIG` of a `var` definition's name.
+fn orig_of(name: &N) -> Option<usize> {
+    match on_demand(|f| crate::body::demand_vardef(name, &f.table, f.lambda_def)) {
+        Some(v) => v.map(|v| v.1),
+        None => ORIG.with(|o| o.borrow().get(&ptr(name)).copied()),
+    }
+}
+
+fn spread_ref(expr: &N) -> Option<usize> {
+    match on_demand(|f| crate::body::demand_spread_ref(expr, &f.table)) {
+        Some(v) => v,
+        None => SPREAD_REFS.with(|s| s.borrow().get(&ptr(expr)).copied()),
+    }
+}
+
+fn target_ref(t: &N) -> Option<usize> {
+    match on_demand(|f| crate::body::demand_target_ref(t, &f.table)) {
+        Some(v) => v,
+        None => TARGET_REFS.with(|s| s.borrow().get(&ptr(t)).copied()),
+    }
+}
+
+fn prop_writable(t: &N) -> bool {
+    match on_demand(|f| crate::body::demand_prop_writable(t, &f.table)) {
+        Some(v) => v,
+        None => PROP_WRITABLE.with(|w| w.borrow().contains(&ptr(t))),
+    }
+}
+
+thread_local! {
+    /// `Counts::of_stmt` `func_counts` by function node (held weakly: a live node's
+    /// address is its own).
+    static FUNC_COUNTS: std::cell::RefCell<HashMap<usize, (std::rc::Weak<Node>, Rc<HashMap<String, usize>>)>> = Default::default();
+    /// `escaped_names` `func_free` by function node.
+    static FUNC_ESCAPED: std::cell::RefCell<HashMap<usize, (std::rc::Weak<Node>, Rc<HashSet<String>>)>> = Default::default();
+}
+
+/// Drop the per-node summaries (`compress` calls it when a pass ends).
+pub(crate) fn clear_summaries() {
+    FUNC_COUNTS.with(|c| c.borrow_mut().clear());
+    FUNC_ESCAPED.with(|c| c.borrow_mut().clear());
+}
+
 /// How the compressor's options make a call side-effect free (terser
 /// `AST_Call.has_side_effects` / `may_throw`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -319,7 +432,7 @@ pub(crate) fn set_declared_refs(map: HashMap<usize, bool>) {
 /// every `let` / `const` here and in nested blocks and functions. A target
 /// the table knows is answered by its definition (`lexical_target`).
 fn lexical_by_name(n: &N, name: &str, block_names: &HashSet<String>) -> bool {
-    block_names.contains(name) && !DECLARED_REFS.with(|d| d.borrow().contains_key(&ptr(n)))
+    block_names.contains(name) && declared_ref(n).is_none()
 }
 
 /// Whether the reference `n` (named `name`) is declared: its definition when
@@ -329,7 +442,7 @@ fn is_declared(n: &N, name: &str, declared: &Names) -> bool {
     if declared.is_empty() {
         return false;
     }
-    DECLARED_REFS.with(|d| d.borrow().get(&ptr(n)).copied()).unwrap_or_else(|| declared.contains(name))
+    declared_ref(n).unwrap_or_else(|| declared.contains(name))
 }
 
 /// Names `find_variable` reaches from the scope being collapsed (terser
@@ -348,6 +461,9 @@ pub(crate) fn set_lexical_targets(set: HashSet<usize>) {
 }
 
 fn lexical_target(n: &N) -> bool {
+    if let Some(v) = on_demand(|f| crate::body::demand_lexical_target(n, &f.table)) {
+        return v;
+    }
     LEXICAL_TARGETS.with(|d| d.borrow().contains(&ptr(n)))
 }
 
@@ -375,7 +491,7 @@ pub(crate) fn lexical_names_deep(body: &[N]) -> HashSet<String> {
             }
         }
     }
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     for s in body {
         rec(s, &mut out);
     }
@@ -426,7 +542,7 @@ pub(crate) fn defun_names(params: &[N], body: &[N]) -> (HashSet<String>, HashSet
             _ => None,
         }
     }
-    let mut defuns = HashSet::new();
+    let mut defuns = HashSet::default();
     for s in body {
         if let Some(Data::Func { name: Some(nm), .. }) = defun(s).map(|d| &d.data) {
             if let Some(n) = sym_name(nm) {
@@ -434,7 +550,7 @@ pub(crate) fn defun_names(params: &[N], body: &[N]) -> (HashSet<String>, HashSet
             }
         }
     }
-    let mut others = HashSet::new();
+    let mut others = HashSet::default();
     let without: Vec<N> = body.iter().filter(|s| defun(s).is_none()).cloned().collect();
     let bound = scope_bindings(params, &without);
     for n in &defuns {
@@ -478,7 +594,7 @@ pub(crate) fn set_referenced(map: HashMap<usize, usize>, orig: HashMap<usize, us
 
 /// Bindings of a function (params and hoisted names) or a toplevel body.
 pub(crate) fn scope_bindings(params: &[N], body: &[N]) -> HashSet<String> {
-    let mut locals = HashSet::new();
+    let mut locals = HashSet::default();
     fn pattern(n: &N, out: &mut HashSet<String>) {
         match &n.data {
             Data::Symbol { name, .. } => {
@@ -499,7 +615,7 @@ pub(crate) fn scope_bindings(params: &[N], body: &[N]) -> HashSet<String> {
 
 /// `let` / `const` / class names declared directly in a block, destructured ones included.
 pub(crate) fn block_lexicals(stmts: &[N]) -> HashSet<String> {
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     for s in stmts {
         if let Data::Defs { kind: DefKind::Let | DefKind::Const, defs, .. } = &s.data {
             for d in defs {
@@ -574,7 +690,7 @@ fn names_used(stmts: &[N]) -> HashSet<String> {
         }
         ast::walk_children(n, &mut |c| rec(c, used));
     }
-    let mut used = HashSet::new();
+    let mut used = HashSet::default();
     for stmt in stmts {
         rec(stmt, &mut used);
     }
@@ -673,7 +789,7 @@ fn extract_args() -> Vec<Cand> {
         // again), then the arguments past the last parameter.
         let mut defs: Vec<(usize, N)> = Vec::new();
         let mut made: Vec<(Option<usize>, usize, N, String, N)> = Vec::new();
-        let mut names: HashSet<Option<String>> = HashSet::new();
+        let mut names: HashSet<Option<String>> = HashSet::default();
         for i in (0..len).rev() {
             let sym = &iife.params[i];
             let arg = iife.args.get(i);
@@ -747,7 +863,7 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
     let mut index = stmts.len();
     // Trace: a candidate retried after a restart with the same outcome is not reported again
     // (terser does not restart; it goes on to the earlier statements).
-    let mut traced: HashSet<String> = HashSet::new();
+    let mut traced: HashSet<String> = HashSet::default();
     while index > 0 && guard < 400 {
         index -= 1;
         // terser `extract_candidates`, then `candidates.pop()` so the last one runs first.
@@ -1001,7 +1117,7 @@ fn prop_lhs<'a>(n: &'a N, declared: &Names) -> Option<&'a str> {
     if !matches!(n.data, Data::Dot { optional: false, .. } | Data::Sub { optional: false, .. }) {
         return None;
     }
-    if expr_effects(n, declared) || !PROP_WRITABLE.with(|w| w.borrow().contains(&ptr(n))) {
+    if expr_effects(n, declared) || !prop_writable(n) {
         return None;
     }
     let mut root = n;
@@ -1125,7 +1241,7 @@ fn apply_candidate(
     // declaration `drop_unused` eliminated is gone from the tree.
     let tree_declared = counts.decls.get(&cand.name).copied().unwrap_or(0);
     let declared = match &cand.node.data {
-        Data::VarDef { name, .. } if cand.kind == Kind::Var => ORIG.with(|o| o.borrow().get(&ptr(name)).copied()).unwrap_or(tree_declared),
+        Data::VarDef { name, .. } if cand.kind == Kind::Var => orig_of(name).unwrap_or(tree_declared),
         _ => tree_declared,
     };
     // A `var` in a nested block: the block's counts are the function's when
@@ -1135,7 +1251,7 @@ fn apply_candidate(
     let block_var = env.block_only
         && cand.kind == Kind::Var
         && matches!(&cand.node.data, Data::VarDef { name, .. }
-            if declared > 1 || REFERENCED.with(|r| r.borrow().get(&ptr(name)).copied()) == Some(total))
+            if declared > 1 || referenced_of(name) == Some(total))
         && !BLOCK_LETS.with(|b| b.borrow().contains(&cand.name));
     if env.block_only && !block_assign && !block_var && !(cand.kind == Kind::Var && BLOCK_CANDS.with(|b| b.borrow().contains(&cand.name))) {
         info.port_skip = Some("block");
@@ -1151,7 +1267,7 @@ fn apply_candidate(
     // assignment).
     if cand.kind == Kind::Var {
         if let Data::VarDef { name, .. } = &cand.node.data {
-            let stale = REFERENCED.with(|r| r.borrow().get(&ptr(name)).copied());
+            let stale = referenced_of(name);
             // terser `if (!member(expr.name, def.orig)) return;`
             if stale == Some(usize::MAX) {
                 info.skip = Some("no_lhs");
@@ -1185,7 +1301,7 @@ fn apply_candidate(
     // table's when it has one (a reference in a plain copy is not among them, one an
     // optimizer dropped still is), else the tree's count.
     let referenced = match &cand.node.data {
-        Data::VarDef { name, .. } => REFERENCED.with(|r| r.borrow().get(&ptr(name)).copied()).filter(|&r| r < usize::MAX - 1).unwrap_or(total),
+        Data::VarDef { name, .. } => referenced_of(name).filter(|&r| r < usize::MAX - 1).unwrap_or(total),
         _ => total,
     };
     let mangleable = match arg_referenced {
@@ -1238,7 +1354,7 @@ fn apply_candidate(
     // Block counts do not see the whole function, so `replace_all` (which
     // trusts them) is off for a block assignment.
     // In a block, an assignment's count is the symbol table's (`def.references`).
-    let target_refs = if block_assign { TARGET_REFS.with(|t| t.borrow().get(&ptr(cand_target(cand))).copied()) } else { None };
+    let target_refs = if block_assign { target_ref(cand_target(cand)) } else { None };
     let replace_all = !side_effects
         && (!block_assign || target_refs.is_some())
         && injected.is_none_or(|count| count == 2)
@@ -1246,7 +1362,7 @@ fn apply_candidate(
             || (matches!(cand.kind, Kind::Var | Kind::Arg) && single)
             || (matches!(cand.kind, Kind::Assign | Kind::Post | Kind::Pre) && cand.prop.is_none() && target_refs.map_or(total == 2 && hidden == 0, |r| r == 2)));
     let mut lvalues = if matches!(cand.kind, Kind::Post | Kind::Pre) {
-        HashMap::new()
+        HashMap::default()
     } else {
         lvalues_of(&cand.value)
     };
@@ -1336,7 +1452,7 @@ fn apply_candidate(
         return None;
     }
     let wanted = scan.sites.len();
-    let mut left: HashMap<usize, usize> = HashMap::new();
+    let mut left: HashMap<usize, usize> = HashMap::default();
     for &s in &scan.sites {
         *left.entry(s).or_insert(0) += 1;
     }
@@ -1563,7 +1679,7 @@ fn immediate_abort(n: &N, parent: Option<&N>, st: &Scan<'_>) -> bool {
             Data::This => true,
             Data::Symbol {
                 kind: SymKind::Ref, ..
-            } => SPREAD_REFS.with(|s| s.borrow().get(&ptr(expr)).is_none_or(|&c| c > 1)),
+            } => spread_ref(expr).is_none_or(|c| c > 1),
             _ => false,
         },
         // terser `node instanceof AST_ObjectProperty && node.key instanceof AST_Node`: a
@@ -2397,17 +2513,21 @@ impl Counts {
     /// The counts of one statement: `refs_rec` and `decls_rec` on it alone.
     fn of_stmt(s: &N) -> Self {
         fn refs_rec(n: &N, parent: Option<&N>, hidden: bool, out: &mut HashMap<String, (usize, usize, usize)>, own: &mut Vec<HashSet<String>>) {
-            if let Data::Func { body, args, name, .. } = &n.data {
-                // A name the nested function binds itself is not this scope's.
-                let mut b = scope_bindings(args, body);
-                if let Some(nm) = name.as_ref().and_then(sym_name) {
-                    b.insert(nm.to_string());
+            if let Data::Func { .. } = &n.data {
+                // Every reference in a nested function is hidden; the function's summary
+                // (`func_counts`) has them by name, less the names it binds itself.
+                let summary = func_counts(n);
+                for (name, k) in summary.iter() {
+                    if own.iter().any(|b| b.contains(name)) {
+                        continue;
+                    }
+                    match out.get_mut(name) {
+                        Some(e) => e.2 += k,
+                        None => {
+                            out.insert(name.clone(), (0, 0, *k));
+                        }
+                    }
                 }
-                own.push(b);
-                for s in body {
-                    refs_rec(s, None, true, out, own);
-                }
-                own.pop();
                 return;
             }
             // A nested block scope's own `let` / `const` (and a catch parameter) is
@@ -2418,13 +2538,13 @@ impl Counts {
                     .iter()
                     .flat_map(|c| match &c.data {
                         Data::Case { body, .. } | Data::Default { body } => block_lexicals(body),
-                        _ => HashSet::new(),
+                        _ => HashSet::default(),
                     })
                     .collect(),
                 Data::For { init: Some(init), .. } => block_lexicals(std::slice::from_ref(init)),
                 Data::ForIn { init, .. } | Data::ForOf { init, .. } => block_lexicals(std::slice::from_ref(init)),
                 Data::Catch { arg: Some(arg), .. } => scope_bindings(std::slice::from_ref(arg), &[]),
-                _ => HashSet::new(),
+                _ => HashSet::default(),
             };
             if !lexical.is_empty() {
                 own.push(lexical);
@@ -2458,8 +2578,32 @@ impl Counts {
                 _ => ast::walk_children(n, &mut |c| decls_rec(c, out)),
             }
         }
-        let mut refs = HashMap::new();
-        let mut decls = HashMap::new();
+        /// The references in a function's body to names it does not bind, by name: what
+        /// the function adds to the hidden counts of any statement list it is nested in.
+        /// A pure function of the node, so it is kept per node (`FUNC_COUNTS`): the lists
+        /// of every enclosing block and every collapse round count the function again.
+        fn func_counts(n: &N) -> Rc<HashMap<String, usize>> {
+            let key = ptr(n);
+            if let Some(hit) = FUNC_COUNTS.with(|c| c.borrow().get(&key).filter(|(w, _)| w.strong_count() > 0).map(|(_, s)| Rc::clone(s))) {
+                return hit;
+            }
+            let Data::Func { body, args, name, .. } = &n.data else { unreachable!() };
+            // A name the nested function binds itself is not this scope's.
+            let mut b = scope_bindings(args, body);
+            if let Some(nm) = name.as_ref().and_then(sym_name) {
+                b.insert(nm.to_string());
+            }
+            let mut own = vec![b];
+            let mut out = HashMap::default();
+            for s in body {
+                refs_rec(s, None, true, &mut out, &mut own);
+            }
+            let summary: Rc<HashMap<String, usize>> = Rc::new(out.into_iter().map(|(name, (_, _, h))| (name, h)).collect());
+            FUNC_COUNTS.with(|c| c.borrow_mut().insert(key, (Rc::downgrade(n), Rc::clone(&summary))));
+            summary
+        }
+        let mut refs = HashMap::default();
+        let mut decls = HashMap::default();
         refs_rec(s, None, false, &mut refs, &mut Vec::new());
         decls_rec(s, &mut decls);
         Counts { refs, decls }
@@ -2504,7 +2648,7 @@ struct CountsCache {
 
 impl CountsCache {
     fn new(stmts: &[N]) -> Self {
-        let mut c = CountsCache { total: Counts { refs: HashMap::new(), decls: HashMap::new() }, per: HashMap::new() };
+        let mut c = CountsCache { total: Counts { refs: HashMap::default(), decls: HashMap::default() }, per: HashMap::default() };
         for s in stmts {
             c.insert(s);
         }
@@ -2545,7 +2689,7 @@ impl CountsCache {
         let pre = old.iter().zip(new).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
         let suf = old[pre..].iter().rev().zip(new[pre..].iter().rev()).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
         let (old, new) = (&old[pre..old.len() - suf], &new[pre..new.len() - suf]);
-        let mut seen: HashMap<usize, isize> = HashMap::new();
+        let mut seen: HashMap<usize, isize> = HashMap::default();
         for s in old {
             *seen.entry(ptr(s)).or_insert(0) -= 1;
         }
@@ -2627,25 +2771,42 @@ fn count_decls(stmts: &[N], name: &str) -> usize {
 /// (`ref.scope.get_defun_scope() !== scope`). A name the nested function
 /// binds itself is another definition.
 fn escaped_names(stmts: &[N]) -> HashSet<String> {
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
+    /// The names a function references and does not bind: a pure function of the node,
+    /// kept per node (`FUNC_ESCAPED`) for the lists of every enclosing block and round.
+    fn func_free(n: &N) -> Rc<HashSet<String>> {
+        let key = ptr(n);
+        if let Some(hit) = FUNC_ESCAPED.with(|c| c.borrow().get(&key).filter(|(w, _)| w.strong_count() > 0).map(|(_, s)| Rc::clone(s))) {
+            return hit;
+        }
+        let Data::Func { kind, name, args, body, .. } = &n.data else { unreachable!() };
+        let mut own = HashSet::default();
+        if !matches!(kind, ast::FuncKind::Decl) {
+            if let Some(nm) = name.as_ref().and_then(sym_name) {
+                own.insert(nm.to_string());
+            }
+        }
+        collect_locals(args, &mut own);
+        collect_locals(body, &mut own);
+        let mut bound = vec![own];
+        let mut out = HashSet::default();
+        for a in args {
+            rec(a, &mut bound, &mut out);
+        }
+        for s in body {
+            rec(s, &mut bound, &mut out);
+        }
+        let out = Rc::new(out);
+        FUNC_ESCAPED.with(|c| c.borrow_mut().insert(key, (Rc::downgrade(n), Rc::clone(&out))));
+        out
+    }
     fn rec(n: &N, bound: &mut Vec<HashSet<String>>, out: &mut HashSet<String>) {
-        if let Data::Func { kind, name, args, body, .. } = &n.data {
-            let mut own = HashSet::new();
-            if !matches!(kind, ast::FuncKind::Decl) {
-                if let Some(nm) = name.as_ref().and_then(sym_name) {
-                    own.insert(nm.to_string());
+        if let Data::Func { .. } = &n.data {
+            for name in func_free(n).iter() {
+                if !bound.iter().any(|b| b.contains(name)) && !out.contains(name) {
+                    out.insert(name.clone());
                 }
             }
-            collect_locals(args, &mut own);
-            collect_locals(body, &mut own);
-            bound.push(own);
-            for a in args {
-                rec(a, bound, out);
-            }
-            for s in body {
-                rec(s, bound, out);
-            }
-            bound.pop();
             return;
         }
         if !bound.is_empty() {
@@ -2665,7 +2826,7 @@ fn escaped_names(stmts: &[N]) -> HashSet<String> {
 
 /// terser `get_lvalues` / `is_modified`: symbols the value reads, and whether it writes them.
 fn lvalues_of(value: &N) -> HashMap<String, bool> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let mut stack = Vec::new();
     fn rec(n: &N, stack: &mut Vec<N>, out: &mut HashMap<String, bool>) {
         if let Some(name) = symbol_root(n) {
@@ -2719,7 +2880,7 @@ fn inner_lvalue_names(value: &N) -> HashSet<String> {
             bound.pop();
         }
     }
-    let mut last = HashMap::new();
+    let mut last = HashMap::default();
     rec(value, &mut Vec::new(), &mut last, &mut Vec::new());
     last.into_iter().filter(|(_, (_, inner))| *inner).map(|(k, _)| k).collect()
 }
@@ -3099,7 +3260,7 @@ fn collect_locals(stmts: &[N], names: &mut HashSet<String>) {
 }
 
 fn block_scoped_names(stmts: &[N]) -> HashSet<String> {
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     fn rec(n: &N, names: &mut HashSet<String>) {
         match &n.data {
             Data::Defs {
@@ -3180,6 +3341,7 @@ fn ptr(n: &N) -> usize {
 
 /// new: terser `make_node(X, orig, ..)`.
 fn node(orig: &N, data: Data) -> N {
+    materialize();
     Node::make(orig, data)
 }
 
@@ -3188,6 +3350,7 @@ fn node(orig: &N, data: Data) -> N {
 /// (`drop_unmentioned`, `sweep_duplicate_vars`) are port-only; drop_unused edits
 /// `definitions` in place too (du 391).
 fn renode(orig: &N, data: Data) -> N {
+    materialize();
     orig.rebuild(data)
 }
 
