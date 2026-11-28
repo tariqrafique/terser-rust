@@ -16,6 +16,7 @@ mod sequence;
 mod size;
 mod hoist;
 mod loops;
+mod names;
 mod natives;
 mod object;
 mod tighten;
@@ -812,6 +813,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
         reassoc_at: std::cell::Cell::new(None),
         retransform: std::cell::Cell::new(false),
         scope_cache: RefCell::new(HashMap::new()),
+        scope_def_names: RefCell::new(HashMap::new()),
         pre_tighten: RefCell::new(ast::IdSet::default()),
         transform_body: RefCell::new(ast::IdSet::default()),
         foreign_lambda: None,
@@ -942,6 +944,9 @@ struct Cx {
     /// (its bindings, its free references). The node is kept so its address
     /// cannot be reused.
     scope_cache: RefCell<HashMap<(usize, u8), (N, std::rc::Rc<HashSet<String>>)>>,
+    /// The declared names of each symbol-table scope (`body.rs` `visible_names`), with the
+    /// length of its `scope_defs` when they were collected (`define_hoisted` appends).
+    scope_def_names: RefCell<HashMap<usize, (usize, std::rc::Rc<HashSet<String>>)>>,
     /// Nodes terser `.optimize()`s once where they are made (an inlined lambda
     /// copy): `tighten_body` runs on them before their children are descended,
     /// and never again (`OPTIMIZED`).

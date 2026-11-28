@@ -9,10 +9,12 @@ use ast::{Data, DefKind, Key, Node, SymKind, N};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use crate::names::Names;
+
 /// terser `tighten-body.js` `tighten_body` — `collapse` until the list settles.
 /// Sequence joining, `if_return`, and `join_vars` already ran in `lib.rs`.
 pub fn collapse(root: &N, unused: bool, toplevel_vars: bool) -> N {
-    let locals = HashSet::new();
+    let locals = Names::new();
     let env = Env {
         unused,
         toplevel_vars,
@@ -30,9 +32,9 @@ struct Env<'a> {
     unused: bool,
     toplevel_vars: bool,
     /// Bindings of the function being collapsed.
-    locals: &'a HashSet<String>,
+    locals: &'a Names,
     /// Those bindings plus every enclosing function. A name outside this set is undeclared.
-    declared: &'a HashSet<String>,
+    declared: &'a Names,
     in_loop: bool,
     in_try: bool,
     in_fn: bool,
@@ -197,8 +199,9 @@ fn tighten_scope(stmts: &[N], env: &Env<'_>, params: &[N], in_fn: bool) -> Vec<N
         }
     }
     collect_locals(stmts, &mut locals);
+    let locals = Names::from(locals);
     let mut declared = env.declared.clone();
-    declared.extend(locals.iter().cloned());
+    declared.extend(&locals);
     let child = Env {
         unused: env.unused,
         toplevel_vars: env.toplevel_vars,
@@ -222,7 +225,7 @@ fn tighten_scope(stmts: &[N], env: &Env<'_>, params: &[N], in_fn: bool) -> Vec<N
 /// toplevel, or static block. `scopes` is the bindings of each enclosing scope,
 /// outermost first; the last is this body's own (params included).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn collapse_step(stmts: Vec<N>, unused: bool, toplevel_vars: bool, locals: &HashSet<String>, declared: &HashSet<String>, in_fn: bool, phantom: &HashMap<String, usize>, block: Option<(bool, bool)>) -> (Vec<N>, bool) {
+pub(crate) fn collapse_step(stmts: Vec<N>, unused: bool, toplevel_vars: bool, locals: &Names, declared: &Names, in_fn: bool, phantom: &HashMap<String, usize>, block: Option<(bool, bool)>) -> (Vec<N>, bool) {
     let (in_loop, in_try, block_only) = match block {
         Some((l, t)) => (l, t, true),
         None => (false, false, false),
@@ -244,7 +247,7 @@ thread_local! {
     static PHANTOM: std::cell::RefCell<HashMap<String, usize>> = Default::default();
     /// `let` / `const` names of the enclosing function: terser `get_lhs`
     /// never takes an assignment to one.
-    static BLOCK_LETS: std::cell::RefCell<HashSet<String>> = Default::default();
+    static BLOCK_LETS: std::cell::RefCell<Rc<HashSet<String>>> = Default::default();
     /// Names `flatten_fn` injected, with terser's reference count for them.
     static INJECTED: std::cell::RefCell<HashMap<String, usize>> = Default::default();
     /// A nested block's own `let` / `const`: its only collapse candidates.
@@ -252,9 +255,9 @@ thread_local! {
     /// See `set_foreign_shadow`.
     static FOREIGN_SHADOW: std::cell::RefCell<HashSet<String>> = Default::default();
     /// Function-expression names visible here (terser `is_lhs_read_only`).
-    static LAMBDAS: std::cell::RefCell<HashSet<String>> = Default::default();
+    static LAMBDAS: std::cell::RefCell<crate::names::Shadowed> = Default::default();
     /// Names visible here whose only declaration is a `function` statement.
-    static DEFUNS: std::cell::RefCell<HashSet<String>> = Default::default();
+    static DEFUNS: std::cell::RefCell<crate::names::Shadowed> = Default::default();
     /// Assignment and `++` / `--` targets (by node) that resolve to a `let` / `const`
     /// in any enclosing scope: terser `get_lhs` `is_ref_of` gives no lhs for them.
     static LEXICAL_TARGETS: std::cell::RefCell<HashSet<usize>> = Default::default();
@@ -274,7 +277,7 @@ thread_local! {
     /// See `set_table_escaped`.
     static TABLE_ESCAPED: std::cell::RefCell<HashSet<String>> = Default::default();
     /// See `set_visible`.
-    static VISIBLE: std::cell::RefCell<Option<HashSet<String>>> = Default::default();
+    static VISIBLE: std::cell::RefCell<Option<Names>> = Default::default();
     /// See `set_declared_refs`.
     static DECLARED_REFS: std::cell::RefCell<HashMap<usize, bool>> = Default::default();
 }
@@ -296,7 +299,7 @@ fn lexical_by_name(n: &N, name: &str, block_names: &HashSet<String>) -> bool {
 /// Whether the reference `n` (named `name`) is declared: its definition when
 /// the table has one, else a binding of the name in `declared`. An empty set
 /// is `lhs_bad`'s query with no bindings at all and stays by name.
-fn is_declared(n: &N, name: &str, declared: &HashSet<String>) -> bool {
+fn is_declared(n: &N, name: &str, declared: &Names) -> bool {
     if declared.is_empty() {
         return false;
     }
@@ -306,7 +309,7 @@ fn is_declared(n: &N, name: &str, declared: &HashSet<String>) -> bool {
 /// Names `find_variable` reaches from the scope being collapsed (terser
 /// `shadows`' `nearest_scope` and its `parent_scope` chain), from the symbol
 /// table. `None` without one: the name sets stand in.
-pub(crate) fn set_visible(set: Option<HashSet<String>>) {
+pub(crate) fn set_visible(set: Option<Names>) {
     VISIBLE.with(|d| *d.borrow_mut() = set);
 }
 
@@ -322,7 +325,7 @@ fn lexical_target(n: &N) -> bool {
     LEXICAL_TARGETS.with(|d| d.borrow().contains(&ptr(n)))
 }
 
-pub(crate) fn set_block_lets(set: HashSet<String>) {
+pub(crate) fn set_block_lets(set: Rc<HashSet<String>>) {
     BLOCK_LETS.with(|d| *d.borrow_mut() = set);
 }
 
@@ -379,11 +382,11 @@ pub(crate) fn set_block_candidates(set: HashSet<String>) {
     BLOCK_CANDS.with(|d| *d.borrow_mut() = set);
 }
 
-pub(crate) fn set_lambdas(set: HashSet<String>) {
+pub(crate) fn set_lambdas(set: crate::names::Shadowed) {
     LAMBDAS.with(|d| *d.borrow_mut() = set);
 }
 
-pub(crate) fn set_defuns(set: HashSet<String>) {
+pub(crate) fn set_defuns(set: crate::names::Shadowed) {
     DEFUNS.with(|d| *d.borrow_mut() = set);
 }
 
@@ -956,7 +959,7 @@ fn extract_candidates(n: &N, env: &Env<'_>, block_names: &HashSet<String>) -> Ve
 /// terser `get_lhs` for a property access target: an lhs unless it has side
 /// effects or `is_lhs_read_only` (its object's value is unknown, `this`, or a
 /// constant; `PROP_WRITABLE`). The root symbol's name, for `is_lhs_local`.
-fn prop_lhs<'a>(n: &'a N, declared: &HashSet<String>) -> Option<&'a str> {
+fn prop_lhs<'a>(n: &'a N, declared: &Names) -> Option<&'a str> {
     if !matches!(n.data, Data::Dot { optional: false, .. } | Data::Sub { optional: false, .. }) {
         return None;
     }
@@ -973,7 +976,7 @@ fn prop_lhs<'a>(n: &'a N, declared: &HashSet<String>) -> Option<&'a str> {
 fn lhs_bad(n: &N) -> bool {
     match &n.data {
         Data::Dot { expr, .. } | Data::Sub { expr, .. } | Data::Chain { expr } => {
-            expr_effects(n, &HashSet::new()) || lhs_bad(expr)
+            expr_effects(n, &Names::new()) || lhs_bad(expr)
         }
         _ => false,
     }
@@ -1371,8 +1374,8 @@ struct Scan<'a> {
     lhs_local: bool,
     side_effects: bool,
     lvalues: &'a HashMap<String, bool>,
-    locals: &'a HashSet<String>,
-    declared: &'a HashSet<String>,
+    locals: &'a Names,
+    declared: &'a Names,
     escaped: &'a HashSet<String>,
     may_throw: bool,
     in_try: bool,
@@ -2646,7 +2649,7 @@ fn is_write(n: &N, parent: Option<&N>) -> bool {
     }
 }
 
-fn expr_effects(n: &N, locals: &HashSet<String>) -> bool {
+fn expr_effects(n: &N, locals: &Names) -> bool {
     match &n.data {
         Data::Number { .. }
         | Data::String { .. }
@@ -2729,7 +2732,7 @@ fn expr_effects(n: &N, locals: &HashSet<String>) -> bool {
 
 /// terser `inference.js` `has_side_effects` for any node the scanner meets:
 /// statements and declaration names here, expressions in `expr_effects`.
-fn node_effects(n: &N, declared: &HashSet<String>) -> bool {
+fn node_effects(n: &N, declared: &Names) -> bool {
     let any = |list: &[N]| list.iter().any(|s| node_effects(s, declared));
     match &n.data {
         Data::Empty => false,
@@ -2769,7 +2772,7 @@ fn node_effects(n: &N, declared: &HashSet<String>) -> bool {
     }
 }
 
-fn expr_may_throw(n: &N, locals: &HashSet<String>) -> bool {
+fn expr_may_throw(n: &N, locals: &Names) -> bool {
     match &n.data {
         Data::Number { .. }
         | Data::String { .. }
@@ -2824,7 +2827,7 @@ fn expr_may_throw(n: &N, locals: &HashSet<String>) -> bool {
     }
 }
 
-fn side_effects_external(n: &N, locals: &HashSet<String>) -> bool {
+fn side_effects_external(n: &N, locals: &Names) -> bool {
     match &n.data {
         Data::Assign { left, .. } => {
             side_effects_external(left, locals)
@@ -2847,7 +2850,7 @@ fn side_effects_external(n: &N, locals: &HashSet<String>) -> bool {
 /// `arguments` (`this.name === "arguments" && this.scope instanceof
 /// AST_Lambda`). An `arguments` the table resolves to no function (in an
 /// arrow outside any function) is undeclared and has side effects anyway.
-fn safe_access(n: &N, declared: &HashSet<String>) -> bool {
+fn safe_access(n: &N, declared: &Names) -> bool {
     safe_receiver(n)
         || matches!(n.data, Data::Symbol { kind: SymKind::Ref, .. }) && SAFE_RECEIVERS.with(|s| s.borrow().contains(&ptr(n)))
         || matches!(&n.data, Data::Symbol { kind: SymKind::Ref, name, .. } if name == "arguments" && is_declared(n, name, declared))

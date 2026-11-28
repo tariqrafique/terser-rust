@@ -11,6 +11,8 @@ use crate::{eval, transform, Cx};
 use ast::{Data, DefKind, FuncKind, N};
 use std::rc::Rc;
 
+use crate::names::Names;
+
 struct St {
     changed: bool,
     /// terser `def.references` still counts writes that `join_object_assignments`
@@ -46,7 +48,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                 crate::tighten::set_injected(visible_injected(cx));
                 // Function-statement names visible here, innermost declaration wins.
                 {
-                    let mut defuns: std::collections::HashSet<String> = Default::default();
+                    let mut defuns = crate::names::Shadowed::default();
                     let len = cx.parents.len();
                     let parents: Vec<N> = cx.parents[..len.saturating_sub(1)].to_vec();
                     for p in &parents {
@@ -60,37 +62,45 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                             let (d, shadow) = crate::tighten::defun_names(args, body);
                             d.into_iter().filter(|n| !shadow.contains(n)).collect()
                         });
-                        defuns.retain(|n| !bound.contains(n));
-                        defuns.extend(own.iter().cloned());
+                        defuns.push(bound, own);
                     }
-                    let own_args = match self_node(cx).map(|n| n.data.clone()) {
+                    let me = self_node(cx);
+                    let own_args: &[N] = match me.as_ref().map(|n| &n.data) {
                         Some(Data::Func { args, .. }) => args,
-                        _ => Vec::new(),
+                        _ => &[],
                     };
-                    let (d, shadow) = crate::tighten::defun_names(&own_args, &stmts);
-                    let bound = crate::tighten::scope_bindings(&own_args, &stmts);
-                    defuns.retain(|n| !bound.contains(n));
-                    defuns.extend(d.into_iter().filter(|n| !shadow.contains(n)));
+                    let (d, shadow) = crate::tighten::defun_names(own_args, &stmts);
+                    let bound = Rc::new(crate::tighten::scope_bindings(own_args, &stmts));
+                    defuns.push(Rc::clone(&bound), Rc::new(d.into_iter().filter(|n| !shadow.contains(n)).collect()));
                     crate::tighten::set_defuns(defuns);
                     // terser `is_lhs_read_only`: a function expression's own name
                     // (`AST_SymbolLambda`), unless a binding inside shadows it.
-                    let mut lambdas: std::collections::HashSet<String> = Default::default();
-                    let mut chain: Vec<N> = parents.clone();
-                    if let Some(me) = self_node(cx) {
+                    let mut lambdas = crate::names::Shadowed::default();
+                    let mut chain: Vec<N> = parents;
+                    if let Some(me) = me.clone() {
                         chain.push(me);
                     }
+                    let last = chain.last().cloned();
                     for p in &chain {
                         let Data::Func { kind, name, args, body, .. } = &p.data else { continue };
-                        let body: &[N] = if Rc::ptr_eq(p, chain.last().unwrap()) { &stmts } else { body };
-                        let bound = crate::tighten::scope_bindings(args, body);
-                        lambdas.retain(|n| !bound.contains(n));
+                        let bound = if last.as_ref().is_some_and(|l| Rc::ptr_eq(p, l)) {
+                            if me.as_ref().is_some_and(|m| Rc::ptr_eq(p, m)) {
+                                Rc::clone(&bound)
+                            } else {
+                                Rc::new(crate::tighten::scope_bindings(args, &stmts))
+                            }
+                        } else {
+                            cx.cached_names(p, 0, |_| crate::tighten::scope_bindings(args, body))
+                        };
                         // A parameter or `var` with the lambda's own name is the same
                         // definition, whose `orig[0]` is the `AST_SymbolLambda`.
+                        let mut own = std::collections::HashSet::new();
                         if !matches!(kind, ast::FuncKind::Decl) {
                             if let Some(Data::Symbol { name, .. }) = name.as_ref().map(|n| &n.data) {
-                                lambdas.insert(name.clone());
+                                own.insert(name.clone());
                             }
                         }
+                        lambdas.push(bound, Rc::new(own));
                     }
                     crate::tighten::set_lambdas(lambdas);
                 }
@@ -214,12 +224,12 @@ fn defun_scope_pinned(cx: &Cx) -> bool {
         .unwrap_or(false)
 }
 
-fn collapse_scope(stmts: &[N], cx: &Cx) -> Option<(std::collections::HashSet<String>, std::collections::HashSet<String>, bool, Option<(bool, bool)>)> {
+fn collapse_scope(stmts: &[N], cx: &Cx) -> Option<(Names, Names, bool, Option<(bool, bool)>)> {
     let me = self_node(cx)?;
     let (locals, in_fn, block) = match &me.data {
-        Data::Func { args, .. } => (crate::tighten::scope_bindings(args, stmts), true, None),
-        Data::Toplevel { .. } => (crate::tighten::scope_bindings(&[], stmts), false, None),
-        Data::StaticBlock { .. } => (crate::tighten::scope_bindings(&[], stmts), true, None),
+        Data::Func { args, .. } => (Names::from(crate::tighten::scope_bindings(args, stmts)), true, None),
+        Data::Toplevel { .. } => (Names::from(crate::tighten::scope_bindings(&[], stmts)), false, None),
+        Data::StaticBlock { .. } => (Names::from(crate::tighten::scope_bindings(&[], stmts)), true, None),
         // A nested block: its own `let` / `const`, a `var` whose counts are
         // all here (`tighten.rs` `block_var`), or an assignment to a function
         // local (`block_assign`). terser collapses every block.
@@ -243,7 +253,7 @@ fn collapse_scope(stmts: &[N], cx: &Cx) -> Option<(std::collections::HashSet<Str
             }
             crate::tighten::set_block_candidates(names.clone());
             // `may_modify` measures against the enclosing function.
-            let mut locals = names;
+            let mut locals = Names::from(names);
             let mut block_in_fn = true;
             for p in cx.parents[..len.saturating_sub(1)].iter().rev() {
                 if matches!(p.data, Data::Toplevel { .. }) {
@@ -257,12 +267,12 @@ fn collapse_scope(stmts: &[N], cx: &Cx) -> Option<(std::collections::HashSet<Str
                     }),
                     _ => continue,
                 };
-                locals.extend(own.iter().cloned());
+                locals.push(own);
                 let lets = cx.cached_names(p, 3, |p| match &p.data {
                     Data::Func { body, .. } | Data::Toplevel { body } => crate::tighten::lexical_names_deep(body),
                     _ => Default::default(),
                 });
-                crate::tighten::set_block_lets(lets.iter().cloned().collect());
+                crate::tighten::set_block_lets(lets);
                 break;
             }
             (locals, block_in_fn, Some((in_loop, in_try)))
@@ -280,7 +290,7 @@ fn collapse_scope(stmts: &[N], cx: &Cx) -> Option<(std::collections::HashSet<Str
     let copied = matches!(me.data, Data::Func { .. }) && cx.syms.as_ref().is_some_and(|t| copied_lambda(&me, t));
     let (locals, own) = if foreign || copied { (Default::default(), locals) } else { (locals, Default::default()) };
     let mut declared = locals.clone();
-    let mut outer: std::collections::HashSet<String> = Default::default();
+    let mut outer = Names::new();
     let len = cx.parents.len();
     for p in &cx.parents[..len.saturating_sub(1)] {
         let names = match &p.data {
@@ -291,17 +301,17 @@ fn collapse_scope(stmts: &[N], cx: &Cx) -> Option<(std::collections::HashSet<Str
             }),
             _ => continue,
         };
-        declared.extend(names.iter().cloned());
         if foreign {
-            outer.extend(names.iter().cloned());
+            outer.push(Rc::clone(&names));
         }
+        declared.push(names);
     }
     let shadowed = if foreign {
         let mut bound = Default::default();
         crate::tighten::bindings_deep(&me, &mut bound);
         let outer = visible_names(cx, true).unwrap_or(outer);
         bound.retain(|n: &String| outer.contains(n));
-        declared.extend(own);
+        declared.extend(&own);
         bound
     } else {
         Default::default()
@@ -336,7 +346,7 @@ pub(crate) fn copied_lambda(me: &N, table: &crate::syms::SymTable) -> bool {
 /// a nested block is not among them; neither are the globals. A lambda
 /// tightened from the reference that inlined it (`skip_self`) is not on
 /// terser's stack. `None` when the body's own scope is not in the table.
-fn visible_names(cx: &Cx, skip_self: bool) -> Option<std::collections::HashSet<String>> {
+fn visible_names(cx: &Cx, skip_self: bool) -> Option<crate::names::Names> {
     let table = cx.syms.as_ref()?;
     let chain = &cx.parents[..cx.parents.len().saturating_sub(usize::from(skip_self))];
     let nearest = chain.iter().rev().find(|p| {
@@ -346,17 +356,34 @@ fn visible_names(cx: &Cx, skip_self: bool) -> Option<std::collections::HashSet<S
         )
     })?;
     table.scope_of(nearest)?;
-    let mut out = std::collections::HashSet::new();
+    let mut out = crate::names::Names::new();
+    let injected = cx.injected.borrow();
     for p in chain {
         let Some(id) = table.scope_of(p) else { continue };
-        if let Some(defs) = table.scope_defs.get(&id) {
-            out.extend(defs.iter().filter(|&&d| !table.defs[d].undeclared).map(|&d| table.defs[d].name.clone()));
+        if let Some(names) = scope_def_names(cx, table, id) {
+            out.push(names);
         }
-        if let Some(names) = cx.injected.borrow().get(&crate::ScopeKey::Index(id)) {
-            out.extend(names.iter().cloned());
+        if let Some(names) = injected.get(&crate::ScopeKey::Index(id)) {
+            out.push_set(names.clone());
         }
     }
     Some(out)
+}
+
+/// The names of the declared definitions of scope `id` (`SymTable.scope_defs`), cached
+/// until `define_hoisted` adds one.
+fn scope_def_names(cx: &Cx, table: &crate::syms::SymTable, id: usize) -> Option<Rc<std::collections::HashSet<String>>> {
+    let defs = table.scope_defs.get(&id)?;
+    let mut cache = cx.scope_def_names.borrow_mut();
+    if let Some((len, names)) = cache.get(&id) {
+        if *len == defs.len() {
+            return Some(Rc::clone(names));
+        }
+    }
+    let names: std::collections::HashSet<String> = defs.iter().filter(|&&d| !table.defs[d].undeclared).map(|&d| table.defs[d].name.clone()).collect();
+    let names = Rc::new(names);
+    cache.insert(id, (defs.len(), Rc::clone(&names)));
+    Some(names)
 }
 
 /// The vars `flatten_fn` injected that a name reaches from here, with their
@@ -369,7 +396,7 @@ fn visible_injected(cx: &Cx) -> std::collections::HashMap<String, usize> {
     if refs.is_empty() {
         return out;
     }
-    let mut shadowed: std::collections::HashSet<String> = Default::default();
+    let mut shadowed = Names::new();
     for p in cx.parents.iter().rev() {
         let index = cx.syms.as_ref().and_then(|t| t.scope_of(p));
         let key = match index {
@@ -383,12 +410,12 @@ fn visible_injected(cx: &Cx) -> std::collections::HashMap<String, usize> {
             }
         }
         if let (Some(i), Some(table)) = (index, cx.syms.as_ref()) {
-            if let Some(defs) = table.scope_defs.get(&i) {
-                shadowed.extend(defs.iter().filter(|&&d| !table.defs[d].undeclared).map(|&d| table.defs[d].name.clone()));
+            if let Some(names) = scope_def_names(cx, table, i) {
+                shadowed.push(names);
             }
         }
         if let Some(names) = cx.injected.borrow().get(&key) {
-            shadowed.extend(names.iter().cloned());
+            shadowed.push_set(names.clone());
         }
     }
     out
