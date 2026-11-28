@@ -2,7 +2,7 @@
 
 use crate::token::{PErr, TokVal, Tokenizer};
 use ast::{Data, DefKind, FuncKind, Key, MethodKind, N, Node, SymKind};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub struct ParseError {
@@ -13,7 +13,12 @@ pub struct ParseError {
 
 pub fn parse(src: &str) -> Result<N, ParseError> {
     let mut p = Parser::new(src);
-    p.parse_toplevel()
+    let top = p.parse_toplevel()?;
+    if !p.comments_moved {
+        return Ok(top);
+    }
+    let mut memo = HashMap::new();
+    Ok(p.refresh_tokens(&top, &mut memo))
 }
 
 struct Parser {
@@ -30,6 +35,11 @@ struct Parser {
     in_class: bool,
     arrows_ok: bool,
     labels: Vec<LabelFrame>,
+    /// `outer_comments_before_counts`, by the position of a `(` token.
+    outer_counts: HashMap<u32, usize>,
+    /// A parenthesized expression moved comments between tokens after nodes
+    /// copied them: `parse` refreshes every node's tokens.
+    comments_moved: bool,
 }
 
 #[derive(Clone)]
@@ -81,6 +91,8 @@ impl Parser {
             in_class: false,
             arrows_ok: true,
             labels: Vec::new(),
+            outer_counts: HashMap::new(),
+            comments_moved: false,
         }
     }
 
@@ -238,6 +250,65 @@ impl Parser {
             n.start = Some(s);
         }
         node
+    }
+
+    /// `annotate(node, before_token)` with `outer_comments_before_counts` and the
+    /// token's comments as they are now.
+    fn annotate(&self, node: &N, before: Option<&ast::Tok>) {
+        let Some(tok) = before else { return };
+        let outer = self.outer_counts.get(&tok.pos).copied();
+        match self.tz.index_of_pos(tok.pos) {
+            Some(idx) => annotate(node, Some(&self.tz.materialize(idx)), outer),
+            None => annotate(node, Some(tok), outer),
+        }
+    }
+
+    /// The comment moves of a parenthesized expression in terser's `expr_atom`:
+    /// the comments before `(` go in front of the expression's own (one shared
+    /// list), the first comment takes the `(`'s newline, and the comments after
+    /// `)` go after the expression's last token. `inner_start` / `inner_end` are
+    /// the expression's tokens before `ex.start = start` / `ex.end = end`.
+    fn move_paren_comments(&mut self, paren: usize, inner_start: Option<usize>, end: usize, inner_end: Option<usize>) {
+        if let Some(s) = inner_start {
+            let outer = self.tz.comments_before_len(paren);
+            self.outer_counts.insert(self.tz.pos_of(paren), outer);
+            if outer > 0 || self.tz.comments_before_len(s) > 0 || self.tz.comments_after_len(s) > 0 || s == paren {
+                self.comments_moved = true;
+            }
+            self.tz.merge_comments_before(paren, s);
+            if outer == 0 && self.tz.comments_before_len(paren) > 0 && self.tz.first_comment_nlb(paren) == Some(false) {
+                let nlb = self.tz.nlb(paren);
+                self.tz.set_first_comment_nlb(paren, nlb);
+                self.tz.set_nlb(paren, false);
+            }
+            self.tz.alias_comments_after(paren, s);
+        }
+        if let Some(e) = inner_end {
+            if self.tz.comments_before_len(e) > 0 || self.tz.comments_after_len(end) > 0 || self.tz.comments_before_len(end) > 0 {
+                self.comments_moved = true;
+            }
+            self.tz.alias_comments_before(end, e);
+            self.tz.merge_comments_after(end, e);
+        }
+    }
+
+    /// Every node's tokens as the token table holds them at the end of the parse:
+    /// terser's nodes share mutable token objects, the port's copy them.
+    fn refresh_tokens(&self, n: &N, memo: &mut HashMap<usize, N>) -> N {
+        let key = Rc::as_ptr(n) as usize;
+        if let Some(done) = memo.get(&key) {
+            return done.clone();
+        }
+        let mut out = ast::map_children(n, &mut |c| self.refresh_tokens(c, memo));
+        if let Some(node) = Rc::get_mut(&mut out) {
+            for tok in [node.start.as_mut(), node.end.as_mut()].into_iter().flatten() {
+                if let Some(idx) = self.tz.index_of_pos(tok.pos) {
+                    *tok = self.tz.materialize(idx);
+                }
+            }
+        }
+        memo.insert(key, out.clone());
+        out
     }
 
     fn restamp(&mut self, node: N, start: usize, end: usize) -> N {
@@ -1381,21 +1452,31 @@ impl Parser {
                         let args = self.to_fun_args_list(exprs)?;
                         return self.arrow(start, args, async_node.is_some());
                     }
+                    let end = self.prev.unwrap_or(start);
                     let ex = if let Some(callee) = async_node {
-                        let end = self.prev.unwrap_or(start);
-                        self.mk(Data::Call { expr: callee, args: exprs, optional: false, is_new: false }, start, end)
+                        // `new AST_Call({ expression: async, args })` has no tokens yet.
+                        let ex = self.mk(Data::Call { expr: callee, args: exprs, optional: false, is_new: false }, start, end);
+                        self.annotate(&ex, ex.start.as_ref());
+                        ex
                     } else if exprs.len() == 1 {
-                        let ex = self.stamp_start(exprs.into_iter().next().unwrap(), paren);
+                        let ex = exprs.into_iter().next().unwrap();
+                        let inner_start = ex.start.as_ref().and_then(|t| self.tz.index_of_pos(t.pos));
+                        let inner_end = ex.end.as_ref().and_then(|t| self.tz.index_of_pos(t.pos));
+                        self.move_paren_comments(paren, inner_start, end, inner_end);
+                        let ex = self.restamp(ex, paren, end);
                         // `if (ex instanceof AST_Call) annotate(ex)`: the comments
                         // outside the parentheses.
                         if matches!(ex.data, Data::Call { .. }) {
-                            annotate(&ex, ex.start.as_ref());
+                            self.annotate(&ex, ex.start.as_ref());
                         }
                         ex
                     } else if exprs.is_empty() {
                         return Err(self.croak("Invalid parenthesized expression"));
                     } else {
-                        self.mk(Data::Seq { exprs }, start, self.prev.unwrap_or(start))
+                        // `new AST_Sequence({ start, expressions, end: peek() })`
+                        let seq_end = self.peek_tok()?;
+                        self.move_paren_comments(paren, Some(paren), end, Some(seq_end));
+                        self.mk(Data::Seq { exprs }, start, end)
                     };
                     return self.subscripts(ex, true);
                 }
@@ -1510,7 +1591,7 @@ impl Parser {
             Vec::new()
         };
         let node = self.mk(Data::Call { expr, args, optional: false, is_new: true }, start, self.prev.unwrap_or(start));
-        annotate(&node, node.start.as_ref());
+        self.annotate(&node, node.start.as_ref());
         self.subscripts(node, allow_calls)
     }
 
@@ -1585,9 +1666,11 @@ impl Parser {
                     if is_chain {
                         return Err(self.unexpected(self.token));
                     }
+                    let expr_start = expr.start.clone();
                     let template = self.template_string()?;
                     let start = self.prev.unwrap_or(self.token);
-                    expr = self.mk(Data::TaggedTemplate { tag: expr, template }, start, self.prev.unwrap_or(start));
+                    let node = self.mk(Data::TaggedTemplate { tag: expr, template }, start, self.prev.unwrap_or(start));
+                    expr = self.with_start(node, expr_start);
                     continue;
                 }
                 if self.is("punc", Some("?.")) {
@@ -1604,6 +1687,8 @@ impl Parser {
 
     fn one_subscript(&mut self, expr: N, allow_calls: bool, head: Option<&ast::Tok>) -> Result<N, ParseError> {
         let start = self.token;
+        // `start: expr.start`
+        let expr_start = expr.start.clone();
         if self.is("punc", Some(".")) {
             self.bump()?;
             if self.is("privatename", None) && !self.in_class {
@@ -1617,23 +1702,22 @@ impl Parser {
             } else {
                 return Err(self.unexpected(self.token));
             };
-            return Ok(self.mk(
-                Data::Dot { expr, prop, optional: false, quote: None, private },
-                start,
-                self.prev.unwrap_or(start),
-            ));
+            let node = self.mk(Data::Dot { expr, prop, optional: false, quote: None, private }, start, self.prev.unwrap_or(start));
+            return Ok(self.with_start(node, expr_start));
         }
         if self.is("punc", Some("[")) {
             self.bump()?;
             let prop = self.expression(true, false)?;
             self.expect_punc("]")?;
-            return Ok(self.mk(Data::Sub { expr, prop, optional: false }, start, self.prev.unwrap_or(start)));
+            let node = self.mk(Data::Sub { expr, prop, optional: false }, start, self.prev.unwrap_or(start));
+            return Ok(self.with_start(node, expr_start));
         }
         if allow_calls && self.is("punc", Some("(")) {
             self.bump()?;
             let args = self.call_args()?;
             let call = self.mk(Data::Call { expr, args, optional: false, is_new: false }, start, self.prev.unwrap_or(start));
-            annotate(&call, head);
+            let call = self.with_start(call, expr_start);
+            self.annotate(&call, head);
             return Ok(call);
         }
         Ok(expr)
@@ -1647,7 +1731,8 @@ impl Parser {
             self.bump()?;
             let args = self.call_args()?;
             let call = self.mk(Data::Call { expr, args, optional: true, is_new: false }, start, self.prev.unwrap_or(start));
-            annotate(&call, ann_head.as_ref());
+            let call = self.with_start(call, head.clone());
+            self.annotate(&call, ann_head.as_ref());
             call
         } else if self.is("name", None) || self.is("privatename", None) {
             if self.is("privatename", None) && !self.in_class {
@@ -1656,12 +1741,14 @@ impl Parser {
             let private = self.is("privatename", None);
             let prop = self.sval();
             self.bump()?;
-            self.mk(Data::Dot { expr, prop, optional: true, quote: None, private }, start, self.prev.unwrap_or(start))
+            let node = self.mk(Data::Dot { expr, prop, optional: true, quote: None, private }, start, self.prev.unwrap_or(start));
+            self.with_start(node, head.clone())
         } else if self.is("punc", Some("[")) {
             self.bump()?;
             let prop = self.expression(true, false)?;
             self.expect_punc("]")?;
-            self.mk(Data::Sub { expr, prop, optional: true }, start, self.prev.unwrap_or(start))
+            let node = self.mk(Data::Sub { expr, prop, optional: true }, start, self.prev.unwrap_or(start));
+            self.with_start(node, head.clone())
         } else {
             return Err(self.unexpected(self.token));
         };
@@ -2579,10 +2666,12 @@ fn _touch_val(v: TokVal) -> bool {
 /// terser `lib/parse.js` `annotate(node, before_token)`: the last annotation
 /// comment before the token sets the node's annotation, and the scan stops
 /// there. Only calls are annotated here; the compressor reads nothing else.
-fn annotate(node: &N, before: Option<&ast::Tok>) {
+fn annotate(node: &N, before: Option<&ast::Tok>, outer: Option<usize>) {
     let Some(tok) = before else { return };
     let marked = |v: &str, tag: &str| v.contains(&format!("@{tag}")) || v.contains(&format!("#{tag}"));
-    for c in tok.comments_before.iter().rev() {
+    // `comments_outside_parens`: a `(` token holds the inner comments too.
+    let n = outer.unwrap_or(tok.comments_before.len()).min(tok.comments_before.len());
+    for c in tok.comments_before[..n].iter().rev() {
         let v = c.value.as_str();
         if !(v.contains("@__") || v.contains("#__")) {
             continue;

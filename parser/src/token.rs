@@ -1883,6 +1883,19 @@ impl Tokenizer {
         self.lists[inner_list].comments.extend(extra);
         self.tokens[end_tok].comments_after = inner_list;
     }
+    /// The (non-comment) token that starts at `pos`. Tokens are pushed in source order.
+    pub fn index_of_pos(&self, pos: u32) -> Option<usize> {
+        let first = self.tokens.partition_point(|t| t.pos < pos);
+        (first..self.tokens.len())
+            .take_while(|&i| self.tokens[i].pos == pos)
+            .find(|&i| !self.tokens[i].ty.starts_with("comment"))
+    }
+    pub fn pos_of(&self, tok: usize) -> u32 {
+        self.tokens[tok].pos
+    }
+    pub fn comments_after_len(&self, tok: usize) -> usize {
+        self.lists[self.tokens[tok].comments_after].comments.len()
+    }
     pub fn comments_before_len(&self, tok: usize) -> usize {
         self.lists[self.tokens[tok].comments_before].comments.len()
     }
