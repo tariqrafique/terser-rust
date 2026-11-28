@@ -76,6 +76,12 @@ pub struct SymbolDef {
     /// it rewrote (`unreplaced` only).
     pub eliminated: Cell<u32>,
     pub unreplaced: Cell<u32>,
+    /// `bind_defs` only: the nodes that write the name where drop_unused may rewrite one
+    /// (a definition with a value, an assignment or `++` / `--` whose target is the name).
+    pub write_sites: u32,
+    /// `bind_defs` only: the name has a node drop_unused removes when it is not in use: a
+    /// write site, a definition without a value, a function or class declaration.
+    pub droppable: bool,
 }
 
 impl SymbolDef {
@@ -236,6 +242,14 @@ pub struct SymTable {
     pub block_vars: ast::IdSet,
     /// A `var` statement was bound.
     pub has_var: bool,
+    /// `bind_defs` only: something drop_unused's rewrite changes whatever is in use: a
+    /// sequence of fewer than two expressions, a block statement that can be spliced into
+    /// the list it is in, a definition without a value after one with, an empty object pattern.
+    pub rewrite_triggers: bool,
+    /// `bind_defs` only: the targets of assignments and updates, until they are counted.
+    write_nodes: Vec<NodeId>,
+    /// `bind_defs` only: the other declaration names (`droppable`), until they are marked.
+    decl_nodes: Vec<NodeId>,
     /// A call whose callee is not a name, a property access or another call: the only calls
     /// that are, or can become by dropping an assignment, a call of a function expression.
     pub odd_callee: bool,
@@ -355,6 +369,9 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         block_vars: ast::IdSet::default(),
         odd_callee: false,
         has_var: false,
+        rewrite_triggers: false,
+        write_nodes: Vec::new(),
+        decl_nodes: Vec::new(),
         class_scopes: HashSet::new(),
         copied_decls: RefCell::new(ast::IdSet::default()),
         fresh_refs: RefCell::new(ast::IdMap::default()),
@@ -368,6 +385,17 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
     walk(root, 0, &mut scopes, &mut table);
     if IE8.with(|f| f.get()) {
         rebind_catches(&mut scopes, &mut table);
+    }
+    for id in std::mem::take(&mut table.write_nodes) {
+        if let Some(d) = table.node_def.borrow().get(&id).copied() {
+            table.defs[d].write_sites += 1;
+            table.defs[d].droppable = true;
+        }
+    }
+    for id in std::mem::take(&mut table.decl_nodes) {
+        if let Some(d) = table.node_def.borrow().get(&id).copied() {
+            table.defs[d].droppable = true;
+        }
     }
     CATCH_SYMS.with(|c| c.borrow_mut().clear());
     table.scope_parent = scopes.iter().map(|s| s.parent).collect();
@@ -427,7 +455,69 @@ fn rebind_catches(scopes: &mut [Scope], table: &mut SymTable) {
     }
 }
 
+/// What `bind_defs` notes for drop_unused on the way (`write_nodes`, `rewrite_triggers`).
+fn note_for_drop_unused(n: &N, table: &mut SymTable) {
+    let is_ref = |x: &N| matches!(x.data, Data::Symbol { kind: SymKind::Ref, .. });
+    let spliceable = |body: &[N]| {
+        body.iter().any(|s| match &s.data {
+            // terser `can_be_evicted_from_block`, for every statement of the block.
+            Data::Block { body } => body.iter().all(|x| {
+                !matches!(
+                    x.data,
+                    Data::Class { stmt: true, .. }
+                        | Data::Func { kind: ast::FuncKind::Decl, .. }
+                        | Data::Defs { kind: DefKind::Let | DefKind::Const | DefKind::Using, .. }
+                        | Data::Import { .. }
+                        | Data::Export { .. }
+                )
+            }),
+            _ => false,
+        })
+    };
+    match &n.data {
+        Data::Assign { left, .. } if is_ref(left) => table.write_nodes.push(left.id()),
+        Data::Unary { op, expr, .. } if (op == "++" || op == "--") && is_ref(expr) => table.write_nodes.push(expr.id()),
+        Data::Seq { exprs } if exprs.len() < 2 => table.rewrite_triggers = true,
+        Data::Block { body }
+        | Data::Case { body, .. }
+        | Data::Default { body }
+        | Data::Toplevel { body }
+        | Data::StaticBlock { body }
+        | Data::Func { body, .. } => {
+            if spliceable(body) {
+                table.rewrite_triggers = true;
+            }
+            if let Data::Func { kind: ast::FuncKind::Decl, name: Some(name), .. } = &n.data {
+                table.decl_nodes.push(name.id());
+            }
+        }
+        Data::Class { stmt: true, name: Some(name), .. } => table.decl_nodes.push(name.id()),
+        Data::Defs { defs, .. } => {
+            let mut valued = false;
+            for d in defs {
+                if let Data::VarDef { name, value } = &d.data {
+                    if (value.is_none() && valued) || matches!(&name.data, Data::Destructuring { array: false, names } if names.is_empty()) {
+                        table.rewrite_triggers = true;
+                    }
+                    valued |= value.is_some();
+                    if matches!(name.data, Data::Symbol { .. }) {
+                        if value.is_some() {
+                            table.write_nodes.push(name.id());
+                        } else {
+                            table.decl_nodes.push(name.id());
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
+    if LITE.with(|l| l.get()) {
+        note_for_drop_unused(n, table);
+    }
     match &n.data {
         Data::Func { kind, name, args, body, .. } => {
             let id = push_func(scope, scopes);
@@ -1023,6 +1113,8 @@ fn define(
         orig_count: 1,
         eliminated: Cell::new(0),
         unreplaced: Cell::new(0),
+        write_sites: 0,
+        droppable: false,
     });
     scopes[scope].names.insert(key, id);
     table.bind_def(node, id);
@@ -1125,6 +1217,8 @@ impl SymTable {
                     orig_count: 0,
                     eliminated: Cell::new(0),
                     unreplaced: Cell::new(0),
+                    write_sites: 0,
+                    droppable: false,
                 };
                 let scope = def.scope;
                 self.defs.push(def);
