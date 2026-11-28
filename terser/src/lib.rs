@@ -4,6 +4,7 @@
 //! byte, with terser 5.51.4.
 
 use serde_json::Value;
+use scope::propmangle::{self, KeepQuoted, PropOptions};
 use std::collections::HashMap;
 
 /// Minify options in the terser 5.51.4 JSON shape.
@@ -125,6 +126,17 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     ast::reset_ids();
     let ast = parser::parse(src).map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;
     let resolved = resolve_options(opts.as_value());
+    let mut props = if mangle_on(opts) { prop_options(&resolved) } else { None };
+    if let Some(props) = props.as_mut() {
+        if props.keep_quoted == KeepQuoted::On {
+            propmangle::reserve_quoted_keys(&ast, &mut props.reserved);
+        }
+    }
+    // `minify` finds annotated properties before compress, test/compress.js after.
+    let annotated = match (&props, opts.pipeline()) {
+        (Some(_), Pipeline::Minify) => Some(propmangle::find_annotated_props(&ast)),
+        _ => None,
+    };
     // test/compress.js: `rename` runs `expand_names` before compress. Public
     // `minify()` has it behind `if (0 && options.rename)`.
     let ast = if opts.pipeline() == Pipeline::CompressTest && resolved.get("rename").is_some_and(truthy) {
@@ -134,9 +146,22 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     };
     let ast = compress::compress(&ast, &resolved);
     let code = if mangle_on(opts) {
-        let (map, privates) = scope::mangle_map_with(&ast, &mangle_options(&resolved))
-            .map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;
-        codegen::print_mangled(&ast, map, privates)
+        let mut mopts = mangle_options(&resolved);
+        mopts.properties = props.is_some();
+        let mangled = scope::mangle(&ast, &mopts).map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;
+        let ast = match &props {
+            Some(props) => {
+                let annotated = annotated.unwrap_or_else(|| propmangle::find_annotated_props(&ast));
+                let facts = propmangle::ScopeFacts {
+                    undeclared: &mangled.undeclared,
+                    mangled: &mangled.names,
+                    base54: &mangled.base54,
+                };
+                propmangle::mangle_properties(&ast, props, &annotated, facts)
+            }
+            None => ast,
+        };
+        codegen::print_mangled(&ast, mangled.names, mangled.privates)
     } else {
         codegen::print(&ast)
     };
@@ -261,6 +286,56 @@ fn name_cache(v: &Value) -> HashMap<String, String> {
         }
     }
     out
+}
+
+/// `mangle.properties` (terser `minify.js` and `propmangle.js` defaults);
+/// `None` when off.
+fn prop_options(value: &Value) -> Option<PropOptions> {
+    let Some(Value::Object(m)) = value.get("mangle") else { return None };
+    let p = m.get("properties").filter(|p| truthy(p))?;
+    let empty = serde_json::Map::new();
+    let p = p.as_object().unwrap_or(&empty);
+    let flag = |k: &str| p.get(k).is_some_and(truthy);
+    let mut out = PropOptions {
+        builtins: flag("builtins"),
+        only_cache: flag("only_cache"),
+        undeclared: flag("undeclared"),
+        only_annotated: flag("only_annotated"),
+        ..Default::default()
+    };
+    out.keep_quoted = match p.get("keep_quoted") {
+        Some(Value::String(s)) if s == "strict" => KeepQuoted::Strict,
+        Some(v) if truthy(v) => KeepQuoted::On,
+        _ => KeepQuoted::Off,
+    };
+    out.debug = match p.get("debug") {
+        None | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(String::new()),
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Null) => Some("null".into()),
+        Some(other) => Some(other.to_string()),
+    };
+    out.regex = match p.get("regex") {
+        Some(Value::String(s)) if !s.is_empty() => scope::js_regex(s, ""),
+        Some(v) => regexp_option(v),
+        None => None,
+    };
+    out.reserved = match p.get("reserved") {
+        Some(Value::Array(names)) => names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect(),
+        Some(Value::String(s)) => vec![s.clone()],
+        _ => Vec::new(),
+    };
+    let cache = match p.get("cache") {
+        Some(c) => Some(c.clone()),
+        None => value.get("nameCache").filter(|c| truthy(c)).map(|c| c.get("props").cloned().unwrap_or(Value::Object(Default::default()))),
+    };
+    out.cache = cache.filter(truthy).map(|c| name_cache(&c));
+    // An unknown `nth_identifier` falls back to the mangler's `base54`.
+    out.nth_identifier = match nth_identifier_option(p.get("nth_identifier")) {
+        scope::NthIdentifier::Base54 => None,
+        other => Some(other),
+    };
+    Some(out)
 }
 
 /// terser `minify.js` `options.mangle` defaults and `scope.js`

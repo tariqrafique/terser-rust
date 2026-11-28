@@ -10,6 +10,8 @@ use ast::{Data, FuncKind, Key, N, SymKind};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+pub mod propmangle;
+
 const LEADING: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ$_";
 const DIGITS: &[u8] = b"0123456789";
 
@@ -120,6 +122,9 @@ pub struct MangleOptions {
     /// toplevel name found here takes the cached name.
     pub cache: Option<HashMap<String, String>>,
     pub nth_identifier: NthIdentifier,
+    /// `mangle.properties` is set: property names leave the character
+    /// frequency too.
+    pub properties: bool,
 }
 
 /// terser `keep_name`: `true` or a RegExp tested against the name.
@@ -183,6 +188,25 @@ pub fn mangle_map(root: &N) -> Result<(HashMap<usize, String>, HashMap<String, S
 }
 
 pub fn mangle_map_with(root: &N, opts: &MangleOptions) -> Result<(HashMap<usize, String>, HashMap<String, String>), ScopeError> {
+    let m = mangle(root, opts)?;
+    Ok((m.names, m.privates))
+}
+
+/// The name mangler's result.
+pub struct Mangled {
+    /// Mangled name of each renamed symbol node (`Rc::as_ptr`).
+    pub names: HashMap<usize, String>,
+    /// Mangled name of each private name (`#x`).
+    pub privates: HashMap<String, String>,
+    /// Symbol references bound to undeclared globals (`Rc::as_ptr`).
+    pub undeclared: HashSet<usize>,
+    /// `nth_identifier` as `compute_char_frequency` left it.
+    pub base54: NameGen,
+}
+
+/// terser `figure_out_scope`, `compute_char_frequency`, `mangle_names` and
+/// the naming of `mangle_private_properties`.
+pub fn mangle(root: &N, opts: &MangleOptions) -> Result<Mangled, ScopeError> {
     let mut a = Analyzer::new();
     a.opts = opts.clone();
     a.scopes[0].strict = opts.module;
@@ -198,11 +222,11 @@ pub fn mangle_map_with(root: &N, opts: &MangleOptions) -> Result<(HashMap<usize,
     if opts.safari10 {
         a.enclose_for_scopes();
     }
-    let mut freq = Freq::new(opts.nth_identifier.clone());
+    let mut freq = NameGen::new(opts.nth_identifier.clone());
     // terser `compute_char_frequency` returns early for an `nth_identifier`
     // without `reset` / `consider` / `sort`.
     if matches!(opts.nth_identifier, NthIdentifier::Base54) {
-        // Frequency is counted on the comment-free print. The mangled result
+        // NameGenuency is counted on the comment-free print. The mangled result
         // still keeps license comments.
         let printed = codegen::print_without_comments(root);
         freq.consider(&printed, 1);
@@ -219,6 +243,9 @@ pub fn mangle_map_with(root: &N, opts: &MangleOptions) -> Result<(HashMap<usize,
             for _ in 0..counts.get(ptr).copied().unwrap_or(1).max(1) {
                 freq.consider(name, -1);
             }
+        }
+        if opts.properties {
+            subtract_props(root, &mut freq);
         }
         freq.sort();
     }
@@ -237,7 +264,35 @@ pub fn mangle_map_with(root: &N, opts: &MangleOptions) -> Result<(HashMap<usize,
         n += 1;
         privates.insert(name.clone(), freq.get(n));
     }
-    Ok((map, privates))
+    let undeclared = a.node_def.iter().filter(|(_, id)| a.defs[**id].undeclared).map(|(p, _)| *p).collect();
+    Ok(Mangled { names: map, privates, undeclared, base54: freq })
+}
+
+/// terser `compute_char_frequency` with `mangle.properties`: each printed
+/// `a.b` subtracts `b` (`#b` for a private name), each `a["b"]` its strings.
+fn subtract_props(n: &N, freq: &mut NameGen) {
+    fn skip_string(n: &N, freq: &mut NameGen) {
+        match &n.data {
+            Data::String { value, .. } => freq.consider(value, -1),
+            Data::Cond { cons, alt, .. } => {
+                skip_string(cons, freq);
+                skip_string(alt, freq);
+            }
+            Data::Seq { exprs } => {
+                if let Some(last) = exprs.last() {
+                    skip_string(last, freq);
+                }
+            }
+            _ => {}
+        }
+    }
+    ast::walk_children(n, &mut |c| subtract_props(c, freq));
+    match &n.data {
+        Data::Dot { prop, private: true, .. } => freq.consider(&format!("#{prop}"), -1),
+        Data::Dot { prop, .. } => freq.consider(prop, -1),
+        Data::Sub { prop, .. } => skip_string(prop, freq),
+        _ => {}
+    }
 }
 
 /// terser `AST_Toplevel.expand_names` after `figure_out_scope` (the
@@ -261,7 +316,7 @@ pub fn expand_names(root: &N, opts: &MangleOptions) -> Result<N, ScopeError> {
     if opts.safari10 {
         a.enclose_for_scopes();
     }
-    let freq = Freq::new(opts.nth_identifier.clone());
+    let freq = NameGen::new(opts.nth_identifier.clone());
     let events = std::mem::take(&mut a.rename_events);
     let mut visit: Vec<usize> = Vec::new();
     let mut globals: Vec<usize> = a.globals.values().copied().collect();
@@ -1033,7 +1088,7 @@ impl Analyzer {
         }
     }
 
-    fn assign(&mut self, freq: &Freq) {
+    fn assign(&mut self, freq: &NameGen) {
         // Sibling labels reuse names. The counter is saved around each
         // labeled statement and restored after its body.
         let mut lname = -1i32;
@@ -1184,7 +1239,7 @@ impl Analyzer {
 
     /// terser's `next_mangled` methods: `AST_Toplevel` skips the name cache's
     /// values, `AST_Function` keeps an argument off the function's own name.
-    fn scope_next_mangled(&mut self, scope: usize, def: usize, freq: &Freq) -> String {
+    fn scope_next_mangled(&mut self, scope: usize, def: usize, freq: &NameGen) -> String {
         if scope == 0 {
             loop {
                 let name = self.next_mangled(scope, freq);
@@ -1207,7 +1262,7 @@ impl Analyzer {
         }
     }
 
-    fn next_mangled(&mut self, mut scope: usize, freq: &Freq) -> String {
+    fn next_mangled(&mut self, mut scope: usize, freq: &NameGen) -> String {
         if self.scopes[scope].block {
             let fs = self.scopes[scope].fn_scope;
             if self.scopes[fs].has_block_defun {
@@ -1381,7 +1436,8 @@ fn is_reserved(name: &str) -> bool {
     )
 }
 
-struct Freq {
+/// terser `base54` (frequency-sorted) or another `nth_identifier`.
+pub struct NameGen {
     nth: NthIdentifier,
     leading: Vec<char>,
     digits: Vec<char>,
@@ -1389,8 +1445,8 @@ struct Freq {
     chars: Vec<char>,
 }
 
-impl Freq {
-    fn new(nth: NthIdentifier) -> Self {
+impl NameGen {
+    pub fn new(nth: NthIdentifier) -> Self {
         let leading: Vec<char> = LEADING.iter().map(|b| *b as char).collect();
         let digits: Vec<char> = DIGITS.iter().map(|b| *b as char).collect();
         let mut count = HashMap::new();
@@ -1424,7 +1480,7 @@ impl Freq {
         self.chars.extend(digits);
     }
 
-    fn get(&self, mut num: i32) -> String {
+    pub fn get(&self, mut num: i32) -> String {
         match &self.nth {
             NthIdentifier::Base54 => {}
             NthIdentifier::Const(s) => return s.clone(),
