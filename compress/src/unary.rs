@@ -554,7 +554,7 @@ fn symbol_read_is_pure(n: &N, cx: &Cx) -> bool {
     let Data::Symbol { name, kind: SymKind::Ref, .. } = &n.data else {
         return false;
     };
-    if cx.declared_ref(n, name) || matches!(name.as_str(), "Number" | "String" | "Array" | "Object" | "Function" | "Promise") {
+    if cx.is_declared(n, name) || matches!(name.as_str(), "Number" | "String" | "Array" | "Object" | "Function" | "Promise") {
         return true;
     }
     // terser `AST_Lambda.init_scope_vars` defines `arguments` in every function but an

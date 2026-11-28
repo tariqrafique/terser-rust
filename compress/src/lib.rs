@@ -433,6 +433,18 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
+/// terser `native-objects.js` `pure_access_globals` (`es` 5).
+pub(crate) fn pure_access_global(name: &str) -> bool {
+    matches!(
+        name,
+        "Array" | "Boolean" | "clearInterval" | "clearTimeout" | "console" | "Date" | "decodeURI"
+            | "decodeURIComponent" | "encodeURI" | "encodeURIComponent" | "Error" | "escape" | "eval"
+            | "EvalError" | "Function" | "isFinite" | "isNaN" | "JSON" | "Math" | "Number" | "parseFloat"
+            | "parseInt" | "RangeError" | "ReferenceError" | "RegExp" | "Object" | "setInterval"
+            | "setTimeout" | "String" | "SyntaxError" | "TypeError" | "unescape" | "URIError"
+    )
+}
+
 /// terser `Compressor` constructor `this.top_retain`: a `RegExp` tests the name, a
 /// string is split on `,`, an array is a list of names. A function option cannot be
 /// run here; it retains nothing.
@@ -905,6 +917,12 @@ impl Cx {
             }
         }
         self.shadowed(name)
+    }
+
+    /// terser `AST_SymbolRef.is_declared`: declared, or (with `unsafe`) one of
+    /// `pure_access_globals` (`builtins_ecma` is 5, so not `globalThis`).
+    fn is_declared(&self, n: &N, name: &str) -> bool {
+        self.declared_ref(n, name) || (self.opts.unsafe_opt && pure_access_global(name))
     }
 
     fn const_value(&self, name: &str) -> Option<&N> {

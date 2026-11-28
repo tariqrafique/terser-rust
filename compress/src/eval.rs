@@ -3236,7 +3236,7 @@ fn symbol_read_pure(n: &N, name: &str, cx: &Cx) -> bool {
     if cx.in_with {
         return false;
     }
-    cx.declared_ref(n, name) || matches!(name, "Number" | "String" | "Array" | "Object" | "Function" | "Promise")
+    cx.is_declared(n, name) || matches!(name, "Number" | "String" | "Array" | "Object" | "Function" | "Promise")
 }
 
 /// terser `lib/compress/inference.js` `may_throw_on_access`: `!pure_getters || _dot_throw`.
@@ -3295,6 +3295,10 @@ pub(crate) fn dot_throw(n: &N, cx: &Cx) -> bool {
             }
             let Some(table) = &cx.syms else { return true };
             let Some(id) = table.def_of(n) else { return true };
+            // `is_undeclared_ref(this) && this.is_declared(compressor)`.
+            if table.defs[id].undeclared && cx.is_declared(n, name) {
+                return false;
+            }
             if symbol_is_immutable(table, id) {
                 return false;
             }
