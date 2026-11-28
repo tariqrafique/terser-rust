@@ -1408,10 +1408,7 @@ fn collect_lexical_targets(n: &N, table: &crate::syms::SymTable, out: &mut std::
             out.insert(crate::syms::ptr(t));
         }
     }
-    let _ = ast::map_children(n, &mut |c| {
-        collect_lexical_targets(c, table, out);
-        Rc::clone(c)
-    });
+    ast::transform_children(n, &mut |c| collect_lexical_targets(c, table, out));
 }
 
 /// `def.references.length` of each symbol spread in an argument list or array

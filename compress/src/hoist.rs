@@ -319,7 +319,8 @@ fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&TopRetain>, 
     let Some(table) = table else { return Rc::clone(n) };
     let Some(&scope) = table.scope_of(n).as_ref() else { return Rc::clone(n) };
     let mut plan: HashMap<usize, Hoisted> = HashMap::new();
-    let mut used = visible_names(table, scope);
+    // The names in scope, built on the first new variable (most scopes hoist nothing).
+    let mut used = None;
     collect_props(n, n, table, scope, toplevel_vars, top_retain, &mut used, &mut plan);
     if plan.is_empty() {
         return Rc::clone(n);
@@ -327,7 +328,7 @@ fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&TopRetain>, 
     rewrite_props(n, table, &plan)
 }
 
-fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars: bool, top_retain: Option<&TopRetain>, used: &mut HashSet<String>, plan: &mut HashMap<usize, Hoisted>) {
+fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars: bool, top_retain: Option<&TopRetain>, used: &mut Option<HashSet<String>>, plan: &mut HashMap<usize, Hoisted>) {
     if syms::ptr(n) != syms::ptr(root) && matches!(n.data, Data::Func { .. } | Data::StaticBlock { .. }) {
         return;
     }
@@ -369,6 +370,7 @@ fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars:
             // One new variable per property; a repeated key reads the last one
             // (`defs.set(String(key), ...)`).
             let mut names = Vec::new();
+            let used = used.get_or_insert_with(|| visible_names(table, scope));
             for key in &ordered {
                 let fresh = fresh_name(&sanitize(&format!("{base}_{key}")), used);
                 used.insert(fresh.clone());
@@ -379,7 +381,7 @@ fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars:
         }
     }
     // terser's hoister is a TreeTransformer.
-    ast::transform_children(n, &mut |c| collect_props(root, c, table, scope, toplevel_vars, top_retain, used, plan));
+    ast::transform_children(n, &mut |c| collect_props(root, c, table, scope, toplevel_vars, top_retain, &mut *used, plan));
 }
 
 fn uses_are_props(scope: &N, table: &SymTable, id: usize, keys: &HashSet<String>) -> bool {
