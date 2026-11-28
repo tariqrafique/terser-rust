@@ -1,6 +1,6 @@
 //! Recursive descent parser. Token positions come from `token::Tokenizer`.
 
-use crate::token::{PErr, TokVal, Tokenizer};
+use crate::token::{PErr, TokVal, Tokenizer, TT};
 use ast::{Data, DefKind, FuncKind, Key, MethodKind, N, Node, SymKind};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -73,11 +73,7 @@ pub fn parse(src: &str) -> Result<N, ParseError> {
 pub fn parse_with(src: &str, opts: &ParseOptions) -> Result<N, ParseError> {
     let mut p = Parser::new(src, opts);
     let top = p.parse_toplevel()?;
-    if !p.comments_moved {
-        return Ok(top);
-    }
-    let mut memo = HashMap::new();
-    Ok(p.refresh_tokens(&top, &mut memo, &mut HashMap::new()))
+    Ok(p.finish(top))
 }
 
 /// terser `parse(src, { expression: true })`: one expression (commas allowed); what
@@ -86,11 +82,7 @@ pub fn parse_expression(src: &str) -> Result<N, ParseError> {
     let mut p = Parser::new(src, &ParseOptions::default());
     p.bump()?;
     let expr = p.expression(true, false)?;
-    if !p.comments_moved {
-        return Ok(expr);
-    }
-    let mut memo = HashMap::new();
-    Ok(p.refresh_tokens(&expr, &mut memo, &mut HashMap::new()))
+    Ok(p.finish(expr))
 }
 
 struct Parser {
@@ -207,9 +199,9 @@ impl Parser {
             self.peeked = Some(t);
         }
         self.token = self.peeked.take().unwrap();
-        let ty = self.ty().to_string();
-        let semi = self.is("punc", Some(";"));
-        self.in_directives = self.in_directives && (ty == "string" || semi);
+        if self.in_directives {
+            self.in_directives = self.tz.kind(self.token) == TT::Str || self.is("punc", Some(";"));
+        }
         self.started = true;
         Ok(())
     }
@@ -284,11 +276,9 @@ impl Parser {
     }
 
     fn mk(&mut self, data: Data, start: usize, end: usize) -> N {
-        let mut s = self.tz.snap(start);
-        let mut e = self.tz.snap(end);
-        self.tz.freeze_tok(&mut s);
-        self.tz.freeze_tok(&mut e);
-        Node::spanned(Some(Rc::new(s)), Some(Rc::new(e)), data)
+        let s = self.tz.tok_rc(start);
+        let e = if end == start { Rc::clone(&s) } else { self.tz.tok_rc(end) };
+        Node::spanned(Some(s), Some(e), data)
     }
 
     fn can_asi(&self) -> bool {
@@ -330,9 +320,7 @@ impl Parser {
     fn stamp_start(&mut self, node: N, start: usize) -> N {
         let mut node = node;
         if let Some(n) = Rc::get_mut(&mut node) {
-            let mut s = self.tz.snap(start);
-            self.tz.freeze_tok(&mut s);
-            n.start = Some(Rc::new(s));
+            n.start = Some(self.tz.tok_rc(start));
         }
         node
     }
@@ -341,11 +329,15 @@ impl Parser {
     /// token's comments as they are now.
     fn annotate(&self, node: &N, before: Option<&ast::Tok>) {
         let Some(tok) = before else { return };
-        let outer = self.outer_counts.get(&tok.pos).copied();
-        match self.tz.index_of_pos(tok.pos) {
-            Some(idx) => annotate(node, Some(&self.tz.materialize(idx)), outer),
-            None => annotate(node, Some(tok), outer),
+        let comments = match self.tz.index_of_pos(tok.pos) {
+            Some(idx) => self.tz.comments_before(idx),
+            None => &tok.comments_before,
+        };
+        if comments.is_empty() {
+            return;
         }
+        let outer = self.outer_counts.get(&tok.pos).copied();
+        annotate(node, comments, outer)
     }
 
     /// The comment moves of a parenthesized expression in terser's `expr_atom`:
@@ -378,20 +370,58 @@ impl Parser {
     }
 
     /// Every node's tokens as the token table holds them at the end of the parse:
-    /// terser's nodes share mutable token objects, the port's copy them.
-    /// One materialized token per table index (`toks`), shared by the nodes that start or
-    /// end there.
-    fn refresh_tokens(&self, n: &N, memo: &mut HashMap<usize, N>, toks: &mut HashMap<usize, Rc<ast::Tok>>) -> N {
+    /// terser's nodes share mutable token objects, the port's copy them. Only after a
+    /// parenthesized expression moved comments, and only the nodes whose copies are out of
+    /// date (or under which one is) are rebuilt.
+    fn finish(&mut self, top: N) -> N {
+        if !self.comments_moved {
+            return top;
+        }
+        let stale = self.tz.stale_snaps();
+        if stale.is_empty() {
+            return top;
+        }
+        let mut dirty = HashSet::new();
+        Self::mark_dirty(&top, &stale, &mut dirty);
+        if dirty.is_empty() {
+            return top;
+        }
+        self.refresh_tokens(&top, &stale, &dirty, &mut HashMap::new())
+    }
+
+    fn stale_tok(tok: &Option<Rc<ast::Tok>>, stale: &HashMap<usize, usize>) -> Option<usize> {
+        stale.get(&(Rc::as_ptr(tok.as_ref()?) as usize)).copied()
+    }
+
+    /// The nodes that hold an out-of-date token, and their ancestors.
+    fn mark_dirty(n: &N, stale: &HashMap<usize, usize>, dirty: &mut HashSet<usize>) -> bool {
         let key = Rc::as_ptr(n) as usize;
+        if dirty.contains(&key) {
+            return true;
+        }
+        let mut any = Self::stale_tok(&n.start, stale).is_some() || Self::stale_tok(&n.end, stale).is_some();
+        ast::transform_children(n, &mut |c| any |= Self::mark_dirty(c, stale, dirty));
+        if any {
+            dirty.insert(key);
+        }
+        any
+    }
+
+    fn refresh_tokens(&mut self, n: &N, stale: &HashMap<usize, usize>, dirty: &HashSet<usize>, memo: &mut HashMap<usize, N>) -> N {
+        let key = Rc::as_ptr(n) as usize;
+        if !dirty.contains(&key) {
+            return Rc::clone(n);
+        }
         if let Some(done) = memo.get(&key) {
             return done.clone();
         }
-        let mut out = ast::map_children(n, &mut |c| self.refresh_tokens(c, memo, toks));
+        let mut out = ast::map_children(n, &mut |c| self.refresh_tokens(c, stale, dirty, memo));
         if let Some(node) = Rc::get_mut(&mut out) {
-            for tok in [node.start.as_mut(), node.end.as_mut()].into_iter().flatten() {
-                if let Some(idx) = self.tz.index_of_pos(tok.pos) {
-                    *tok = Rc::clone(toks.entry(idx).or_insert_with(|| Rc::new(self.tz.materialize(idx))));
-                }
+            if let Some(idx) = Self::stale_tok(&node.start, stale) {
+                node.start = Some(self.tz.tok_rc(idx));
+            }
+            if let Some(idx) = Self::stale_tok(&node.end, stale) {
+                node.end = Some(self.tz.tok_rc(idx));
             }
         }
         memo.insert(key, out.clone());
@@ -401,12 +431,8 @@ impl Parser {
     fn restamp(&mut self, node: N, start: usize, end: usize) -> N {
         let mut node = node;
         if let Some(n) = Rc::get_mut(&mut node) {
-            let mut s = self.tz.snap(start);
-            let mut e = self.tz.snap(end);
-            self.tz.freeze_tok(&mut s);
-            self.tz.freeze_tok(&mut e);
-            n.start = Some(Rc::new(s));
-            n.end = Some(Rc::new(e));
+            n.start = Some(self.tz.tok_rc(start));
+            n.end = Some(self.tz.tok_rc(end));
         }
         node
     }
@@ -417,12 +443,12 @@ impl Parser {
                 if self.in_directives {
                     let pk = self.peek_tok()?;
                     // Peek can overwrite LATEST_RAW; terser checks after the peek.
-                    let raw = self.tz.latest_raw.clone();
+                    let raw_has_backslash = self.tz.latest_raw_has_backslash();
                     let ends = self.is_at(pk, "punc", Some(";"))
                         || self.is_at(pk, "punc", Some("}"))
                         || self.tz.has_newline_before(pk)
                         || self.is_at(pk, "eof", None);
-                    if !raw.contains('\\') && ends {
+                    if !raw_has_backslash && ends {
                         let dir = self.sval();
                         self.tz.add_directive(&dir);
                     } else {
@@ -1501,11 +1527,7 @@ impl Parser {
     }
 
     fn token_index_of(&self, node: &N) -> Option<usize> {
-        let pos = node.start.as_ref()?.pos;
-        // The token table is sorted by `pos` (see `Tokenizer::index_of_pos`): the first
-        // token at `pos`, comments included, as a linear scan would find.
-        let i = self.tz.tokens.partition_point(|t| t.pos < pos);
-        (i < self.tz.tokens.len() && self.tz.tokens[i].pos == pos).then_some(i)
+        self.tz.index_of_pos(node.start.as_ref()?.pos)
     }
 
     fn maybe_unary(&mut self, allow_arrows: bool) -> Result<N, ParseError> {
@@ -1701,7 +1723,7 @@ impl Parser {
                 if n.is_infinite() {
                     Data::Infinity
                 } else {
-                    Data::Number { value: n, raw: self.tz.latest_raw.clone() }
+                    Data::Number { value: n, raw: self.tz.latest_raw() }
                 }
             }
             "big_int" => Data::BigInt { value: self.sval() },
@@ -2914,12 +2936,11 @@ fn _touch_val(v: TokVal) -> bool {
 /// terser `lib/parse.js` `annotate(node, before_token)`: the last annotation
 /// comment before the token sets the node's annotation, and the scan stops
 /// there. Only calls are annotated here; the compressor reads nothing else.
-fn annotate(node: &N, before: Option<&ast::Tok>, outer: Option<usize>) {
-    let Some(tok) = before else { return };
+fn annotate(node: &N, comments_before: &[ast::Comment], outer: Option<usize>) {
     let marked = |v: &str, tag: &str| v.contains(&format!("@{tag}")) || v.contains(&format!("#{tag}"));
     // `comments_outside_parens`: a `(` token holds the inner comments too.
-    let n = outer.unwrap_or(tok.comments_before.len()).min(tok.comments_before.len());
-    for c in tok.comments_before[..n].iter().rev() {
+    let n = outer.unwrap_or(comments_before.len()).min(comments_before.len());
+    for c in comments_before[..n].iter().rev() {
         let v = c.value.as_str();
         if !(v.contains("@__") || v.contains("#__")) {
             continue;
