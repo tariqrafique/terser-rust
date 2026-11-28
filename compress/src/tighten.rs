@@ -476,8 +476,21 @@ pub(crate) fn set_declared_refs(map: HashMap<usize, bool>) {
 /// name, for a target the symbol table does not know: `block_names` holds
 /// every `let` / `const` here and in nested blocks and functions. A target
 /// the table knows is answered by its definition (`lexical_target`).
-fn lexical_by_name(n: &N, name: &str, block_names: &HashSet<String>) -> bool {
-    block_names.contains(name) && declared_ref(n).is_none()
+fn lexical_by_name(n: &N, name: &str, block_names: &BlockNames) -> bool {
+    declared_ref(n).is_none() && block_names.contains(name)
+}
+
+/// `block_scoped_names` of the statements a collapse step started with, collected when a
+/// target the table does not know first asks.
+struct BlockNames {
+    stmts: Vec<N>,
+    names: std::cell::OnceCell<HashSet<String>>,
+}
+
+impl BlockNames {
+    fn contains(&self, name: &str) -> bool {
+        self.names.get_or_init(|| block_scoped_names(&self.stmts)).contains(name)
+    }
 }
 
 /// Whether the reference `n` (named `name`) is declared: its definition when
@@ -928,9 +941,7 @@ fn extract_args() -> Vec<Cand> {
 
 /// terser `tighten-body.js` `collapse`.
 fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
-    let _x = ast::prof::excl("x.cs.block_names");
-    let block_names = block_scoped_names(&stmts);
-    drop(_x);
+    let block_names = BlockNames { stmts: stmts.clone(), names: Default::default() };
     // The escaped names and the reference counts are for `apply_candidate`: they are taken
     // when the first candidate turns up (the statements are still the ones given), so a
     // list with no candidate does not walk its subtree for them.
@@ -1057,7 +1068,7 @@ pub(crate) fn may_have_candidates(n: &N, table: Option<&crate::syms::SymTable>) 
 }
 
 /// terser `tighten-body.js` `extract_candidates`.
-fn extract_candidates(n: &N, env: &Env<'_>, block_names: &HashSet<String>) -> Vec<Cand> {
+fn extract_candidates(n: &N, env: &Env<'_>, block_names: &BlockNames) -> Vec<Cand> {
     let mut out = Vec::new();
     let mut path = Vec::new();
     fn rec(
@@ -1065,7 +1076,7 @@ fn extract_candidates(n: &N, env: &Env<'_>, block_names: &HashSet<String>) -> Ve
         path: &mut Vec<usize>,
         out: &mut Vec<Cand>,
         env: &Env<'_>,
-        block_names: &HashSet<String>,
+        block_names: &BlockNames,
     ) {
         path.push(ptr(n));
         match &n.data {

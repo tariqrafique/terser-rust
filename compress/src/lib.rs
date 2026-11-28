@@ -818,6 +818,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdBi
         retransform: std::cell::Cell::new(false),
         scope_cache: RefCell::new(HashMap::default()),
         scope_def_names: RefCell::new(HashMap::default()),
+        copied_lambdas: RefCell::new(HashMap::default()),
         scope_all_names: RefCell::new(HashMap::default()),
         pre_tighten: RefCell::new(ast::IdBits::default()),
         transform_body: RefCell::new(ast::IdSet::default()),
@@ -954,6 +955,9 @@ struct Cx {
     /// The declared names of each symbol-table scope (`body.rs` `visible_names`), with the
     /// length of its `scope_defs` when they were collected (`define_hoisted` appends).
     scope_def_names: RefCell<HashMap<usize, (usize, std::rc::Rc<HashSet<String>>)>>,
+    /// `body.rs` `copied_lambda` of a function node (kept, so its address is its own), with
+    /// the size of `SymTable.copied_decls` when it was asked: the set only grows.
+    pub(crate) copied_lambdas: RefCell<HashMap<usize, (N, usize, bool)>>,
     /// The names of every definition of each symbol-table scope, undeclared globals
     /// included (`call.rs` `can_inject_symbols`), cached like `scope_def_names`.
     scope_all_names: RefCell<HashMap<usize, (usize, std::rc::Rc<HashSet<String>>)>>,
