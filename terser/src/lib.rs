@@ -4,32 +4,60 @@
 //! byte, with terser 5.51.4.
 
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// Minify options in the terser 5.51.4 JSON shape.
 ///
 /// Compress fixtures may contain tagged values:
 /// `{ "__terser_type": "RegExp", "source", "flags" }` and
 /// `{ "__terser_type": "Function", "source" }`.
+///
+/// A JavaScript function cannot be run here. A function value the port
+/// understands carries `"port": "<kind>:<arg>"` next to its source (the
+/// harness adds it for the compress tests that pass one, see
+/// `harness/src/board.rs` `KNOWN_FUNCTIONS`); any other function is ignored.
 #[derive(Debug, Clone)]
 pub struct Options {
     value: Value,
+    pipeline: Pipeline,
+}
+
+/// Which terser entry point the options are for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pipeline {
+    /// `minify()`.
+    Minify,
+    /// The sequence `test/compress.js` runs: `rename` runs `expand_names`
+    /// before compress (public `minify()` disables it), and annotated
+    /// properties are found on the compressed tree.
+    CompressTest,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
             value: Value::Object(Default::default()),
+            pipeline: Pipeline::Minify,
         }
     }
 }
 
 impl Options {
     pub fn new(value: Value) -> Self {
-        Self { value }
+        Self { value, pipeline: Pipeline::Minify }
+    }
+
+    /// Options of a `test/compress` case (`{compress, mangle, format, parse, rename}`).
+    pub fn compress_test(value: Value) -> Self {
+        Self { value, pipeline: Pipeline::CompressTest }
     }
 
     pub fn as_value(&self) -> &Value {
         &self.value
+    }
+
+    pub fn pipeline(&self) -> Pipeline {
+        self.pipeline
     }
 }
 
@@ -108,20 +136,44 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     Ok(Output { code })
 }
 
-/// terser `minify.js`: `set_shorthand("module", ...)` and `set_shorthand("toplevel", ...)`
-/// copy the top-level flags into `compress` and `mangle` when those are objects
-/// or `true`.
+/// terser `minify.js` `set_shorthand`: a top-level flag is copied into each
+/// listed section that is an object or `true` (a missing `compress`, `mangle`,
+/// `format` or `parse` is terser's default `{}`), unless the section sets it.
+/// `keep_classnames` defaults to `keep_fnames`.
 fn resolve_options(value: &Value) -> Value {
     let mut out = value.clone();
     let Some(obj) = out.as_object_mut() else { return out };
-    for key in ["module", "toplevel"] {
+    // `options.format = options.format || options.output || {}`
+    let format = [obj.get("format"), obj.get("output")]
+        .into_iter()
+        .flatten()
+        .find(|v| truthy(v))
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    obj.insert("format".into(), format);
+    if !obj.contains_key("keep_classnames") {
+        if let Some(v) = obj.get("keep_fnames").cloned() {
+            obj.insert("keep_classnames".into(), v);
+        }
+    }
+    const SHORTHANDS: &[(&str, &[&str])] = &[
+        ("ecma", &["parse", "compress", "format"]),
+        ("ie8", &["compress", "mangle", "format"]),
+        ("keep_classnames", &["compress", "mangle"]),
+        ("keep_fnames", &["compress", "mangle"]),
+        ("module", &["parse", "compress", "mangle"]),
+        ("safari10", &["mangle", "format"]),
+        ("toplevel", &["compress", "mangle"]),
+    ];
+    for (key, sections) in SHORTHANDS {
+        let key = *key;
         let Some(flag) = obj.get(key).cloned() else { continue };
-        if matches!(flag, Value::Bool(false) | Value::Null) || flag.as_f64() == Some(0.0) || flag.as_str() == Some("") {
+        if !truthy(&flag) {
             continue;
         }
-        for section in ["compress", "mangle"] {
+        for section in sections.iter().copied() {
             match obj.get_mut(section) {
-                Some(Value::Bool(false)) => {}
+                Some(v) if !truthy(v) => {}
                 Some(Value::Object(inner)) => {
                     inner.entry(key.to_string()).or_insert(flag.clone());
                 }
@@ -136,13 +188,99 @@ fn resolve_options(value: &Value) -> Value {
     out
 }
 
+/// JavaScript truthiness of an option value.
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+/// `{ "__terser_type": "RegExp", source, flags }` as a regex.
+fn regexp_option(v: &Value) -> Option<regex::Regex> {
+    let obj = v.as_object()?;
+    if obj.get("__terser_type").and_then(Value::as_str) != Some("RegExp") {
+        return None;
+    }
+    let source = obj.get("source").and_then(Value::as_str).unwrap_or("");
+    let flags = obj.get("flags").and_then(Value::as_str).unwrap_or("");
+    scope::js_regex(source, flags)
+}
+
+/// The `port` marker of a function-valued option (see [`Options`]).
+fn known_function(v: &Value) -> Option<&str> {
+    let obj = v.as_object()?;
+    if obj.get("__terser_type").and_then(Value::as_str) != Some("Function") {
+        return None;
+    }
+    obj.get("port").and_then(Value::as_str)
+}
+
+/// terser `keep_name`: `true` or a RegExp.
+fn keep_name_option(v: Option<&Value>) -> scope::KeepName {
+    match v {
+        Some(Value::Bool(true)) => scope::KeepName::All,
+        Some(v) => regexp_option(v).map(scope::KeepName::Pattern).unwrap_or_default(),
+        None => scope::KeepName::Off,
+    }
+}
+
+/// `nth_identifier: { get(n) { ... } }` for the forms the port knows.
+fn nth_identifier_option(v: Option<&Value>) -> scope::NthIdentifier {
+    let Some(get) = v.and_then(|v| v.get("get")).and_then(known_function) else {
+        return scope::NthIdentifier::Base54;
+    };
+    if let Some(s) = get.strip_prefix("const:") {
+        scope::NthIdentifier::Const(s.to_string())
+    } else if let Some(s) = get.strip_prefix("index:") {
+        scope::NthIdentifier::Index(s.chars().collect())
+    } else {
+        scope::NthIdentifier::Base54
+    }
+}
+
+/// terser `minify.js` `init_cache` / `map_from_object`: the keys of
+/// `cache.props` that start with `$`, without it.
+fn name_cache(v: &Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if let Some(Value::Object(props)) = v.get("props") {
+        for (k, val) in props {
+            if let (Some(name), Some(mangled)) = (k.strip_prefix('$'), val.as_str()) {
+                out.insert(name.to_string(), mangled.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// terser `minify.js` `options.mangle` defaults and `scope.js`
+/// `format_mangler_options`.
 fn mangle_options(value: &Value) -> scope::MangleOptions {
     let mut opts = scope::MangleOptions::default();
-    if let Some(Value::Object(m)) = value.get("mangle") {
-        let truthy = |k: &str| m.get(k).is_some_and(|v| !matches!(v, Value::Bool(false) | Value::Null));
-        opts.toplevel = truthy("toplevel") || truthy("module");
-        opts.module = truthy("module");
+    let Some(Value::Object(m)) = value.get("mangle") else { return opts };
+    let flag = |k: &str| m.get(k).is_some_and(truthy);
+    opts.toplevel = flag("toplevel") || flag("module");
+    opts.module = flag("module");
+    opts.eval = flag("eval");
+    opts.ie8 = flag("ie8");
+    opts.safari10 = flag("safari10");
+    opts.keep_fnames = keep_name_option(m.get("keep_fnames"));
+    opts.keep_classnames = keep_name_option(m.get("keep_classnames"));
+    if let Some(Value::Array(names)) = m.get("reserved") {
+        opts.reserved = names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
     }
+    let cache = match m.get("cache") {
+        Some(c) => Some(c.clone()),
+        // `cache: options.nameCache && (options.nameCache.vars || {})`
+        None => value.get("nameCache").filter(|c| truthy(c)).map(|c| c.get("vars").cloned().unwrap_or(Value::Object(Default::default()))),
+    };
+    if let Some(cache) = cache.filter(truthy) {
+        opts.cache = Some(name_cache(&cache));
+    }
+    opts.nth_identifier = nth_identifier_option(m.get("nth_identifier"));
     opts
 }
 

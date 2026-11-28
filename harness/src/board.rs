@@ -167,7 +167,7 @@ pub fn run(args: Args) -> Result<(), String> {
                 .get(set_name)
                 .ok_or_else(|| format!("{} missing set {set_name}", case.id))?;
             let options = if set_name == "fixture" {
-                Options::new(case.fixture.clone())
+                Options::compress_test(mark_known_functions(case.fixture.clone()))
             } else {
                 Options::new(named_options(set_name))
             };
@@ -802,6 +802,42 @@ fn escape(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// The JavaScript functions the compress tests pass as options, by exact
+/// source, and the port's stand-in for each (`terser::Options` reads the
+/// `port` marker). A function not listed stays unmarked and is ignored.
+const KNOWN_FUNCTIONS: &[(&str, &str)] = &[
+    // `rename/mangle_catch_nth_identifier`: `mangle.nth_identifier.get`.
+    ("function get(n) {\n            return \"foo\";\n        }", "const:foo"),
+    // `properties/mangle_nth_identifier`: `mangle.properties.nth_identifier.get`.
+    ("function get(n) {\n                return \"zyxwvutsrq\"[n];\n            }", "index:zyxwvutsrq"),
+    // `pure_funcs/func`: `compress.pure_funcs`, pure when the first argument's
+    // print has no `a`.
+    ("function(node) {\n        return !~node.args[0].print_to_string().indexOf(\"a\");\n    }", "first_arg_print_lacks:a"),
+];
+
+/// Add `"port": <id>` to each `{"__terser_type": "Function"}` of
+/// [`KNOWN_FUNCTIONS`].
+fn mark_known_functions(mut value: Value) -> Value {
+    fn visit(v: &mut Value) {
+        match v {
+            Value::Object(obj) => {
+                if obj.get("__terser_type").and_then(Value::as_str) == Some("Function") {
+                    let source = obj.get("source").and_then(Value::as_str).unwrap_or("");
+                    if let Some((_, id)) = KNOWN_FUNCTIONS.iter().find(|(src, _)| *src == source) {
+                        obj.insert("port".into(), Value::String((*id).into()));
+                    }
+                    return;
+                }
+                obj.values_mut().for_each(visit);
+            }
+            Value::Array(items) => items.iter_mut().for_each(visit),
+            _ => {}
+        }
+    }
+    visit(&mut value);
+    value
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
