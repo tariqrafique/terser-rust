@@ -1848,7 +1848,9 @@ fn hoist_comments(node: &N, into: &mut Vec<Comment>, lists: &mut HashSet<u32>) {
             | Data::DefaultAssign { left, .. }
             | Data::Dot { expr: left, private: false, .. }
             | Data::Sub { expr: left, .. }
-            | Data::Unary { expr: left, prefix: false, .. } => left,
+            | Data::Unary { expr: left, prefix: false, .. }
+            | Data::Await { expr: left }
+            | Data::Yield { expr: Some(left), .. } => left,
             Data::Call { expr, is_new: false, .. } => expr,
             Data::Cond { cond, .. } => cond,
             Data::Seq { exprs } => match exprs.first() {
