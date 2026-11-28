@@ -819,7 +819,13 @@ fn optimize_if(n: &N, cx: &Cx) -> Option<N> {
     };
     match (body_kind, alt_kind) {
         (StmtClass::Empty, StmtClass::Empty) => {
-            return Some(simple_opt(n, Rc::clone(&cond), cx));
+            // new: `self.condition.clone()`, a copy without the optimizer flags, so a later
+            // descend optimizes it.
+            let copy = atom(&cond, cond.data.clone());
+            if let Some(table) = &cx.syms {
+                table.copy_binding(&cond, &copy);
+            }
+            return Some(simple_opt(n, copy, cx));
         }
         (StmtClass::Expr(cons), StmtClass::Expr(alt_expr)) => {
             // terser `def_optimize(AST_If)` builds the conditional and runs
