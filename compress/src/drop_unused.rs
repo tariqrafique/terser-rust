@@ -27,11 +27,13 @@ pub(crate) fn drop_unused_cx(root: &N, toplevel_vars: bool, toplevel_funcs: bool
 }
 
 fn drop_unused_in(root: &N, toplevel_vars: bool, toplevel_funcs: bool, strict: bool, cx: Option<&crate::Cx>) -> N {
-    // `if (self.pinned()) return`: a direct `eval` or a `with` anywhere inside.
-    if pinned(root) {
+    let table = ast::prof::time("compress.drop_unused.scope", || syms::bind_defs(root, strict));
+    // `if (self.pinned()) return`: a direct `eval` or a `with` anywhere inside, which the
+    // bind marks on every enclosing scope up to the root.
+    debug_assert_eq!(table.scope_pinned.first().copied().unwrap_or(false), pinned(root));
+    if table.scope_pinned.first().copied().unwrap_or(false) {
         return Rc::clone(root);
     }
-    let table = ast::prof::time("compress.drop_unused.scope", || syms::bind_strict(root, strict));
     let saved = NESTED.with(|d| d.replace(0));
     let saved_root = ROOT.with(|r| r.replace(ptr(root)));
     let out = scope(root, &table, toplevel_vars, toplevel_funcs, cx);
@@ -259,10 +261,9 @@ struct Use<'a> {
 /// `lambdas`: `stmts` is the body of the scope itself (not a block in it), whose lambdas
 /// have their parameters trimmed (du 262-285).
 fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id: Option<usize>, drop_vars: bool, drop_funcs: bool, lambdas: bool, cx: Option<&crate::Cx>) -> Vec<N> {
-    // `self.pinned()`: `with` keeps every name.
-    if contains_with(stmts) {
-        return stmts.to_vec();
-    }
+    // `self.pinned()`: `drop_unused_in` returned before any scope walk for a root holding a
+    // `with`, so there is none under `stmts`.
+    debug_assert!(!contains_with(stmts));
     let mut u = Use {
         strict: Default::default(),
         nested: Default::default(),

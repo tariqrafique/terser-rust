@@ -187,6 +187,16 @@ pub fn bind(root: &N) -> SymTable {
     bind_strict(root, false)
 }
 
+/// [`bind_strict`] for `drop_unused`, which reads the definitions and scopes but neither
+/// `references` nor `ref_scope`: they are left empty (except under `ie8`, whose catch
+/// rebinding moves references).
+pub fn bind_defs(root: &N, strict: bool) -> SymTable {
+    let saved = LITE.with(|l| l.replace(!IE8.with(|f| f.get())));
+    let table = bind_strict(root, strict);
+    LITE.with(|l| l.set(saved));
+    table
+}
+
 /// `bind` with the strictness of the root's context: `module`, or a `"use strict"`
 /// around (or at the start of) the root. A class root is strict anyway.
 pub fn bind_strict(root: &N, strict: bool) -> SymTable {
@@ -248,6 +258,8 @@ thread_local! {
     /// The compressor's `ie8` option: `Compressor.compress` binds every pass with
     /// `figure_out_scope({ ie8 })` (and `resolve_defines` with the same).
     static IE8: Cell<bool> = const { Cell::new(false) };
+    /// `bind_defs` is running: skip `references` and `ref_scope`.
+    static LITE: Cell<bool> = const { Cell::new(false) };
     /// The catch parameters of the bind running now, with their catch scope, in tree
     /// order (`ie8` only).
     static CATCH_SYMS: RefCell<Vec<(N, usize)>> = const { RefCell::new(Vec::new()) };
@@ -485,7 +497,10 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
             walk(expr, scope, scopes, table);
         }
         Data::Symbol { name, kind: SymKind::Ref, .. } => {
-            table.ref_scope.borrow_mut().insert(n.id(), scope);
+            let lite = LITE.with(|l| l.get());
+            if !lite {
+                table.ref_scope.borrow_mut().insert(n.id(), scope);
+            }
             // The nearest non-arrow function has its own `arguments`, so an outer
             // binding of that name is not reached from inside it.
             let own_arguments = (name == "arguments")
@@ -509,7 +524,9 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
             if let Some(id) = def {
                 // terser `node.reference()`: `def.references.push(this)`. `reduce_vars`
                 // (`reset_def`) clears and recounts them.
-                table.defs[id].references.push(n.id());
+                if !lite {
+                    table.defs[id].references.push(n.id());
+                }
                 // scope.js: `sym.scope instanceof AST_Lambda && name == "arguments"` sets
                 // `uses_arguments` on that function.
                 if name == "arguments" {

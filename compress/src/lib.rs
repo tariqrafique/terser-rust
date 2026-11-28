@@ -863,12 +863,11 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdSe
     };
     let _ = collapse_vars;
     check_ids("transform", &out);
-    let out = if unused {
-        ast::prof::time("compress.drop_unused", || drop_unused::drop_unused(&out, toplevel_vars, toplevel_funcs, module))
-    } else {
-        out
-    };
-    check_ids("drop_unused", &out);
+    // No whole-tree `drop_unused` here: terser runs it once per scope, in each scope's
+    // optimize (`transform` does, toplevel included). The port used to run it again on the
+    // result without the compressor; that second run never changed a tree (every board
+    // case and all 779 lwc-rollup inputs came back as the same node).
+    let _ = (unused, toplevel_vars, toplevel_funcs);
     out
 }
 
