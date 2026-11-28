@@ -39,6 +39,9 @@ fn drop_unused_in(root: &N, toplevel_vars: bool, toplevel_funcs: bool, strict: b
     let saved_defs = BLOCK_DEFS.with(|b| b.replace(block_defs(&table)));
     let saved_dirty = BLOCK_DIRTY.with(|d| d.replace(0));
     let out = scope(root, &table, toplevel_vars, toplevel_funcs, cx);
+    if Rc::ptr_eq(&out, root) && matches!(root.data, Data::Func { .. }) {
+        mark_settled(root);
+    }
     NESTED.with(|d| d.set(saved));
     ROOT.with(|r| r.set(saved_root));
     BLOCK_DEFS.with(|b| *b.borrow_mut() = saved_defs);
@@ -117,6 +120,25 @@ thread_local! {
 }
 
 thread_local! {
+    /// The functions (by pointer, kept alive) whose body the scope walk left as it was, as
+    /// the root of a run or below one. Until the options change (`set_keep`).
+    static SETTLED: std::cell::RefCell<HashMap<usize, N>> = std::cell::RefCell::new(HashMap::default());
+}
+
+fn is_settled(n: &N) -> bool {
+    SETTLED.with(|s| s.borrow().contains_key(&ptr(n)))
+}
+
+fn mark_settled(n: &N) {
+    SETTLED.with(|s| s.borrow_mut().insert(ptr(n), Rc::clone(n)));
+}
+
+/// Forget what the last pass's runs learned about its tree.
+pub(crate) fn clear_caches() {
+    SETTLED.with(|s| s.borrow_mut().clear());
+}
+
+thread_local! {
     /// The compress options this pass reads off the compressor: `unused` matching
     /// `/keep_assign/`, and `top_retain` (set by `compress_pass`).
     static OPTIONS: std::cell::RefCell<(bool, Option<crate::TopRetain>)> = const { std::cell::RefCell::new((false, None)) };
@@ -131,6 +153,7 @@ thread_local! {
 /// Set `keep_fargs`, `keep_fnames` and `keep_classnames` for this compress pass.
 pub(crate) fn set_keep(keep_fargs: bool, keep_fnames: crate::KeepName, keep_classnames: crate::KeepName) {
     KEEP.with(|k| *k.borrow_mut() = (keep_fargs, keep_fnames, keep_classnames));
+    clear_caches();
 }
 
 fn keep_fargs() -> bool {
@@ -189,9 +212,16 @@ fn scope(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Option<
             if !is_root {
                 NESTED.with(|d| d.set(d.get() + 1));
             }
-            let mapped = map_same(original, |s| scope(s, table, true, true, cx));
+            // Below another scope's function the walk only drops class names, by the
+            // class's own names: what it left alone once it leaves alone again.
+            let settled = !is_root && is_settled(n);
+            let mapped = if settled && !cfg!(debug_assertions) { None } else { map_same(original, |s| scope(s, table, true, true, cx)) };
+            debug_assert!(!(settled && mapped.is_some()), "drop_unused: the scope walk changed a settled function");
             if !is_root {
                 NESTED.with(|d| d.set(d.get() - 1));
+                if mapped.is_none() && !settled {
+                    mark_settled(n);
+                }
             }
             // drop-unused.js: an `AST_Function` name nothing reads is removed
             // (`keep_fnames` off), when the function sits in this scope.

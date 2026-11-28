@@ -859,6 +859,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdBi
     let out = ast::prof::time("compress.transform", || transform(root, &mut cx));
     tighten::clear_summaries();
     call::clear_func_facts();
+    drop_unused::clear_caches();
     let out = if let Some(table) = &cx.syms {
         ast::prof::time("compress.drop_replaced", || {
             syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars, cx.opts.top_retain.as_ref())
