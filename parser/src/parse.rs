@@ -11,8 +11,67 @@ pub struct ParseError {
     pub col: u32,
 }
 
+/// terser `parse(text, options)` options that the port reads. `expression`,
+/// `strict`, `toplevel` and `spidermonkey` are not ported.
+#[derive(Clone, Debug)]
+pub struct ParseOptions {
+    pub bare_returns: bool,
+    pub html5_comments: bool,
+    pub module: bool,
+    pub shebang: bool,
+    pub experimental_typescript: bool,
+}
+
+impl Default for ParseOptions {
+    fn default() -> Self {
+        Self { bare_returns: false, html5_comments: true, module: false, shebang: true, experimental_typescript: false }
+    }
+}
+
+fn truthy(v: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+impl ParseOptions {
+    /// `defaults(options, {...})` on a parse options object.
+    pub fn from_json(value: &serde_json::Value) -> Self {
+        let mut o = Self::default();
+        let Some(map) = value.as_object() else { return o };
+        let flag = |k: &str, d: bool| map.get(k).map_or(d, truthy);
+        o.bare_returns = flag("bare_returns", o.bare_returns);
+        o.html5_comments = flag("html5_comments", o.html5_comments);
+        o.module = flag("module", o.module);
+        o.shebang = flag("shebang", o.shebang);
+        o.experimental_typescript = flag("experimental_typescript", o.experimental_typescript);
+        o
+    }
+
+    /// The parse options `minify` builds: `parse`, then `set_shorthand("module")`.
+    pub fn from_minify(options: &serde_json::Value) -> Self {
+        let mut parse = match options.get("parse") {
+            Some(serde_json::Value::Object(m)) => m.clone(),
+            _ => serde_json::Map::new(),
+        };
+        if let Some(v) = options.get("module").filter(|v| truthy(v)) {
+            parse.entry("module".to_string()).or_insert_with(|| v.clone());
+        }
+        Self::from_json(&serde_json::Value::Object(parse))
+    }
+}
+
 pub fn parse(src: &str) -> Result<N, ParseError> {
-    let mut p = Parser::new(src);
+    parse_with(src, &ParseOptions::default())
+}
+
+pub fn parse_with(src: &str, opts: &ParseOptions) -> Result<N, ParseError> {
+    let mut p = Parser::new(src, opts);
     let top = p.parse_toplevel()?;
     if !p.comments_moved {
         return Ok(top);
@@ -40,6 +99,12 @@ struct Parser {
     /// A parenthesized expression moved comments between tokens after nodes
     /// copied them: `parse` refreshes every node's tokens.
     comments_moved: bool,
+    /// `experimental_typescript`
+    ts: bool,
+    /// The last function had no body (`typescript_ellide`); its caller resets it.
+    ts_ellide: bool,
+    module: bool,
+    bare_returns: bool,
 }
 
 #[derive(Clone)]
@@ -76,9 +141,13 @@ impl Tracker {
 }
 
 impl Parser {
-    fn new(src: &str) -> Self {
+    fn new(src: &str, opts: &ParseOptions) -> Self {
         Self {
-            tz: Tokenizer::new(src, true, true),
+            tz: Tokenizer::new(src, opts.html5_comments, opts.shebang),
+            ts: opts.experimental_typescript,
+            ts_ellide: false,
+            module: opts.module,
+            bare_returns: opts.bare_returns,
             token: 0,
             prev: None,
             peeked: None,
@@ -100,6 +169,9 @@ impl Parser {
         self.bump()?;
         let start = self.token;
         self.tz.push_directives_stack();
+        if self.module {
+            self.tz.add_directive("use strict");
+        }
         let mut body = Vec::new();
         while !self.is("eof", None) {
             let before = self.token;
@@ -367,7 +439,9 @@ impl Parser {
                     if for_body {
                         return Err(self.croak("functions are not allowed as the body of a loop"));
                     }
-                    return self.function(FuncKind::Decl, false, true, export_default);
+                    let func = self.function(FuncKind::Decl, false, true, export_default)?;
+                    self.ts_ellide = false;
+                    return Ok(func);
                 }
                 if v == "import" && !self.is_at(pk, "punc", Some("(")) && !self.is_at(pk, "punc", Some(".")) {
                     self.bump()?;
@@ -391,7 +465,18 @@ impl Parser {
                     }
                 }
                 if (v == "type" || v == "interface") && self.is_at(pk, "name", None) && !self.tz.has_newline_before(pk) {
-                    return Err(self.unexpected(self.token));
+                    // terser returns an empty statement without moving on, so
+                    // without TypeScript the next statement fails.
+                    if !self.ts {
+                        return Err(self.unexpected(self.token));
+                    }
+                    let t = self.token;
+                    if v == "type" {
+                        self.typescript_type_statement()?;
+                    } else {
+                        self.typescript_interface_statement()?;
+                    }
+                    return Ok(self.mk(Data::Empty, t, t));
                 }
                 if self.is_at(pk, "punc", Some(":")) {
                     self.labeled()
@@ -477,14 +562,16 @@ impl Parser {
                     if for_body {
                         return Err(self.croak("functions are not allowed as the body of a loop"));
                     }
-                    self.function(FuncKind::Decl, false, false, export_default)
+                    let func = self.function(FuncKind::Decl, false, false, export_default)?;
+                    self.ts_ellide = false;
+                    Ok(func)
                 }
                 "if" => {
                     self.bump()?;
                     self.if_stmt()
                 }
                 "return" => {
-                    if self.in_function == 0 {
+                    if self.in_function == 0 && !self.bare_returns {
                         return Err(self.croak("'return' outside of function"));
                     }
                     self.bump()?;
@@ -721,6 +808,9 @@ impl Parser {
                 } else {
                     self.symbol(SymKind::Catch)?
                 };
+                if self.is("punc", Some(":")) || self.is("operator", Some("?")) {
+                    self.typescript_maybe_annotation()?;
+                }
                 self.expect_punc(")")?;
                 Some(a)
             } else {
@@ -880,6 +970,9 @@ impl Parser {
             if matches!(&name.data, Data::Symbol { name, .. } if name == "import") {
                 return Err(self.croak("Unexpected token: import"));
             }
+            if self.is("punc", Some(":")) {
+                self.typescript_type_annotation()?;
+            }
             let value = if self.is("operator", Some("=")) {
                 self.bump()?;
                 Some(self.expression(false, no_in)?)
@@ -923,8 +1016,16 @@ impl Parser {
                 return Err(self.unexpected(self.token));
             }
         }
+        if self.is("operator", Some("<")) {
+            self.typescript_type_parameters()?;
+        }
         let start = self.token;
         let (args, body) = self.function_body(true, generator, async_, true)?;
+        if self.ts_ellide {
+            // `typescript_ellide`: a declaration without a body. The caller takes
+            // the flag and drops the function.
+            return Ok(self.mk(Data::Empty, start, self.prev.unwrap_or(start)));
+        }
         Ok(self.mk(
             Data::Func { kind, name, args, body, async_, generator },
             start,
@@ -945,7 +1046,16 @@ impl Parser {
             self.in_async = self.in_function;
         }
         let args = if parse_params {
-            self.parameters()?
+            let args = self.parameters()?;
+            if self.is("punc", Some(":")) {
+                self.typescript_type_annotation()?;
+            }
+            if block && !self.is("punc", Some("{")) && self.ts {
+                // terser returns before restoring the function state.
+                self.ts_ellide = true;
+                return Ok((args, Vec::new()));
+            }
+            args
         } else {
             Vec::new()
         };
@@ -977,6 +1087,9 @@ impl Parser {
         self.expect_punc("(")?;
         let mut params = Vec::new();
         while !self.is("punc", Some(")")) {
+            if self.is("name", Some("this")) && self.typescript_skip_this_type()? {
+                continue;
+            }
             params.push(self.parameter(&mut tr)?);
             if !self.is("punc", Some(")")) {
                 self.expect_punc(",")?;
@@ -998,6 +1111,9 @@ impl Parser {
             self.bump()?;
         }
         let mut param = self.binding(SymKind::Funarg, tr)?;
+        if self.is("punc", Some(":")) || self.is("operator", Some("?")) {
+            self.typescript_maybe_annotation()?;
+        }
         if self.is("operator", Some("=")) && expand.is_none() {
             tr.default_assign = true;
             let start = self.token_index_of(&param).unwrap_or(self.token);
@@ -1300,6 +1416,9 @@ impl Parser {
         let expr = self.expr_ops(no_in, 0, true)?;
         if self.is("operator", Some("?")) {
             self.bump()?;
+            if self.is("punc", Some(":")) && self.typescript_maybe_annotation()? {
+                return Ok(expr);
+            }
             let cons = self.expression(false, false)?;
             self.expect_punc(":")?;
             let alt = self.expression(false, no_in)?;
@@ -1424,10 +1543,16 @@ impl Parser {
             self.bump()?;
             val = self.mk(Data::Unary { op, expr: val, prefix: false }, start, end);
         }
+        if self.is("name", Some("as")) || self.is("name", Some("satisfies")) {
+            self.typescript_as_satisfies()?;
+        }
         Ok(val)
     }
 
     fn expr_atom(&mut self, allow_arrows: bool) -> Result<N, ParseError> {
+        if self.is("operator", Some("<")) {
+            self.typescript_skip_type_parameters_before_call()?;
+        }
         if self.is("operator", Some("new")) {
             return self.new_expr(true);
         }
@@ -1443,11 +1568,18 @@ impl Parser {
                 async_node = Some(self.atom_node()?);
             }
         }
+        if async_node.is_some() && self.is("operator", Some("<")) {
+            // async <T>() => null
+            self.typescript_skip_type_parameters_before_call()?;
+        }
         if self.is("punc", None) {
             match self.sval().as_str() {
                 "(" => {
                     let paren = self.token;
                     let exprs = self.params_or_seq(self.arrows_ok, async_node.is_none())?;
+                    if self.arrows_ok && self.is("punc", Some(":")) {
+                        self.typescript_type_annotation()?;
+                    }
                     if self.arrows_ok && self.is("arrow", Some("=>")) {
                         let args = self.to_fun_args_list(exprs)?;
                         return self.arrow(start, args, async_node.is_some());
@@ -1507,6 +1639,9 @@ impl Parser {
         if self.is("keyword", Some("function")) {
             self.bump()?;
             let func = self.function(FuncKind::Expr, false, async_node.is_some(), false)?;
+            if std::mem::take(&mut self.ts_ellide) {
+                return Err(self.typescript_croak());
+            }
             return self.subscripts(func, true);
         }
         if let Some(node) = async_node {
@@ -1625,6 +1760,9 @@ impl Parser {
         if self.is("keyword", Some("function")) {
             self.bump()?;
             let func = self.function(FuncKind::Expr, false, false, false)?;
+            if std::mem::take(&mut self.ts_ellide) {
+                return Err(self.typescript_croak());
+            }
             return self.subscripts_limited(func);
         }
         if self.is("keyword", Some("class")) {
@@ -1660,6 +1798,9 @@ impl Parser {
     fn subscripts_from(&mut self, expr: N, allow_calls: bool, is_chain: bool, head: Option<ast::Tok>) -> Result<N, ParseError> {
         let mut expr = expr;
         loop {
+            if allow_calls && self.is("operator", Some("<")) {
+                self.typescript_skip_type_parameters_before_call()?;
+            }
             if self.is("punc", Some(".")) || self.is("punc", Some("[")) || (allow_calls && self.is("punc", Some("("))) || self.is("punc", Some("?.")) || self.is("template_head", None)
             {
                 if self.is("template_head", None) {
@@ -1727,6 +1868,9 @@ impl Parser {
         let head = expr.start.clone();
         let start = self.token;
         self.bump()?;
+        if allow_calls && self.is("operator", Some("<")) {
+            self.typescript_type_parameters()?;
+        }
         let inner = if allow_calls && self.is("punc", Some("(")) {
             self.bump()?;
             let args = self.call_args()?;
@@ -1847,7 +1991,9 @@ impl Parser {
                 continue;
             }
             if let Some(prop) = self.method_or_key(false)? {
-                props.push(prop);
+                if !std::mem::take(&mut self.ts_ellide) {
+                    props.push(prop);
+                }
                 continue;
             }
             let (key_name, quote) = self.property_key()?;
@@ -1878,6 +2024,14 @@ impl Parser {
         let mut async_ = false;
         let mut generator = false;
         let mut accessor: Option<String> = None;
+        // `typescript_is_accessibility_modifier`: `public`, `private` and
+        // `protected` before a class element's name.
+        if self.ts && is_class && self.is("name", None) && matches!(self.sval().as_str(), "public" | "private" | "protected") {
+            let pk = self.peek_tok()?;
+            if !self.ts_method_start(pk) {
+                self.bump()?;
+            }
+        }
         if is_class && self.is("name", Some("static")) {
             let pk = self.peek_tok()?;
             let next_is_method_end = self.is_at(pk, "punc", Some("("))
@@ -1892,6 +2046,13 @@ impl Parser {
                     return Ok(Some(self.mk(Data::StaticBlock { body }, start, self.prev.unwrap_or(start))));
                 }
                 static_ = true;
+                self.bump()?;
+            }
+        }
+        // `typescript_is_readonly`
+        if self.ts && self.is("name", Some("readonly")) {
+            let pk = self.peek_tok()?;
+            if !self.ts_method_start(pk) {
                 self.bump()?;
             }
         }
@@ -1934,6 +2095,15 @@ impl Parser {
         let key = if self.is("punc", Some("[")) {
             self.bump()?;
             let expr = self.expression(false, false)?;
+            // `as_property_name(true)`: a class index signature `[key: T]: U`.
+            if is_class && self.is("punc", Some(":")) && self.typescript_type_annotation()? {
+                self.expect_punc("]")?;
+                if self.is("punc", Some(":")) {
+                    self.typescript_type_annotation()?;
+                }
+                self.ts_ellide = true;
+                return Ok(Some(self.mk(Data::Empty, start, self.prev.unwrap_or(start))));
+            }
             self.expect_punc("]")?;
             Key::Computed(expr)
         } else if self.is("operator", None) && self.sval().chars().all(|c| c.is_ascii_alphabetic()) {
@@ -1968,6 +2138,16 @@ impl Parser {
         } else {
             return Ok(None);
         };
+        if is_class && self.is("punc", Some(":")) {
+            self.typescript_type_annotation()?;
+        }
+        if is_class && accessor.is_none() && self.is("operator", Some("<")) {
+            self.typescript_type_parameters()?;
+        }
+        if accessor.is_some() && self.is("operator", Some("<")) {
+            // `function_(AST_Accessor)`
+            self.typescript_type_parameters()?;
+        }
         if accessor.is_some() || self.is("punc", Some("(")) {
             let method = match accessor.as_deref() {
                 Some("get") => Some(MethodKind::Get),
@@ -1975,6 +2155,10 @@ impl Parser {
                 _ => Some(MethodKind::Method),
             };
             let (args, body) = self.function_body(true, generator, async_, true)?;
+            if self.ts_ellide {
+                // A method without a body: the caller drops it.
+                return Ok(Some(self.mk(Data::Empty, start, self.prev.unwrap_or(start))));
+            }
             let value = self.mk(
                 Data::Func {
                     kind: if accessor.is_some() { FuncKind::Accessor } else { FuncKind::Expr },
@@ -2103,12 +2287,18 @@ impl Parser {
         if stmt && name.is_none() && !export_default {
             return Err(self.unexpected(self.token));
         }
+        if self.is("operator", Some("<")) {
+            self.typescript_type_parameters()?;
+        }
         let extends = if self.sval() == "extends" {
             self.bump()?;
             Some(self.expression(true, false)?)
         } else {
             None
         };
+        if self.is("name", Some("implements")) {
+            self.typescript_extends_implements()?;
+        }
         self.expect_punc("{")?;
         let save = self.in_class;
         self.in_class = true;
@@ -2118,7 +2308,9 @@ impl Parser {
         let mut props = Vec::new();
         while !self.is("punc", Some("}")) && !self.is("eof", None) {
             if let Some(prop) = self.method_or_key(true)? {
-                props.push(prop);
+                if !std::mem::take(&mut self.ts_ellide) {
+                    props.push(prop);
+                }
             } else {
                 return Err(self.unexpected(self.token));
             }
@@ -2173,6 +2365,9 @@ impl Parser {
             } else {
                 a.push(self.expression(false, false)?);
             }
+            if self.is("punc", Some(":")) || self.is("operator", Some("?")) {
+                self.typescript_maybe_annotation()?;
+            }
             if !self.is("punc", Some(")")) {
                 self.expect_punc(",")?;
                 if self.is("punc", Some(")")) {
@@ -2185,6 +2380,9 @@ impl Parser {
             }
         }
         self.expect_punc(")")?;
+        if allow_arrows && self.is("punc", Some(":")) {
+            self.typescript_type_annotation()?;
+        }
         if allow_arrows && self.is("arrow", Some("=>")) {
             if spread_tok.is_some() {
                 if let Some(tok) = trailing {
@@ -2355,6 +2553,9 @@ impl Parser {
                 self.bump()?;
             }
         }
+        if self.is("name", Some("type")) && self.typescript_import_type_statement()? {
+            return Ok(self.mk(Data::Empty, start, self.prev.unwrap_or(start)));
+        }
         let imported_name = if self.is("name", None) { Some(self.symbol(SymKind::Import)?) } else { None };
         if self.is("punc", Some(",")) {
             self.bump()?;
@@ -2388,7 +2589,16 @@ impl Parser {
             self.bump()?;
             let mut names = Vec::new();
             while !self.is("punc", Some("}")) {
-                names.push(self.map_name(is_import)?);
+                let type_only = if self.is("name", Some("type")) {
+                    let pk = self.peek_tok()?;
+                    !(self.is_at(pk, "name", Some("as")) || self.is_at(pk, "punc", Some(",")) || self.is_at(pk, "punc", Some("}")))
+                        && self.typescript_import_named_type()?
+                } else {
+                    false
+                };
+                if !type_only {
+                    names.push(self.map_name(is_import)?);
+                }
                 if !self.is("punc", Some("}")) {
                     self.expect_punc(",")?;
                 }
@@ -2477,8 +2687,9 @@ impl Parser {
     fn export_statement(&mut self) -> Result<N, ParseError> {
         let start = self.token;
         if self.is("name", Some("type")) || self.is("name", Some("interface")) {
-            // experimental_typescript is off: do not consume the type token.
-            // The following statement reports the real syntax error.
+            // Without experimental_typescript nothing is consumed and the
+            // following statement reports the syntax error.
+            self.typescript_export_type_statement()?;
             return Ok(self.mk(Data::Empty, start, self.prev.unwrap_or(start)));
         }
         let mut is_default = false;
@@ -2691,5 +2902,504 @@ fn annotate(node: &N, before: Option<&ast::Tok>, outer: Option<usize>) {
         };
         node.set_annotation(mask);
         break;
+    }
+}
+
+/// terser `lib/parse.js` "TS type stripping": with `experimental_typescript` these
+/// skip type syntax token by token; without it each entry point does nothing.
+impl Parser {
+    fn ts_expect(&mut self, ty: &str, val: Option<&str>) -> Result<(), ParseError> {
+        if self.is(ty, val) {
+            return self.bump();
+        }
+        let got_ty = self.ty();
+        let got = self.sval();
+        let want = val.unwrap_or("undefined");
+        Err(self.croak(format!("Unexpected token {got_ty} «{got}», expected {ty} «{want}»")))
+    }
+
+    fn ts_peek_is(&mut self, ty: &str, val: Option<&str>) -> Result<bool, ParseError> {
+        let pk = self.peek_tok()?;
+        Ok(self.is_at(pk, ty, val))
+    }
+
+    fn typescript_croak(&self) -> ParseError {
+        self.croak("invalid or unsupported TypeScript syntax")
+    }
+
+    /// `typescript_type_parameters`
+    pub(crate) fn typescript_type_parameters(&mut self) -> Result<(), ParseError> {
+        if !self.ts {
+            return Ok(());
+        }
+        self.ts_expect("operator", Some("<"))?;
+        loop {
+            self.ts_type_parameter()?;
+            if self.is("punc", Some(",")) {
+                self.bump()?;
+            } else {
+                break;
+            }
+        }
+        if !self.ts_gt_operator()? {
+            return Err(self.typescript_croak());
+        }
+        Ok(())
+    }
+
+    /// `typescript_as_satisfies`
+    pub(crate) fn typescript_as_satisfies(&mut self) -> Result<(), ParseError> {
+        if !self.ts {
+            return Ok(());
+        }
+        while self.is("name", Some("as")) || self.is("name", Some("satisfies")) {
+            self.bump()?;
+            self.ts_type()?;
+        }
+        Ok(())
+    }
+
+    /// `typescript_type_statement`
+    pub(crate) fn typescript_type_statement(&mut self) -> Result<(), ParseError> {
+        if !self.ts {
+            return Ok(());
+        }
+        self.ts_expect("name", Some("type"))?;
+        self.ts_expect("name", None)?;
+        if self.is("operator", Some("<")) {
+            self.typescript_type_parameters()?;
+        }
+        self.ts_expect("operator", Some("="))?;
+        self.ts_type()
+    }
+
+    /// `typescript_interface_statement`
+    pub(crate) fn typescript_interface_statement(&mut self) -> Result<(), ParseError> {
+        if !self.ts {
+            return Ok(());
+        }
+        self.ts_expect("name", Some("interface"))?;
+        self.ts_expect("name", None)?;
+        if self.is("operator", Some("<")) {
+            self.typescript_type_parameters()?;
+        }
+        if self.is("keyword", Some("extends")) || self.is("keyword", Some("implements")) {
+            self.typescript_extends_implements()?;
+        }
+        self.ts_object_body()
+    }
+
+    /// `typescript_import_type_statement`: whether the import was a type import.
+    pub(crate) fn typescript_import_type_statement(&mut self) -> Result<bool, ParseError> {
+        if !self.ts {
+            return Ok(false);
+        }
+        if self.ts_peek_is("name", Some("from"))? || self.ts_peek_is("punc", Some(","))? {
+            // not TS: `import type from ...`, `import type, { ...`
+            return Ok(false);
+        }
+        self.ts_expect("name", Some("type"))?;
+        if !self.is("punc", Some("{")) {
+            self.bump()?; // star or name
+            if self.is("name", Some("as")) {
+                self.bump()?;
+                self.ts_type_name()?; // import type 'string' as NotString
+            }
+            if self.is("punc", Some(",")) {
+                self.bump()?;
+                self.ts_import_export_name_mapping()?;
+            }
+        } else {
+            self.ts_import_export_name_mapping()?;
+        }
+        self.ts_expect("name", Some("from"))?;
+        self.ts_expect("string", None)?;
+        Ok(true)
+    }
+
+    /// `typescript_export_type_statement`
+    pub(crate) fn typescript_export_type_statement(&mut self) -> Result<(), ParseError> {
+        if !self.ts {
+            return Ok(());
+        }
+        if self.is("name", Some("type")) && self.ts_peek_is("name", None)? {
+            return self.typescript_type_statement();
+        }
+        if self.is("name", Some("interface")) {
+            return self.typescript_interface_statement();
+        }
+        self.ts_expect("name", Some("type"))?;
+        if self.is("operator", Some("*")) {
+            self.bump()?;
+            if self.is("name", Some("as")) {
+                self.bump()?;
+                self.bump()?;
+            }
+        }
+        if self.is("punc", Some("{")) {
+            self.ts_import_export_name_mapping()?;
+        }
+        if self.is("name", Some("from")) {
+            self.ts_expect("name", Some("from"))?;
+            self.ts_expect("string", None)?;
+        }
+        Ok(())
+    }
+
+    /// `typescript_maybe_annotation`
+    pub(crate) fn typescript_maybe_annotation(&mut self) -> Result<bool, ParseError> {
+        if !self.ts {
+            return Ok(false);
+        }
+        let optional = self.is("operator", Some("?")) && self.ts_peek_is("punc", Some(":"))?;
+        if optional {
+            self.bump()?;
+        }
+        if optional || self.is("punc", Some(":")) {
+            self.typescript_type_annotation()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// `typescript_import_named_type`
+    pub(crate) fn typescript_import_named_type(&mut self) -> Result<bool, ParseError> {
+        if !self.ts {
+            return Ok(false);
+        }
+        self.ts_expect("name", Some("type"))?;
+        self.bump()?; // name or string
+        if self.is("name", Some("as")) {
+            self.bump()?;
+            if self.is("keyword", Some("default")) {
+                self.bump()?;
+            } else {
+                self.ts_type()?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// `typescript_type_annotation`
+    pub(crate) fn typescript_type_annotation(&mut self) -> Result<bool, ParseError> {
+        if !self.ts {
+            return Ok(false);
+        }
+        self.ts_expect("punc", Some(":"))?;
+        self.ts_type()?;
+        Ok(true)
+    }
+
+    /// `typescript_skip_this_type`
+    pub(crate) fn typescript_skip_this_type(&mut self) -> Result<bool, ParseError> {
+        if !self.ts {
+            return Ok(false);
+        }
+        if self.is("name", Some("this")) {
+            self.bump()?;
+            self.typescript_type_annotation()?;
+            if self.is("punc", Some(",")) {
+                self.bump()?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// `typescript_extends_implements`
+    pub(crate) fn typescript_extends_implements(&mut self) -> Result<(), ParseError> {
+        if !self.ts {
+            return Ok(());
+        }
+        self.bump()?; // "extends" / "implements"
+        while self.is("name", None) {
+            self.ts_type()?;
+            if !self.is("punc", Some(",")) {
+                break;
+            }
+            self.bump()?;
+        }
+        Ok(())
+    }
+
+    /// `typescript_skip_type_parameters_before_call`
+    pub(crate) fn typescript_skip_type_parameters_before_call(&mut self) -> Result<(), ParseError> {
+        if !self.ts {
+            return Ok(());
+        }
+        if self.tz.typescript_is_type_parameters_before_call() {
+            self.typescript_type_parameters()?;
+        }
+        Ok(())
+    }
+
+    /// `_ts_gt_operator`: TypeScript only knows `>`, so `>>` and `>>>` lose one.
+    fn ts_gt_operator(&mut self) -> Result<bool, ParseError> {
+        if self.ty() == "operator" && self.sval().starts_with('>') {
+            if self.sval() == ">" {
+                self.bump()?;
+            } else {
+                self.tz.drop_first_char(self.token);
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn ts_type_parameter(&mut self) -> Result<(), ParseError> {
+        self.ts_type()?;
+        // `_ts_constraint`
+        if self.is("keyword", Some("extends")) {
+            self.ts_expect("keyword", Some("extends"))?;
+            self.ts_type()?;
+            if self.is("operator", Some("=")) {
+                self.ts_expect("operator", Some("="))?;
+                self.ts_type()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `_ts_type`
+    fn ts_type(&mut self) -> Result<(), ParseError> {
+        if self.is("operator", Some("new")) {
+            // new(...args) => Type
+            self.bump()?;
+            if self.is("operator", Some("<")) {
+                self.typescript_type_parameters()?;
+            }
+            self.ts_parenthesized_params()?;
+            self.ts_expect("arrow", Some("=>"))?;
+            self.ts_type()
+        } else if self.is("punc", Some("(")) {
+            // (...args) => Type
+            self.ts_parenthesized_params()?;
+            self.ts_expect("arrow", Some("=>"))?;
+            self.ts_type()?;
+            self.ts_expect("punc", Some(")"))
+        } else {
+            loop {
+                if self.is("operator", Some("|")) || self.is("operator", Some("&")) {
+                    self.bump()?;
+                }
+                self.ts_primary_type()?;
+                if !(self.is("operator", Some("|")) || self.is("operator", Some("&"))) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// `_ts_primary_type`
+    fn ts_primary_type(&mut self) -> Result<(), ParseError> {
+        const PREDEFINED: [&str; 8] = ["any", "unknown", "const", "number", "boolean", "string", "symbol", "void"];
+        if self.is("name", Some("readonly")) {
+            self.bump()?;
+        }
+        if self.is("name", Some("import")) && self.ts_peek_is("punc", Some("("))? {
+            self.bump()?;
+            self.expect_punc("(")?;
+            self.ts_type()?;
+            self.expect_punc(")")?;
+            self.ts_subscripts()?;
+        } else if self.is("punc", Some("(")) {
+            self.bump()?;
+            self.ts_type()?;
+            self.expect_punc(")")?;
+        } else if self.is("name", None) && PREDEFINED.contains(&self.sval().as_str()) {
+            self.bump()?;
+        } else if self.is("template_head", None) {
+            self.ts_template_string()?;
+        } else if self.is("string", None) || self.is("num", None) || self.is("big_int", None) || self.is("atom", None) {
+            self.bump()?;
+        } else if self.is("name", None) {
+            self.ts_type_name()?;
+            if self.is("operator", Some("<")) {
+                self.typescript_type_parameters()?;
+            }
+        } else if self.is("punc", Some("{")) {
+            self.ts_object_body()?;
+        } else if self.is("punc", Some("[")) {
+            self.bump()?;
+            self.ts_tuple_types()?;
+            self.ts_expect("punc", Some("]"))?;
+        } else if self.is("operator", Some("typeof")) {
+            self.bump()?;
+            self.ts_type_name()?;
+        } else {
+            return Err(self.typescript_croak());
+        }
+        // NestedArraySuffixes[][][][]
+        while self.is("punc", Some("[")) && self.ts_peek_is("punc", Some("]"))? {
+            self.bump()?;
+            self.bump()?;
+        }
+        Ok(())
+    }
+
+    /// `_ts_type_name`, also `typeof`'s argument.
+    fn ts_type_name(&mut self) -> Result<(), ParseError> {
+        self.ts_expect("name", None)?;
+        self.ts_subscripts()
+    }
+
+    fn ts_subscripts(&mut self) -> Result<(), ParseError> {
+        loop {
+            if self.is("punc", Some(".")) {
+                self.bump()?;
+                self.ts_expect("name", None)?;
+                continue;
+            }
+            if self.is("punc", Some("[")) && !self.ts_peek_is("punc", Some("]"))? {
+                self.ts_expect("punc", Some("["))?;
+                self.ts_type()?;
+                self.ts_expect("punc", Some("]"))?;
+                continue;
+            }
+            return Ok(());
+        }
+    }
+
+    /// `!is_not_method_start()` after a modifier: the modifier is the name.
+    fn ts_method_start(&self, tok: usize) -> bool {
+        self.is_at(tok, "punc", Some("("))
+            || self.is_at(tok, "punc", Some(","))
+            || self.is_at(tok, "punc", Some("}"))
+            || self.is_at(tok, "punc", Some(";"))
+            || self.is_at(tok, "operator", Some("="))
+    }
+
+    fn ts_is_method_key(&self, tok: usize) -> bool {
+        self.is_at(tok, "name", None) || self.is_at(tok, "num", None) || self.is_at(tok, "string", None) || self.is_at(tok, "operator", Some("new"))
+    }
+
+    /// `_ts_object_body`
+    fn ts_object_body(&mut self) -> Result<(), ParseError> {
+        self.ts_expect("punc", Some("{"))?;
+        // `_ts_commas_or_semicolons("punc", "}", ...)`
+        while !self.is("punc", Some("}")) {
+            // Skip `readonly` when it is a keyword.
+            if self.is("name", Some("readonly")) {
+                let pk = self.peek_tok()?;
+                if self.ts_is_method_key(pk) || self.is_at(pk, "template_head", None) || self.is_at(pk, "punc", Some("[")) {
+                    self.bump()?;
+                }
+            }
+            // KEY
+            if self.ts_is_method_key(self.token) {
+                self.bump()?;
+            } else if self.is("template_head", None) {
+                self.ts_template_string()?;
+            } else if self.is("punc", Some("[")) {
+                self.bump()?;
+                if self.ts_is_method_key(self.token) {
+                    self.bump()?;
+                }
+                self.typescript_maybe_annotation()?;
+                self.expect_punc("]")?;
+            } else {
+                // naked call signature
+            }
+            // OPTIONAL
+            if self.is("operator", Some("?")) {
+                self.bump()?;
+            }
+            // TYPE PARAMETERS
+            if self.is("operator", Some("<")) {
+                self.typescript_type_parameters()?;
+            }
+            // VALUE (method or thing)
+            if self.is("punc", Some("(")) {
+                self.ts_parenthesized_params()?;
+                self.typescript_maybe_annotation()?;
+            } else if self.is("punc", Some(":")) {
+                self.bump()?;
+                self.ts_type()?;
+            } else {
+                return Err(self.typescript_croak());
+            }
+            if !self.is("punc", Some("}")) {
+                if self.is("punc", Some(",")) || self.is("punc", Some(";")) {
+                    self.bump()?;
+                } else if self.tz.nlb(self.token) {
+                    // ASI
+                } else {
+                    return Err(self.typescript_croak());
+                }
+            }
+        }
+        self.ts_expect("punc", Some("}"))
+    }
+
+    /// `_ts_commatized(till_type, till, cb)`
+    fn ts_commatized(&mut self, till_type: &str, till: &str, cb: fn(&mut Self) -> Result<(), ParseError>) -> Result<(), ParseError> {
+        while !self.is(till_type, Some(till)) {
+            cb(self)?;
+            if !self.is(till_type, Some(till)) {
+                self.expect_punc(",")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ts_tuple_types(&mut self) -> Result<(), ParseError> {
+        self.ts_commatized("punc", "]", |p| {
+            if p.is("expand", Some("...")) {
+                p.bump()?; // [...T]
+            }
+            p.ts_type()?;
+            if p.is("punc", Some(":")) || p.is("operator", Some("?")) {
+                p.typescript_maybe_annotation()?; // [name?: T]
+            }
+            if p.is("operator", Some("?")) {
+                p.bump()?; // ["value"?]
+            }
+            Ok(())
+        })
+    }
+
+    fn ts_parenthesized_params(&mut self) -> Result<(), ParseError> {
+        self.expect_punc("(")?;
+        self.ts_commatized("punc", ")", |p| {
+            if p.is("expand", Some("...")) {
+                p.bump()?;
+            }
+            p.ts_expect("name", None)?;
+            if p.is("operator", Some("?")) {
+                p.bump()?;
+            }
+            p.expect_punc(":")?;
+            p.ts_type()
+        })?;
+        self.expect_punc(")")
+    }
+
+    fn ts_import_export_name_mapping(&mut self) -> Result<(), ParseError> {
+        self.expect_punc("{")?;
+        self.ts_commatized("punc", "}", |p| {
+            p.bump()?;
+            if p.is("name", Some("as")) {
+                p.bump()?;
+                if p.is("string", None) || p.is("keyword", None) {
+                    p.bump()?;
+                } else {
+                    p.ts_type_name()?;
+                }
+            }
+            Ok(())
+        })?;
+        self.expect_punc("}")
+    }
+
+    /// `_ts_template_string`
+    fn ts_template_string(&mut self) -> Result<(), ParseError> {
+        while !self.tz.template_end(self.token) {
+            self.bump()?; // eat "string" part
+            self.ts_type()?; // eat "code" part
+            if !self.is("template_cont", None) {
+                return Err(self.typescript_croak());
+            }
+        }
+        self.bump() // eat last part
     }
 }

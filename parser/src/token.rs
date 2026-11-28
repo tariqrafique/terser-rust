@@ -1883,6 +1883,110 @@ impl Tokenizer {
         self.lists[inner_list].comments.extend(extra);
         self.tokens[end_tok].comments_after = inner_list;
     }
+    /// `next_token.typescript_is_type_parameters_before_call`: from the tokenizer's
+    /// position (just after a `<`), skip to the matching `>` and say whether `(` or
+    /// `?.` follows.
+    pub fn typescript_is_type_parameters_before_call(&self) -> bool {
+        let text = &self.text;
+        let at = |i: usize| text.get(i).copied();
+        let mut stack: Vec<u16> = vec![b'>' as u16];
+        let mut i = self.pos;
+        let c = |b: u8| Some(u16::from(b));
+        while !stack.is_empty() {
+            let mut ch = at(i);
+            if ch.is_none() {
+                return false;
+            }
+            if ch == stack.last().copied() {
+                stack.pop();
+                i += 1;
+                continue;
+            }
+            // Skip comments.
+            if ch == c(b'/') {
+                i += 1;
+                ch = at(i);
+                if ch == c(b'/') {
+                    loop {
+                        i += 1;
+                        ch = at(i);
+                        if ch.is_none() || ch == c(b'\n') {
+                            break;
+                        }
+                    }
+                } else if ch == c(b'*') {
+                    loop {
+                        i += 1;
+                        ch = at(i);
+                        if ch.is_none() || (ch == c(b'*') && at(i + 1) == c(b'/')) {
+                            break;
+                        }
+                    }
+                }
+            }
+            // Skip strings.
+            if ch == c(b'\'') || ch == c(b'"') {
+                let quote = ch;
+                loop {
+                    i += 1;
+                    ch = at(i);
+                    if ch == c(b'\\') {
+                        i += 1;
+                    }
+                    if ch.is_none() || ch == quote || ch == c(b'\n') {
+                        break;
+                    }
+                }
+            }
+            // Skip template strings.
+            if ch == c(b'`') || (ch == c(b'}') && stack.last().copied() == Some(0xFFFF) && stack.pop().is_some()) {
+                loop {
+                    i += 1;
+                    ch = at(i);
+                    if ch == c(b'$') && at(i + 1) == c(b'{') {
+                        i += 1;
+                        // 0xFFFF stands for "${" on the stack.
+                        stack.push(0xFFFF);
+                        break;
+                    }
+                    if ch.is_none() || ch == c(b'`') {
+                        break;
+                    }
+                }
+            }
+            // For each opener, push the closer.
+            let opener = [(b'<', b'>'), (b'[', b']'), (b'(', b')'), (b'{', b'}')]
+                .iter()
+                .find(|(o, _)| ch == c(*o))
+                .map(|(_, cl)| u16::from(*cl));
+            if let Some(closer) = opener {
+                stack.push(closer);
+                i += 1;
+                continue;
+            }
+            // A closer must match the opener.
+            if ch == c(b'>') || ch == c(b']') || ch == c(b')') || ch == c(b'}') {
+                if stack.pop() != ch {
+                    return false;
+                }
+                i += 1;
+                continue;
+            }
+            i += 1;
+        }
+        while at(i).is_some_and(|u| is_ws(&JsCh::one(u))) {
+            i += 1;
+        }
+        at(i) == c(b'(') || (at(i) == c(b'?') && at(i + 1) == c(b'.'))
+    }
+
+    /// `_ts_gt_operator`'s `S.token.value = S.token.value.slice(1)`.
+    pub fn drop_first_char(&mut self, tok: usize) {
+        if let TokVal::Str(s) = &mut self.tokens[tok].value {
+            s.remove(0);
+        }
+    }
+
     /// The (non-comment) token that starts at `pos`. Tokens are pushed in source order.
     pub fn index_of_pos(&self, pos: u32) -> Option<usize> {
         let first = self.tokens.partition_point(|t| t.pos < pos);
