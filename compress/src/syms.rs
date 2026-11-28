@@ -76,6 +76,12 @@ pub struct SymbolDef {
     /// it rewrote (`unreplaced` only).
     pub eliminated: Cell<u32>,
     pub unreplaced: Cell<u32>,
+    /// `bind_defs` only: the nodes that write the name where drop_unused may rewrite one
+    /// (a definition with a value, an assignment or `++` / `--` whose target is the name).
+    pub write_sites: u32,
+    /// `bind_defs` only: the name has a node drop_unused removes when it is not in use: a
+    /// write site, a definition without a value, a function or class declaration.
+    pub droppable: bool,
 }
 
 impl SymbolDef {
@@ -236,6 +242,14 @@ pub struct SymTable {
     pub block_vars: ast::IdSet,
     /// A `var` statement was bound.
     pub has_var: bool,
+    /// `bind_defs` only: something drop_unused's rewrite changes whatever is in use: a
+    /// sequence of fewer than two expressions, a block statement that can be spliced into
+    /// the list it is in, a definition without a value after one with, an empty object pattern.
+    pub rewrite_triggers: bool,
+    /// `bind_defs` only: the targets of assignments and updates, until they are counted.
+    write_nodes: Vec<NodeId>,
+    /// `bind_defs` only: the other declaration names (`droppable`), until they are marked.
+    decl_nodes: Vec<NodeId>,
     /// A call whose callee is not a name, a property access or another call: the only calls
     /// that are, or can become by dropping an assignment, a call of a function expression.
     pub odd_callee: bool,
@@ -272,32 +286,105 @@ struct Scope {
     /// a class, or `module`. A function declaration in a block is then bound in the block
     /// (scope.js `AST_SymbolDefun`), not in the function scope.
     strict: bool,
-    /// The definitions of this scope by name key ([`name_key`]).
+    /// The name keys ([`name_key`]) this scope defines, to unbind them when the walk
+    /// leaves it.
+    keys: Vec<u32>,
+    /// Debug builds: the definitions of this scope by name key, to check the binding
+    /// stacks against a search of the scope chain.
+    #[cfg(debug_assertions)]
     names: FxMap<u32, usize>,
 }
 
+/// Identifier names as small integers (kept across binds: a compress pass binds once per
+/// scope), and for each name the definitions the scopes now open give it, innermost last.
+///
+/// The walk opens and closes scopes like a stack and numbers them as it opens them, so the
+/// open scopes are a chain, an open scope with a lower number is an ancestor, and the
+/// definition a reference in scope `s` sees is the last one on its name's stack whose scope
+/// is not above `s`: one lookup, whatever the depth.
+#[derive(Default)]
+struct NameTable {
+    keys: FxMap<Box<str>, u32>,
+    /// Per key: the bind that last used the stack, and (scope, definition) by scope.
+    stacks: Vec<(u32, Vec<(u32, u32)>)>,
+    /// The bind running now: a stack another bind left is empty.
+    bind: u32,
+}
+
+impl NameTable {
+    fn stack(&self, key: u32) -> &[(u32, u32)] {
+        match self.stacks.get(key as usize) {
+            Some((bind, stack)) if *bind == self.bind => stack,
+            _ => &[],
+        }
+    }
+
+    fn stack_mut(&mut self, key: u32) -> &mut Vec<(u32, u32)> {
+        let bind = self.bind;
+        let entry = &mut self.stacks[key as usize];
+        if entry.0 != bind {
+            entry.0 = bind;
+            entry.1.clear();
+        }
+        &mut entry.1
+    }
+}
+
 thread_local! {
-    /// Identifier names as small integers, so the scope chain is searched without hashing
-    /// the string at every scope. Kept across binds (a compress pass binds once per scope).
-    static NAMES: RefCell<FxMap<Box<str>, u32>> = RefCell::new(FxMap::default());
+    static NAMES: RefCell<NameTable> = RefCell::new(NameTable::default());
 }
 
 /// The key of `name`, new if it has none.
 fn name_key(name: &str) -> u32 {
     NAMES.with(|m| {
         let mut m = m.borrow_mut();
-        if let Some(&k) = m.get(name) {
+        if let Some(&k) = m.keys.get(name) {
             return k;
         }
-        let k = m.len() as u32;
-        m.insert(name.into(), k);
+        let k = m.keys.len() as u32;
+        m.keys.insert(name.into(), k);
+        m.stacks.push((0, Vec::new()));
         k
     })
 }
 
-/// The key of `name` if any scope ever defined it.
-fn known_key(name: &str) -> Option<u32> {
-    NAMES.with(|m| m.borrow().get(name).copied())
+/// The definition `scope` itself gives the name `key`.
+fn bound_in(scope: usize, key: u32) -> Option<usize> {
+    NAMES.with(|m| {
+        let m = m.borrow();
+        m.stack(key).iter().rev().take_while(|e| e.0 as usize >= scope).find(|e| e.0 as usize == scope).map(|e| e.1 as usize)
+    })
+}
+
+/// `scope` defines the name `key` as `def`.
+fn bind_name(scope: usize, key: u32, def: usize) {
+    NAMES.with(|m| {
+        let mut m = m.borrow_mut();
+        let stack = m.stack_mut(key);
+        let at = stack.iter().rposition(|e| e.0 as usize <= scope).map_or(0, |i| i + 1);
+        stack.insert(at, (scope as u32, def as u32));
+    })
+}
+
+/// The walk leaves `scope`: its names are no longer bound by it.
+fn close_scope(scopes: &mut [Scope], scope: usize) {
+    let keys = std::mem::take(&mut scopes[scope].keys);
+    if keys.is_empty() {
+        return;
+    }
+    NAMES.with(|m| {
+        let mut m = m.borrow_mut();
+        for &key in &keys {
+            let stack = m.stack_mut(key);
+            match stack.last() {
+                Some(e) if e.0 as usize == scope => {
+                    stack.pop();
+                }
+                _ => stack.retain(|e| e.0 as usize != scope),
+            }
+        }
+    });
+    scopes[scope].keys = keys;
 }
 
 /// terser `lib/scope.js` `AST_Scope.figure_out_scope` / `def_variable`,
@@ -320,11 +407,14 @@ pub fn bind_defs(root: &N, strict: bool) -> SymTable {
 /// around (or at the start of) the root. A class root is strict anyway.
 pub fn bind_strict(root: &N, strict: bool) -> SymTable {
     let strict = strict || matches!(&root.data, Data::Toplevel { body } if has_use_strict(body));
-    // No scope is alive between binds: the place to bound the name table.
+    // No scope is alive between binds: the place to bound the name table, and to leave
+    // behind whatever the last bind had on the stacks.
     NAMES.with(|m| {
-        if m.borrow().len() > 1 << 20 {
-            m.borrow_mut().clear();
+        let mut m = m.borrow_mut();
+        if m.keys.len() > 1 << 20 || m.bind == u32::MAX {
+            *m = NameTable::default();
         }
+        m.bind += 1;
     });
     let mut scopes = vec![Scope {
         parent: None,
@@ -335,6 +425,8 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         loopish: false,
         uses_arguments: false,
         strict,
+        keys: Vec::new(),
+        #[cfg(debug_assertions)]
         names: FxMap::default(),
     }];
     let mut table = SymTable {
@@ -355,6 +447,9 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         block_vars: ast::IdSet::default(),
         odd_callee: false,
         has_var: false,
+        rewrite_triggers: false,
+        write_nodes: Vec::new(),
+        decl_nodes: Vec::new(),
         class_scopes: HashSet::new(),
         copied_decls: RefCell::new(ast::IdSet::default()),
         fresh_refs: RefCell::new(ast::IdMap::default()),
@@ -368,6 +463,17 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
     walk(root, 0, &mut scopes, &mut table);
     if IE8.with(|f| f.get()) {
         rebind_catches(&mut scopes, &mut table);
+    }
+    for id in std::mem::take(&mut table.write_nodes) {
+        if let Some(d) = table.node_def.borrow().get(&id).copied() {
+            table.defs[d].write_sites += 1;
+            table.defs[d].droppable = true;
+        }
+    }
+    for id in std::mem::take(&mut table.decl_nodes) {
+        if let Some(d) = table.node_def.borrow().get(&id).copied() {
+            table.defs[d].droppable = true;
+        }
     }
     CATCH_SYMS.with(|c| c.borrow_mut().clear());
     table.scope_parent = scopes.iter().map(|s| s.parent).collect();
@@ -406,11 +512,11 @@ fn rebind_catches(scopes: &mut [Scope], table: &mut SymTable) {
         let Some(old) = table.def_of(&node) else { continue };
         let name = table.defs[old].name.clone();
         let defun = scopes[cscope].fn_scope;
-        let def = match resolve(scopes, defun, &name) {
+        let def = match resolve_closed(table, scopes, defun, &name) {
             Some(def) => def,
             None => {
                 define(table, scopes, defun, &name, &node, SymKind::Catch, None, false);
-                let Some(def) = scopes[defun].names.get(&name_key(&name)).copied() else { continue };
+                let Some(def) = resolve_closed(table, scopes, defun, &name) else { continue };
                 // A definition of the function scope, not of a block.
                 table.defs[def].block_scoped = false;
                 // `define` counted `node` in `orig`; it is already bound to it.
@@ -427,7 +533,69 @@ fn rebind_catches(scopes: &mut [Scope], table: &mut SymTable) {
     }
 }
 
+/// What `bind_defs` notes for drop_unused on the way (`write_nodes`, `rewrite_triggers`).
+fn note_for_drop_unused(n: &N, table: &mut SymTable) {
+    let is_ref = |x: &N| matches!(x.data, Data::Symbol { kind: SymKind::Ref, .. });
+    let spliceable = |body: &[N]| {
+        body.iter().any(|s| match &s.data {
+            // terser `can_be_evicted_from_block`, for every statement of the block.
+            Data::Block { body } => body.iter().all(|x| {
+                !matches!(
+                    x.data,
+                    Data::Class { stmt: true, .. }
+                        | Data::Func { kind: ast::FuncKind::Decl, .. }
+                        | Data::Defs { kind: DefKind::Let | DefKind::Const | DefKind::Using, .. }
+                        | Data::Import { .. }
+                        | Data::Export { .. }
+                )
+            }),
+            _ => false,
+        })
+    };
+    match &n.data {
+        Data::Assign { left, .. } if is_ref(left) => table.write_nodes.push(left.id()),
+        Data::Unary { op, expr, .. } if (op == "++" || op == "--") && is_ref(expr) => table.write_nodes.push(expr.id()),
+        Data::Seq { exprs } if exprs.len() < 2 => table.rewrite_triggers = true,
+        Data::Block { body }
+        | Data::Case { body, .. }
+        | Data::Default { body }
+        | Data::Toplevel { body }
+        | Data::StaticBlock { body }
+        | Data::Func { body, .. } => {
+            if spliceable(body) {
+                table.rewrite_triggers = true;
+            }
+            if let Data::Func { kind: ast::FuncKind::Decl, name: Some(name), .. } = &n.data {
+                table.decl_nodes.push(name.id());
+            }
+        }
+        Data::Class { stmt: true, name: Some(name), .. } => table.decl_nodes.push(name.id()),
+        Data::Defs { defs, .. } => {
+            let mut valued = false;
+            for d in defs {
+                if let Data::VarDef { name, value } = &d.data {
+                    if (value.is_none() && valued) || matches!(&name.data, Data::Destructuring { array: false, names } if names.is_empty()) {
+                        table.rewrite_triggers = true;
+                    }
+                    valued |= value.is_some();
+                    if matches!(name.data, Data::Symbol { .. }) {
+                        if value.is_some() {
+                            table.write_nodes.push(name.id());
+                        } else {
+                            table.decl_nodes.push(name.id());
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
+    if LITE.with(|l| l.get()) {
+        note_for_drop_unused(n, table);
+    }
     match &n.data {
         Data::Func { kind, name, args, body, .. } => {
             let id = push_func(scope, scopes);
@@ -465,6 +633,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
             for stmt in body {
                 walk(stmt, id, scopes, table);
             }
+            close_scope(scopes, id);
         }
         // `class Name` puts `Name` on the enclosing scope. `class Name` in an
         // expression puts `Name` on the class body only, so it does not count
@@ -497,6 +666,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
             for prop in props {
                 walk(prop, id, scopes, table);
             }
+            close_scope(scopes, id);
         }
         // terser `AST_ClassStaticBlock` is an `AST_Scope` (not a block scope): its `var`s
         // and functions are its own (`get_defun_scope()` is the static block).
@@ -509,6 +679,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
             for stmt in body {
                 walk(stmt, id, scopes, table);
             }
+            close_scope(scopes, id);
         }
         Data::Block { body } => {
             let id = push_block(scope, scopes);
@@ -518,6 +689,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
             for stmt in body {
                 walk(stmt, id, scopes, table);
             }
+            close_scope(scopes, id);
         }
         // terser `AST_IterationStatement.is_block_scope`: a `let` / `const`
         // in the head belongs to the loop, not to the enclosing scope.
@@ -526,6 +698,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
             scopes[id].loopish = true;
             table.bind_scope(n, id);
             ast::walk_children(n, &mut |c| walk(c, id, scopes, table));
+            close_scope(scopes, id);
         }
         // `AST_Switch` is a block scope for its cases; the discriminant is
         // in the enclosing scope.
@@ -543,6 +716,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
             for arm in body {
                 walk(arm, id, scopes, table);
             }
+            close_scope(scopes, id);
         }
         Data::Catch { arg, body } => {
             let id = push_block(scope, scopes);
@@ -563,6 +737,7 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
                 }
             }
             walk(body, id, scopes, table);
+            close_scope(scopes, id);
         }
         Data::Defs { kind, defs, .. } => {
             let fn_scope = scopes[scope].fn_scope;
@@ -926,6 +1101,8 @@ fn push_func(parent: usize, scopes: &mut Vec<Scope>) -> usize {
         loopish: false,
         uses_arguments: false,
         strict: scopes[parent].strict,
+        keys: Vec::new(),
+        #[cfg(debug_assertions)]
         names: FxMap::default(),
     });
     id
@@ -943,6 +1120,8 @@ fn push_block(parent: usize, scopes: &mut Vec<Scope>) -> usize {
         loopish: false,
         uses_arguments: false,
         strict: scopes[parent].strict,
+        keys: Vec::new(),
+        #[cfg(debug_assertions)]
         names: FxMap::default(),
     });
     id
@@ -959,7 +1138,10 @@ fn define(
     undeclared: bool,
 ) {
     let key = name_key(name);
-    if let Some(&id) = scopes[scope].names.get(&key) {
+    let bound = bound_in(scope, key);
+    #[cfg(debug_assertions)]
+    assert_eq!(bound, scopes[scope].names.get(&key).copied(), "bind: the binding stack of {name} disagrees with scope {scope}");
+    if let Some(id) = bound {
         // `hoist` and the walk both define a `var` / `function` name: one `def.orig` entry.
         let again = table.def_of(node) == Some(id);
         table.bind_def(node, id);
@@ -1023,7 +1205,12 @@ fn define(
         orig_count: 1,
         eliminated: Cell::new(0),
         unreplaced: Cell::new(0),
+        write_sites: 0,
+        droppable: false,
     });
+    bind_name(scope, key, id);
+    scopes[scope].keys.push(key);
+    #[cfg(debug_assertions)]
     scopes[scope].names.insert(key, id);
     table.bind_def(node, id);
     table.scope_defs.entry(scope).or_default().push(id);
@@ -1047,24 +1234,51 @@ fn pin_fn(table: &mut SymTable, scopes: &mut [Scope], scope: usize) {
 }
 
 /// `resolve` from `scope` up to and including `stop`.
-fn resolve_upto(scopes: &[Scope], mut scope: usize, name: &str, stop: usize) -> Option<usize> {
-    let key = known_key(name)?;
+fn resolve_upto(scopes: &[Scope], scope: usize, name: &str, stop: usize) -> Option<usize> {
+    let found = NAMES.with(|m| {
+        let m = m.borrow();
+        let key = *m.keys.get(name)?;
+        m.stack(key).iter().rev().find(|e| e.0 as usize <= scope).filter(|e| e.0 as usize >= stop).map(|e| e.1 as usize)
+    });
+    #[cfg(debug_assertions)]
+    assert_eq!(found, resolve_chain(scopes, scope, name, Some(stop)), "bind: the binding stack of {name} disagrees with the scope chain");
+    let _ = scopes;
+    found
+}
+
+/// The definition a reference to `name` in `scope` sees, while the walk is in `scope`.
+fn resolve(scopes: &[Scope], scope: usize, name: &str) -> Option<usize> {
+    let found = NAMES.with(|m| {
+        let m = m.borrow();
+        let key = *m.keys.get(name)?;
+        m.stack(key).iter().rev().find(|e| e.0 as usize <= scope).map(|e| e.1 as usize)
+    });
+    #[cfg(debug_assertions)]
+    assert_eq!(found, resolve_chain(scopes, scope, name, None), "bind: the binding stack of {name} disagrees with the scope chain");
+    let _ = scopes;
+    found
+}
+
+/// Debug builds: `resolve` / `resolve_upto` by a search of the scope chain.
+#[cfg(debug_assertions)]
+fn resolve_chain(scopes: &[Scope], mut scope: usize, name: &str, stop: Option<usize>) -> Option<usize> {
+    let key = NAMES.with(|m| m.borrow().keys.get(name).copied())?;
     loop {
         if let Some(id) = scopes[scope].names.get(&key) {
             return Some(*id);
         }
-        if scope == stop {
+        if Some(scope) == stop {
             return None;
         }
         scope = scopes[scope].parent?;
     }
 }
 
-fn resolve(scopes: &[Scope], mut scope: usize, name: &str) -> Option<usize> {
-    let key = known_key(name)?;
+/// `resolve` after the walk, when every scope is closed (`ie8`'s catch rebinding).
+fn resolve_closed(table: &SymTable, scopes: &[Scope], mut scope: usize, name: &str) -> Option<usize> {
     loop {
-        if let Some(id) = scopes[scope].names.get(&key) {
-            return Some(*id);
+        if let Some(id) = table.scope_defs.get(&scope).and_then(|ids| ids.iter().copied().find(|id| table.defs[*id].name == name)) {
+            return Some(id);
         }
         scope = scopes[scope].parent?;
     }
@@ -1125,6 +1339,8 @@ impl SymTable {
                     orig_count: 0,
                     eliminated: Cell::new(0),
                     unreplaced: Cell::new(0),
+                    write_sites: 0,
+                    droppable: false,
                 };
                 let scope = def.scope;
                 self.defs.push(def);

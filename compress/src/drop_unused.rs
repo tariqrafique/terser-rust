@@ -425,9 +425,27 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
             }
         }
     }
+    // Pass 3 leaves the scope as it is when every name it could drop (one with a
+    // declaration or a write to remove, so not a plain parameter) is in use, no write
+    // of one is overwritten, no `var` is declared twice, and the bind saw none of the
+    // rewrites that need no name. (For the scope's own body only, and only when the block
+    // passes below changed nothing: `stmts` is then the tree the bind looked at.)
+    let idle = lambdas
+        && !table.rewrite_triggers
+        && same_list(stmts, original)
+        && u.var_defs.borrow().values().all(|v| v.len() < 2)
+        && u.fixed_ids.borrow().keys().all(|id| table.defs[*id].write_sites < 2)
+        && scope_id.is_some_and(|s| {
+            table.defs.iter().enumerate().all(|(id, d)| d.undeclared || !d.droppable || u.in_use.contains(&id) || !chain_reaches(table, d.scope, s))
+        });
     let mut out = Vec::new();
-    for stmt in stmts {
-        rewrite_stmt(stmt, table, &u, scope_id, drop_vars, drop_funcs, &mut out);
+    if idle && !cfg!(debug_assertions) {
+        out.extend(stmts.iter().cloned());
+    } else {
+        for stmt in stmts {
+            rewrite_stmt(stmt, table, &u, scope_id, drop_vars, drop_funcs, &mut out);
+        }
+        debug_assert!(!idle || same_list(&out, stmts), "drop_unused: pass 3 changed a scope that was to be left alone");
     }
     LAST_IN_USE.with(|l| *l.borrow_mut() = u.in_use.clone());
     if lambdas {

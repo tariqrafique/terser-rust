@@ -149,7 +149,12 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     } else {
         ast
     };
-    let ast = ast::prof::time("compress", || compress::compress(&ast, &resolved));
+    let ast = {
+        let compressed = ast::prof::time("compress", || compress::compress(&ast, &resolved));
+        // The tree as parsed is not needed again; what compress kept of it lives on in the result.
+        ast::prof::time("drop", || drop(ast));
+        compressed
+    };
     let format = codegen::OutputOptions::from_minify(opts.as_value());
     let code = if mangle_on(opts) {
         let mut mopts = mangle_options(&resolved);
@@ -167,9 +172,13 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
             }
             None => ast,
         };
-        ast::prof::time("print", || codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, &format))
+        let code = ast::prof::time("print", || codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, &format));
+        ast::prof::time("drop", || drop((ast, mangled)));
+        code
     } else {
-        ast::prof::time("print", || codegen::print_with(&ast, &format))
+        let code = ast::prof::time("print", || codegen::print_with(&ast, &format));
+        ast::prof::time("drop", || drop(ast));
+        code
     };
     Ok(Output { code })
 }
