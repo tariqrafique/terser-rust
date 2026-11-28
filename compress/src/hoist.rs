@@ -679,13 +679,5 @@ fn edit(n: &N, data: Data) -> N {
 
 fn finish_map(n: &N, mut map: impl FnMut(&N) -> N) -> N {
     // Every child, so `export` definitions and other statements are reached.
-    let mut changed = false;
-    let out = ast::map_children(n, &mut |c| {
-        let m = map(c);
-        if !Rc::ptr_eq(&m, c) {
-            changed = true;
-        }
-        m
-    });
-    if changed { out } else { Rc::clone(n) }
+    ast::map_children_same(n, &mut |c| map(c))
 }

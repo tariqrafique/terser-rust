@@ -940,6 +940,7 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
             let mut info = CandTrace::default();
             let _x = ast::prof::excl("x.cs.apply");
             let (escaped, counts) = lazy.as_mut().expect("taken with the first candidate");
+            counts.ensure(&cand.name, &stmts);
             let next = apply_candidate(&stmts, index, &cand, env, escaped, &counts.total, &mut info);
             drop(_x);
             if crate::trace::on() {
@@ -2624,21 +2625,43 @@ struct Counts {
 }
 
 impl Counts {
-    /// The counts of one statement: `refs_rec` and `decls_rec` on it alone.
-    fn of_stmt(s: &N) -> Self {
-        fn refs_rec(n: &N, parent: Option<&N>, hidden: bool, out: &mut HashMap<String, (usize, usize, usize)>, own: &mut Vec<HashSet<String>>) {
+    /// Add the counts of one statement (`refs_rec` and `decls_rec` on it alone) to `self`.
+    /// With `wanted`, only those names are counted.
+    fn count_stmt(&mut self, s: &N, wanted: Option<&HashSet<String>>) {
+        fn refs_rec(n: &N, parent: Option<&N>, hidden: bool, out: &mut HashMap<String, (usize, usize, usize)>, own: &mut Vec<HashSet<String>>, wanted: Option<&HashSet<String>>) {
             if let Data::Func { .. } = &n.data {
                 // Every reference in a nested function is hidden; the function's summary
                 // (`func_counts`) has them by name, less the names it binds itself.
                 let summary = func_counts(n);
-                for (name, k) in summary.iter() {
+                let mut add = |name: &String, k: usize| {
                     if own.iter().any(|b| b.contains(name)) {
-                        continue;
+                        return;
                     }
                     match out.get_mut(name) {
                         Some(e) => e.2 += k,
                         None => {
-                            out.insert(name.clone(), (0, 0, *k));
+                            out.insert(name.clone(), (0, 0, k));
+                        }
+                    }
+                };
+                match wanted {
+                    Some(w) if w.len() < summary.len() => {
+                        for name in w {
+                            if let Some(&k) = summary.get(name) {
+                                add(name, k);
+                            }
+                        }
+                    }
+                    Some(w) => {
+                        for (name, k) in summary.iter() {
+                            if w.contains(name) {
+                                add(name, *k);
+                            }
+                        }
+                    }
+                    None => {
+                        for (name, k) in summary.iter() {
+                            add(name, *k);
                         }
                     }
                 }
@@ -2662,13 +2685,13 @@ impl Counts {
             };
             if !lexical.is_empty() {
                 own.push(lexical);
-                ast::walk_children(n, &mut |c| refs_rec(c, Some(n), hidden, out, own));
+                ast::walk_children(n, &mut |c| refs_rec(c, Some(n), hidden, out, own, wanted));
                 own.pop();
                 return;
             }
             if let Some(name) = ref_name(n) {
-                if own.iter().any(|b| b.contains(name)) {
-                    ast::walk_children(n, &mut |c| refs_rec(c, Some(n), hidden, out, own));
+                if wanted.is_some_and(|w| !w.contains(name)) || own.iter().any(|b| b.contains(name)) {
+                    ast::walk_children(n, &mut |c| refs_rec(c, Some(n), hidden, out, own, wanted));
                     return;
                 }
                 let e = out.entry(name.to_string()).or_insert((0, 0, 0));
@@ -2680,16 +2703,24 @@ impl Counts {
                     e.0 += 1;
                 }
             }
-            ast::walk_children(n, &mut |c| refs_rec(c, Some(n), hidden, out, own));
+            ast::walk_children(n, &mut |c| refs_rec(c, Some(n), hidden, out, own, wanted));
         }
-        fn decls_rec(n: &N, out: &mut HashMap<String, usize>) {
+        fn decls_rec(n: &N, out: &mut HashMap<String, usize>, wanted: Option<&HashSet<String>>) {
             match &n.data {
                 Data::Func { .. } | Data::Class { .. } => {}
                 Data::VarDef { name: sym, .. } if sym_name(sym).is_some() => {
-                    *out.entry(sym_name(sym).unwrap().to_string()).or_insert(0) += 1;
-                    ast::walk_children(n, &mut |c| decls_rec(c, out));
+                    let name = sym_name(sym).unwrap();
+                    if wanted.is_none_or(|w| w.contains(name)) {
+                        match out.get_mut(name) {
+                            Some(k) => *k += 1,
+                            None => {
+                                out.insert(name.to_string(), 1);
+                            }
+                        }
+                    }
+                    ast::walk_children(n, &mut |c| decls_rec(c, out, wanted));
                 }
-                _ => ast::walk_children(n, &mut |c| decls_rec(c, out)),
+                _ => ast::walk_children(n, &mut |c| decls_rec(c, out, wanted)),
             }
         }
         /// The references in a function's body to names it does not bind, by name: what
@@ -2710,17 +2741,14 @@ impl Counts {
             let mut own = vec![b];
             let mut out = HashMap::default();
             for s in body {
-                refs_rec(s, None, true, &mut out, &mut own);
+                refs_rec(s, None, true, &mut out, &mut own, None);
             }
             let summary: Rc<HashMap<String, usize>> = Rc::new(out.into_iter().map(|(name, (_, _, h))| (name, h)).collect());
             FUNC_COUNTS.with(|c| c.borrow_mut().insert(key, (Rc::downgrade(n), Rc::clone(&summary))));
             summary
         }
-        let mut refs = HashMap::default();
-        let mut decls = HashMap::default();
-        refs_rec(s, None, false, &mut refs, &mut Vec::new());
-        decls_rec(s, &mut decls);
-        Counts { refs, decls }
+        refs_rec(s, None, false, &mut self.refs, &mut Vec::new(), wanted);
+        decls_rec(s, &mut self.decls, wanted);
     }
 
     fn add(&mut self, other: &Counts) {
@@ -2763,47 +2791,79 @@ impl Counts {
     }
 }
 
-/// `Counts` of a statement list, kept up to date as `collapse` replaces statements: the
-/// totals are the sum over the statements (plus `PHANTOM`), so a new list only recounts
-/// the statements that are not in the old one (by node, held so the address stays unique).
+/// `Counts` of a statement list (the sum over the statements, plus `PHANTOM`), kept up to
+/// date as `collapse` replaces statements. Only the names a candidate can have are counted
+/// (`wanted`): `apply_candidate` reads the counts of `cand.name` and nothing else, and most
+/// names in a list are never a candidate's.
 struct CountsCache {
     total: Counts,
-    per: HashMap<usize, (N, Counts, usize)>,
+    /// `None`: every name is counted (a candidate had a name `candidate_names` missed).
+    wanted: Option<HashSet<String>>,
+}
+
+/// The names a candidate of these statements can have: the target of an assignment or
+/// `++` / `--` (the root of a property access), the name of a definition, an IIFE's
+/// parameters. A collapse moves these nodes about; it makes no new target.
+fn candidate_names(stmts: &[N]) -> HashSet<String> {
+    fn root(mut n: &N, out: &mut HashSet<String>) {
+        while let Data::Dot { expr, .. } | Data::Sub { expr, .. } = &n.data {
+            n = expr;
+        }
+        if let Data::Symbol { name, .. } = &n.data {
+            if !out.contains(name) {
+                out.insert(name.clone());
+            }
+        }
+    }
+    fn rec(n: &N, out: &mut HashSet<String>) {
+        match &n.data {
+            Data::Func { .. } => return,
+            Data::Assign { left, .. } => root(left, out),
+            Data::Unary { op, expr, .. } if op == "++" || op == "--" => root(expr, out),
+            Data::VarDef { name, .. } => root(name, out),
+            _ => {}
+        }
+        ast::walk_children(n, &mut |c| rec(c, out));
+    }
+    let mut out = HashSet::default();
+    for s in stmts {
+        rec(s, &mut out);
+    }
+    IIFE.with(|i| {
+        if let Some(iife) = i.borrow().as_ref() {
+            for p in &iife.params {
+                match &p.data {
+                    Data::Spread { expr } => root(expr, &mut out),
+                    _ => root(p, &mut out),
+                }
+            }
+        }
+    });
+    out
 }
 
 impl CountsCache {
     fn new(stmts: &[N]) -> Self {
-        let mut c = CountsCache { total: Counts { refs: HashMap::default(), decls: HashMap::default() }, per: HashMap::default() };
+        Self::with(stmts, Some(candidate_names(stmts)))
+    }
+
+    fn with(stmts: &[N], wanted: Option<HashSet<String>>) -> Self {
+        let mut total = Counts { refs: HashMap::default(), decls: HashMap::default() };
         for s in stmts {
-            c.insert(s);
+            total.count_stmt(s, wanted.as_ref());
         }
         PHANTOM.with(|p| {
             for (name, k) in p.borrow().iter() {
-                c.total.refs.entry(name.clone()).or_insert((0, 0, 0)).1 += *k;
+                total.refs.entry(name.clone()).or_insert((0, 0, 0)).1 += *k;
             }
         });
-        c
+        CountsCache { total, wanted }
     }
 
-    fn insert(&mut self, s: &N) {
-        let key = ptr(s);
-        if let Some((_, counts, n)) = self.per.get_mut(&key) {
-            *n += 1;
-            self.total.add(counts);
-            return;
-        }
-        let counts = Counts::of_stmt(s);
-        self.total.add(&counts);
-        self.per.insert(key, (Rc::clone(s), counts, 1));
-    }
-
-    fn remove(&mut self, s: &N) {
-        let key = ptr(s);
-        let Some((_, counts, n)) = self.per.get_mut(&key) else { return };
-        self.total.sub(counts);
-        *n -= 1;
-        if *n == 0 {
-            self.per.remove(&key);
+    /// The counts of `name` are kept. When they are not, every name is counted from now on.
+    fn ensure(&mut self, name: &str, stmts: &[N]) {
+        if self.wanted.as_ref().is_some_and(|w| !w.contains(name)) {
+            *self = Self::with(stmts, None);
         }
     }
 
@@ -2811,51 +2871,43 @@ impl CountsCache {
     /// names whose counts changed.
     fn update(&mut self, old: &[N], new: &[N]) -> (usize, HashSet<String>) {
         // A collapse touches a few statements: the lists share a prefix and a suffix, whose
-        // statements cancel out below, so only the window between them is compared.
+        // statements cancel out, so only the window between them is counted again.
         let pre = old.iter().zip(new).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
         let suf = old[pre..].iter().rev().zip(new[pre..].iter().rev()).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
         let (old, new) = (&old[pre..old.len() - suf], &new[pre..new.len() - suf]);
-        let mut seen: HashMap<usize, isize> = HashMap::default();
+        let mut before = Counts { refs: HashMap::default(), decls: HashMap::default() };
+        let mut after = Counts { refs: HashMap::default(), decls: HashMap::default() };
         for s in old {
-            *seen.entry(ptr(s)).or_insert(0) -= 1;
+            before.count_stmt(s, self.wanted.as_ref());
         }
         for s in new {
-            *seen.entry(ptr(s)).or_insert(0) += 1;
+            after.count_stmt(s, self.wanted.as_ref());
         }
-        let mut delta: HashMap<String, [isize; 4]> = HashMap::default();
-        let mut note = |counts: &Counts, sign: isize| {
-            for (name, &(r, w, h)) in &counts.refs {
-                let d = delta.entry(name.clone()).or_insert([0; 4]);
-                d[0] += sign * r as isize;
-                d[1] += sign * w as isize;
-                d[2] += sign * h as isize;
-            }
-            for (name, &k) in &counts.decls {
-                delta.entry(name.clone()).or_insert([0; 4])[3] += sign * k as isize;
-            }
-        };
-        // Removals first: a statement both removed and added keeps its entry.
-        for s in old {
-            let d = seen.get_mut(&ptr(s)).unwrap();
-            if *d < 0 {
-                *d += 1;
-                if let Some((_, counts, _)) = self.per.get(&ptr(s)) {
-                    note(counts, -1);
-                }
-                self.remove(s);
+        let mut renamed = HashSet::default();
+        for (name, v) in &before.refs {
+            if after.refs.get(name).copied().unwrap_or((0, 0, 0)) != *v {
+                renamed.insert(name.clone());
             }
         }
-        for s in new {
-            let d = seen.get_mut(&ptr(s)).unwrap();
-            if *d > 0 {
-                *d -= 1;
-                self.insert(s);
-                if let Some((_, counts, _)) = self.per.get(&ptr(s)) {
-                    note(counts, 1);
-                }
+        for (name, v) in &after.refs {
+            if before.refs.get(name).copied().unwrap_or((0, 0, 0)) != *v {
+                renamed.insert(name.clone());
             }
         }
-        (suf, delta.into_iter().filter(|(_, d)| d.iter().any(|&x| x != 0)).map(|(name, _)| name).collect())
+        for (name, v) in &before.decls {
+            if after.decls.get(name).copied().unwrap_or(0) != *v {
+                renamed.insert(name.clone());
+            }
+        }
+        for (name, v) in &after.decls {
+            if before.decls.get(name).copied().unwrap_or(0) != *v {
+                renamed.insert(name.clone());
+            }
+        }
+        // Additions first, so no count dips below zero on the way.
+        self.total.add(&after);
+        self.total.sub(&before);
+        (suf, renamed)
     }
 }
 
