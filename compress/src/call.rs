@@ -58,7 +58,7 @@ pub(crate) fn optimize(n: &N, cx: &Cx) -> Option<N> {
     }
     if cx.opts.unsafe_opt && !contains_optional(expr) {
         if let Some(rewritten) = unsafe_call(n, expr, &args, cx) {
-            return Some(polish(rewritten, cx));
+            return Some(rewritten);
         }
     }
     let loop_blocked = cx.in_loop() && !ann.inline_;
@@ -1041,10 +1041,10 @@ fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
     if let Data::Dot { expr: recv, prop, optional, .. } = &expr.data {
         if !*optional && prop == "from" && args.len() == 1 && sym_str(recv) == Some("Array") && !cx.declared_ref(recv, "Array") {
             if let Data::Array { elements } = &args[0].data {
-                return Some(atom(n, Data::Array { elements: elements.clone() }));
+                return Some(polish(atom(n, Data::Array { elements: elements.clone() }), cx));
             }
         }
-        return None;
+        return unsafe_method_call(n, expr, recv, prop, args, cx);
     }
     let Data::Symbol { name, kind: SymKind::Ref, .. } = &expr.data else {
         return None;
@@ -1052,8 +1052,9 @@ fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
     if !undeclared(expr, cx, &[name.as_str()]) {
         return None;
     }
+    // Each rewrite is optimized where terser calls `.optimize(compressor)` on it.
     match name.as_str() {
-        "Array" if args.len() != 1 => Some(atom(n, Data::Array { elements: args.to_vec() })),
+        "Array" if args.len() != 1 => Some(polish(atom(n, Data::Array { elements: args.to_vec() }), cx)),
         "Array" => match &args[0].data {
             Data::Number { value, .. } if *value <= 11.0 => {
                 let count = if *value > 0.0 { value.ceil() as usize } else { 0 };
@@ -1064,11 +1065,51 @@ fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
         },
         "Object" if args.is_empty() => Some(atom(n, Data::Object { props: Vec::new() })),
         "String" if args.is_empty() => Some(string(n, String::new())),
-        "String" if args.len() == 1 => Some(binary(n, "+", Rc::clone(&args[0]), string(n, String::new()))),
+        "String" if args.len() == 1 => Some(polish(binary(n, "+", Rc::clone(&args[0]), string(n, String::new())), cx)),
         "Number" if args.is_empty() => Some(num(n, 0.0)),
-        "Number" if args.len() == 1 && cx.opts.unsafe_math => Some(unary(n, "+", Rc::clone(&args[0]))),
+        "Number" if args.len() == 1 && cx.opts.unsafe_math => Some(polish(unary(n, "+", Rc::clone(&args[0])), cx)),
         "Boolean" if args.is_empty() => Some(atom(n, Data::False)),
-        "Boolean" if args.len() == 1 => Some(unary(n, "!", unary(n, "!", Rc::clone(&args[0])))),
+        "Boolean" if args.len() == 1 => Some(polish(unary(n, "!", unary(n, "!", Rc::clone(&args[0]))), cx)),
+        _ => None,
+    }
+}
+
+/// The `exp instanceof AST_Dot` switch of `def_optimize(AST_Call)` under `unsafe`.
+fn unsafe_method_call(n: &N, expr: &N, recv: &N, prop: &str, args: &[N], cx: &Cx) -> Option<N> {
+    match prop {
+        // `f.apply(x, [a, b])` is `f.call(x, a, b)`.
+        "apply" => {
+            let [this_arg, list] = args else {
+                return None;
+            };
+            let Data::Array { elements } = &list.data else {
+                return None;
+            };
+            let mut call_args = vec![Rc::clone(this_arg)];
+            call_args.extend(elements.iter().cloned());
+            let callee = atom(expr, Data::Dot { expr: Rc::clone(recv), prop: "call".into(), optional: false, quote: None, private: false });
+            Some(polish(atom(n, Data::Call { expr: callee, args: call_args, optional: false, is_new: false }), cx))
+        }
+        // `fn.call(x, a)` is `(x, fn(a))` when `fn` does not use `this`.
+        "call" => {
+            let func = if matches!(recv.data, Data::Symbol { kind: SymKind::Ref, .. }) {
+                if !cx.opts.reduce_vars {
+                    return None;
+                }
+                fixed_lambda(recv, cx)?
+            } else {
+                Rc::clone(recv)
+            };
+            if !matches!(func.data, Data::Func { .. }) || eval::contains_this(&func) {
+                return None;
+            }
+            let call = atom(n, Data::Call { expr: Rc::clone(recv), args: args.iter().skip(1).cloned().collect(), optional: false, is_new: false });
+            match args.first() {
+                // `make_sequence(..).optimize(compressor)` does not optimize the call.
+                Some(first) => Some(crate::sequence::make_and_optimize(n, vec![Rc::clone(first), call], cx)),
+                None => Some(polish(call, cx)),
+            }
+        }
         _ => None,
     }
 }
