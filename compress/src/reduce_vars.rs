@@ -96,6 +96,8 @@ pub fn inline_ref(n: &N, table: &SymTable, at: &At) -> Option<N> {
     if let Some(keep) = at.top_retain {
         let def = &table.defs[id];
         if def.global && keep.retains(&def.name) && (def.orig_count != 1 || crate::size::size(&fixed) > def.name.len()) {
+            // `def.fixed = false` (`def.single_use = false` is not kept).
+            def.suppress_fixed.set(true);
             return None;
         }
     }
@@ -1615,7 +1617,7 @@ fn block_decl(def: &SymbolDef) -> bool {
 
 /// terser `lib/compress/inline.js` `inline_into_symbolref` lambda and class checks.
 fn lambda_inline_ok(table: &SymTable, at: &At, id: usize, fixed: &N, sym: &N) -> bool {
-    if retain_top(at, fixed) {
+    if retain_top(table, at, fixed) {
         return false;
     }
     let (def_scope, escaped, funarg) = {
@@ -1640,10 +1642,11 @@ fn lambda_inline_ok(table: &SymTable, at: &At, id: usize, fixed: &N, sym: &N) ->
     true
 }
 
-fn retain_top(at: &At, func: &N) -> bool {
+/// terser `common.js` `retain_top_func`: `TOP` is on a defun of the toplevel body.
+fn retain_top(table: &SymTable, at: &At, func: &N) -> bool {
     let Some(keep) = at.top_retain else { return false };
     let Data::Func { kind: FuncKind::Decl, name: Some(name), .. } = &func.data else { return false };
-    sym_str(name).is_some_and(|n| keep.retains(&n))
+    table.def_of(name).is_some_and(|id| table.defs[id].global) && sym_str(name).is_some_and(|n| keep.retains(&n))
 }
 
 fn scope_is_inlined(table: &SymTable, func: &N) -> bool {

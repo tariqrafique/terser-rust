@@ -166,7 +166,7 @@ fn fixed_lambda(expr: &N, cx: &Cx) -> Option<N> {
     };
     let table = cx.syms.as_ref()?;
     let id = table.def_of(expr)?;
-    if table.unfixed_ref(expr) {
+    if table.unfixed_ref(expr) || table.defs[id].suppress_fixed.get() {
         return None;
     }
     let fixed = table.defs[id].fixed.clone()?;
@@ -190,7 +190,9 @@ fn retain_top(cx: &Cx, func: &N) -> bool {
     let Data::Func { kind: FuncKind::Decl, name: Some(name), .. } = &func.data else {
         return false;
     };
-    sym_str(name).is_some_and(|n| keep.retains(n))
+    // `has_flag(fn, TOP)`: a defun of the toplevel body.
+    let global = cx.syms.as_ref().and_then(|t| t.def_of(name).map(|id| t.defs[id].global)).unwrap_or(false);
+    global && sym_str(name).is_some_and(|n| keep.retains(n))
 }
 
 fn note_replaced(expr: &N, cx: &Cx) {

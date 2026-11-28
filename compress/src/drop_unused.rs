@@ -246,6 +246,13 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
                 if table.defs[*id].exported || table.defs[*id].export_listed {
                     u.in_use.insert(*id);
                 }
+                // Pass 1: `!drop_funcs` keeps a global defun or class declaration, `!drop_vars`
+                // every global name a definition declares (`toplevel` `"vars"` / `"funcs"`).
+                let d = &table.defs[*id];
+                let class_decl = matches!(d.init.as_ref().map(|i| &i.data), Some(Data::Class { stmt: true, .. }));
+                if d.global && !d.undeclared && ((!drop_funcs && (d.is_defun || class_decl)) || (!drop_vars && d.var_decl)) {
+                    u.in_use.insert(*id);
+                }
             }
         }
     }
