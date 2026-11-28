@@ -384,3 +384,44 @@ fn keys_same(a: &Key, b: &Key) -> bool {
         _ => false,
     }
 }
+
+/// terser `def_optimize(AST_Function)` with `unsafe_arrows` (and `ecma >= 2015`): an
+/// anonymous, non-generator function that uses neither `arguments` nor `this` (at any
+/// depth), in a scope that is not pinned, becomes an arrow.
+pub(crate) fn unsafe_arrow(n: &N, cx: &Cx) -> Option<N> {
+    if !cx.opts.unsafe_arrows || cx.opts.ecma < 2015 {
+        return None;
+    }
+    let Data::Func { kind: FuncKind::Expr, name: None, args, body, async_, generator: false } = &n.data else {
+        return None;
+    };
+    let table = cx.syms.as_ref();
+    match table.and_then(|t| t.scope_of(n).map(|s| (t, s))) {
+        Some((t, s)) => {
+            if t.scope_uses_arguments.get(s).copied().unwrap_or(false) || t.scope_pinned.get(s).copied().unwrap_or(false) {
+                return None;
+            }
+        }
+        None => {
+            if mentions_arguments_or_pinned(n) {
+                return None;
+            }
+        }
+    }
+    let mut uses_this = false;
+    ast::walk(n, &mut |c| {
+        if matches!(c.data, Data::This) {
+            uses_this = true;
+        }
+        uses_this
+    });
+    if uses_this {
+        return None;
+    }
+    // `make_node(AST_Arrow, self, self)`: the function's scope and variables.
+    let arrow = atom(n, Data::Func { kind: FuncKind::Arrow, name: None, args: args.clone(), body: body.clone(), async_: *async_, generator: false });
+    if let Some(table) = table {
+        table.copy_binding(n, &arrow);
+    }
+    Some(arrow)
+}

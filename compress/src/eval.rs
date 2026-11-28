@@ -196,6 +196,8 @@ fn opt_table(n: &N, cx: &Cx) -> Option<N> {
         Data::Defs { .. } => optimize_defs(n),
         // terser `def_optimize(AST_LabeledStatement)`.
         Data::Labeled { .. } => crate::loops::optimize_labeled(n, cx),
+        // terser `def_optimize(AST_Function)` (`opt_AST_Lambda` ran with the body).
+        Data::Func { kind: FuncKind::Expr, .. } => crate::object::unsafe_arrow(n, cx),
         _ => None,
     }
 }
@@ -1360,16 +1362,20 @@ fn plus_strings(n: &N, cx: &Cx) -> Option<N> {
     // terser `binary.optimize(compressor)` on the two middle operands: a constant
     // pair evaluates, a template takes the constant (`` `a${b}c` + 1 ``).
     let join = |a: &N, b: &N| opt_table(&binary(n, "+", Rc::clone(a), Rc::clone(b)), cx);
+    // `self = make_node(..)`: the rules below see the rewritten node.
+    let mut cur: Option<N> = None;
     // (x + "foo") + "bar" => x + "foobar"
     if is_constant_node(right) {
         if let Data::Binary { op: lop, left: ll, right: lr } = &left.data {
             if lop == "+" && is_string(left) {
                 if let Some(m) = join(lr, right) {
-                    return Some(binary(n, "+", Rc::clone(ll), m));
+                    cur = Some(binary(n, "+", Rc::clone(ll), m));
                 }
             }
         }
     }
+    let base = cur.clone().unwrap_or_else(|| Rc::clone(n));
+    let Data::Binary { left, right, .. } = &base.data else { return cur };
     // (x + "foo") + ("bar" + y) => (x + "foobar") + y
     if let (Data::Binary { op: lop, left: ll, right: lr }, Data::Binary { op: rop, left: rl, right: rr }) = (&left.data, &right.data) {
         if lop == "+" && rop == "+" && is_string(left) && is_string(right) {
@@ -1378,6 +1384,15 @@ fn plus_strings(n: &N, cx: &Cx) -> Option<N> {
             }
         }
     }
+    if cur.is_some() {
+        // The `a + -b` / `-a + b` rules do not apply to a string; the template rules do.
+        return template_plus(left, right, cx).or(cur);
+    }
+    template_plus(left, right, cx)
+}
+
+/// The template rules of terser `def_optimize(AST_Binary)` `+`.
+fn template_plus(left: &N, right: &N, cx: &Cx) -> Option<N> {
     let lit_str = |l: Lit| -> String { js_str(&l) };
     // `foo${bar}baz` + 1 => `foo${bar}baz1`
     if let Data::Template { segments } = &left.data {
@@ -2694,7 +2709,15 @@ fn flatten_object(expr: &N, key: &str, span: &N, cx: &Cx) -> Option<N> {
     let Data::Object { props } = &expr.data else {
         return None;
     };
-    if props.is_empty() || !props.iter().all(plain_keyval) {
+    // `arrows`: a concise method that is not a generator is flattenable too.
+    let arrows = cx.opts.unsafe_arrows && cx.opts.ecma >= 2015;
+    let flattenable = |p: &N| {
+        plain_keyval(p)
+            || arrows
+                && matches!(&p.data, Data::Prop { method: Some(ast::MethodKind::Method), key: Key::Static { .. }, generator: false, value, .. }
+                    if !matches!(value.data, Data::Func { generator: true, .. }))
+    };
+    if props.is_empty() || !props.iter().all(flattenable) {
         return None;
     }
     let mut found = None;
@@ -2720,6 +2743,17 @@ fn flatten_object(expr: &N, key: &str, span: &N, cx: &Cx) -> Option<N> {
     let elements = props
         .iter()
         .map(|prop| match &prop.data {
+            // `v instanceof AST_Accessor`: `make_node(AST_Function, v, v)`.
+            Data::Prop { method: Some(_), value, async_, .. } => match &value.data {
+                Data::Func { args, body, async_: fn_async, .. } => {
+                    let f = atom(value, Data::Func { kind: FuncKind::Expr, name: None, args: args.clone(), body: body.clone(), async_: *fn_async || *async_, generator: false });
+                    if let Some(table) = cx.syms.as_ref() {
+                        table.copy_binding(value, &f);
+                    }
+                    f
+                }
+                _ => Rc::clone(value),
+            },
             Data::Prop { value, .. } => Rc::clone(value),
             _ => unreachable!(),
         })
