@@ -80,13 +80,15 @@ pub fn ids_minted() -> usize {
     NEXT_ID.with(|c| c.get() as usize)
 }
 
-/// Hashes a [`NodeId`] as itself: ids are small, dense and unique, so SipHash buys nothing.
+/// Hashes a [`NodeId`] by one multiply: ids are small, dense and unique, so SipHash buys nothing.
 #[derive(Default, Clone, Copy)]
 pub struct IdHasher(u64);
 
 impl std::hash::Hasher for IdHasher {
     fn finish(&self) -> u64 {
-        self.0
+        // Fibonacci hashing: hashbrown takes its 7-bit tags from the top bits, which are all
+        // zero for small ids, so the bare id made every probe compare every slot of a group.
+        self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15)
     }
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes {
