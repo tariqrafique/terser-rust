@@ -68,8 +68,10 @@ struct Opts {
     /// terser `hoist_vars` / `hoist_funs`, off unless the fixture sets them.
     hoist_vars: bool,
     hoist_funs: bool,
-    /// terser `top_retain` when it is a plain name. Other forms are not read yet.
-    top_retain: Option<String>,
+    /// terser `top_retain` (`this.top_retain`), `None` when the option is falsy.
+    top_retain: Option<TopRetain>,
+    /// terser `unused` matching `/keep_assign/` (drop-unused.js `assign_as_unused`).
+    keep_assign: bool,
     /// terser `lib/compress/index.js` `pure_getters`. `"strict"` by default.
     pure_getters: PureGetters,
     /// terser `unsafe` / `unsafe_math`. Off unless the fixture sets them.
@@ -79,7 +81,8 @@ struct Opts {
     passes: u32,
     /// terser `unsafe_comps`. Off unless the fixture sets it.
     unsafe_comps: bool,
-    /// terser `ecma`. `5` unless set. Values from 6 through 2014 become `year + 2009`.
+    /// terser `ecma`. `5` unless set. `utils/index.js` `defaults`: `args.ecma | 0`, and
+    /// values from 6 through 2014 become `year + 2009`.
     ecma: i32,
     /// terser `expression`. Off unless set. Wraps the completion value in `return`
     /// for the duration of the compress passes (`process_expression`).
@@ -143,6 +146,7 @@ impl Opts {
             hoist_vars: false,
             hoist_funs: false,
             top_retain: None,
+            keep_assign: false,
             pure_getters: PureGetters::Strict,
             unsafe_opt: false,
             unsafe_math: false,
@@ -188,6 +192,7 @@ impl Opts {
             hoist_vars: false,
             hoist_funs: false,
             top_retain: None,
+            keep_assign: false,
             pure_getters: PureGetters::Off,
             unsafe_opt: false,
             unsafe_math: false,
@@ -276,9 +281,19 @@ impl Opts {
         if let Some(v) = bool_key(obj, "collapse_vars") {
             opts.collapse_vars = v;
         }
-        if let Some(v) = bool_key(obj, "unused") {
-            opts.unused = v;
+        if let Some(v) = obj.get("unused") {
+            // drop-unused.js: `if (!compressor.option("unused")) return;`, and
+            // `r_keep_assign.test(compressor.option("unused"))`.
+            opts.unused = truthy(v);
+            opts.keep_assign = matches!(v, Value::String(s) if s.contains("keep_assign"));
         }
+        // terser `toplevel: !!(options && options["top_retain"])` when not given.
+        let top_retain = obj.get("top_retain").filter(|v| truthy(v));
+        if top_retain.is_some() && !obj.contains_key("toplevel") {
+            opts.toplevel_vars = true;
+            opts.toplevel_funcs = true;
+        }
+        opts.top_retain = top_retain.and_then(TopRetain::of);
         if let Some(v) = obj.get("toplevel") {
             match v {
                 Value::Bool(on) => {
@@ -306,9 +321,6 @@ impl Opts {
         if let Some(v) = bool_key(obj, "hoist_funs") {
             opts.hoist_funs = v;
         }
-        if let Some(Value::String(name)) = obj.get("top_retain") {
-            opts.top_retain = Some(name.clone());
-        }
         if let Some(v) = obj.get("pure_getters") {
             opts.pure_getters = pure_getters_of(v);
         }
@@ -326,8 +338,15 @@ impl Opts {
         if let Some(v) = bool_key(obj, "unsafe_math") {
             opts.unsafe_math = v;
         }
-        if let Some(v) = obj.get("ecma").and_then(Value::as_i64) {
-            let n = v as i32;
+        if let Some(v) = obj.get("ecma") {
+            // `let ecma = args[i] | 0; if (ecma > 5 && ecma < 2015) ecma += 2009;`
+            let n = match v {
+                Value::Number(n) => n.as_f64().unwrap_or(0.0),
+                Value::String(t) => t.trim().parse::<f64>().unwrap_or(0.0),
+                Value::Bool(b) => f64::from(u8::from(*b)),
+                _ => 0.0,
+            };
+            let n = eval::to_int32(n);
             opts.ecma = if n > 5 && n < 2015 { n + 2009 } else { n };
         }
         if let Some(v) = bool_key(obj, "expression") {
@@ -348,36 +367,57 @@ impl Opts {
         }
         opts
     }
+}
 
-    fn any(&self) -> bool {
-        self.drop_debugger
-            || self.directives
-            || self.evaluate
-            || self.side_effects
-            || self.booleans
-            || self.conditionals
-            || self.dead_code
-            || self.sequences_limit > 0
-            || self.join_vars
-            || self.negate_iife
-            || self.properties
-            || self.loops
-            || self.computed_props
-            || self.comparisons
-            || self.lhs_constants
-            || self.typeofs
-            || self.unsafe_comps
-            || self.if_return
-            || self.inline > 0
-            || self.switches
-            || self.reduce_vars
-            || self.collapse_vars
-            || self.unused
-            || self.unsafe_opt
-            || self.unsafe_math
-            || self.expression
-            || !matches!(self.unsafe_methods, UnsafeMethods::Off)
-            || self.arrows
+/// JavaScript truthiness of an option value.
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// terser `Compressor` constructor `this.top_retain`: a `RegExp` tests the name, a
+/// string is split on `,`, an array is a list of names. A function option cannot be
+/// run here; it retains nothing.
+#[derive(Clone, Debug)]
+pub(crate) enum TopRetain {
+    Names(Vec<String>),
+    Pattern(Option<regex::Regex>),
+}
+
+impl TopRetain {
+    fn of(v: &Value) -> Option<Self> {
+        match v {
+            Value::String(s) => Some(TopRetain::Names(s.split(',').map(str::to_string).collect())),
+            Value::Array(items) => Some(TopRetain::Names(items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())),
+            Value::Object(obj) if obj.get("__terser_type").and_then(Value::as_str) == Some("RegExp") => {
+                let source = obj.get("source").and_then(Value::as_str).unwrap_or("");
+                let flags = obj.get("flags").and_then(Value::as_str).unwrap_or("");
+                let mut pattern = String::new();
+                if flags.contains('i') {
+                    pattern.push_str("(?i)");
+                }
+                if flags.contains('m') {
+                    pattern.push_str("(?m)");
+                }
+                pattern.push_str(source);
+                Some(TopRetain::Pattern(regex::Regex::new(&pattern).ok()))
+            }
+            Value::Object(_) => Some(TopRetain::Names(Vec::new())),
+            _ => None,
+        }
+    }
+
+    /// `compressor.top_retain(def)`.
+    pub(crate) fn retains(&self, name: &str) -> bool {
+        match self {
+            TopRetain::Names(names) => names.iter().any(|n| n == name),
+            TopRetain::Pattern(re) => re.as_ref().is_some_and(|re| re.is_match(name)),
+        }
     }
 }
 
@@ -478,9 +518,6 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
         Some(value) => Opts::from_compress(value),
         None => Opts::defaults(),
     };
-    if !opts.any() {
-        return Rc::clone(root);
-    }
     // terser `lib/compress/index.js` `Compressor.compress`: repeat `passes` times.
     // `expression` wraps the completion value in `return` before the passes and
     // unwraps after, so `first_in_statement` is false while a conditional is
@@ -494,19 +531,48 @@ pub fn compress(root: &N, minify_opts: &Value) -> N {
     };
     let passes = opts.passes.max(1);
     let expression = opts.expression;
-    let mut tree = Rc::clone(root);
+    // terser `toplevel.resolve_defines(this)`: the `global_defs` hook (not ported yet;
+    // `global_defs.rs` will replace this).
+    let mut tree = resolve_defines(root, minify_opts);
     if expression {
         tree = process_expression(&tree, true);
     }
+    let mut min_count = usize::MAX;
+    let mut stopping = false;
     for pass in 0..passes {
         trace::trace!("pass", n = pass);
+        // terser `if (pass === 0 && this.option("drop_console"))` runs `drop_console` here,
+        // before reduce_vars (not ported yet).
         tree = compress_pass(&tree, opts.clone(), mangle);
+        // terser: with `passes > 1`, stop once a pass does not lower the node count twice
+        // in a row.
+        if passes > 1 {
+            let mut count = 0usize;
+            ast::walk(&tree, &mut |_| {
+                count += 1;
+                false
+            });
+            if count < min_count {
+                min_count = count;
+                stopping = false;
+            } else if stopping {
+                break;
+            } else {
+                stopping = true;
+            }
+        }
     }
     eval::set_mangled_symbols(ast::IdSet::default());
     if expression {
         tree = process_expression(&tree, false);
     }
     tree
+}
+
+/// terser `AST_Toplevel.resolve_defines` (`global-defs.js`), the `global_defs` option.
+/// Not ported yet: the tree is returned as it is.
+fn resolve_defines(root: &N, _minify_opts: &Value) -> N {
+    Rc::clone(root)
 }
 
 /// terser `index.js` `AST_Scope.process_expression`.
@@ -578,6 +644,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>) -> N {
     let toplevel_funcs = opts.toplevel_funcs;
     let evaluate = opts.evaluate;
     let module = opts.module;
+    drop_unused::set_options(opts.keep_assign, opts.top_retain.clone());
     let mut cx = Cx {
         opts,
         frames: vec![HashMap::new()],
@@ -602,6 +669,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>) -> N {
         retransform: std::cell::Cell::new(false),
         scope_cache: RefCell::new(HashMap::new()),
         pre_tighten: RefCell::new(ast::IdSet::default()),
+        transform_body: RefCell::new(ast::IdSet::default()),
         foreign_lambda: None,
         injected: RefCell::new(HashMap::new()),
         injected_refs: RefCell::new(HashMap::new()),
@@ -628,18 +696,21 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>) -> N {
         eval::set_mangled_symbols(ast::IdSet::default());
         eval::set_known_symbols(ast::IdSet::default(), false);
     }
+    // terser `Compressor.compress`: `figure_out_scope` every pass gives the definitions
+    // and their `references`; `reset_opt_flags` adds the reduce_vars facts (`fixed`,
+    // `single_use`, `assignments`, `escaped`) only with the option.
+    let mut table = syms::bind_strict(root, module);
     if reduce_vars_on {
-        let mut table = syms::bind_strict(root, module);
         reduce_vars::analyze(
             &mut table,
             root,
             &reduce_vars::Env { unused, evaluate, toplevel_vars, toplevel_funcs },
         );
-        cx.syms = Some(table);
     }
+    cx.syms = Some(table);
     let out = transform(root, &mut cx);
     let out = if let Some(table) = &cx.syms {
-        syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars)
+        syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars, cx.opts.top_retain.as_ref())
     } else {
         out
     };
@@ -727,6 +798,9 @@ struct Cx {
     /// copy): `tighten_body` runs on them before their children are descended,
     /// and never again (`OPTIMIZED`).
     pre_tighten: RefCell<ast::IdSet>,
+    /// A loop body an optimizer made that terser `.transform(compressor)`s at once
+    /// (`if_break_in_loop` `drop_it`): `transform` runs it after the loop's optimize.
+    transform_body: RefCell<ast::IdSet>,
     /// The lambda whose `pre_tighten` is running. terser calls its
     /// `.optimize()` from the reference or call it replaces, so the lambda is
     /// not on the stack: `find_scope()` is the enclosing scope and
@@ -1156,7 +1230,21 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     // terser `Compressor.before`: hoist before descending. An enclosing `use asm` skips it.
     let hoisted;
     let n = if was_scope(&n.data) && !cx.in_asm() && !scope_has_directive(n, "use asm") {
-        hoisted = hoist::hoist(n, cx.opts.hoist_props, cx.opts.hoist_funs, cx.opts.hoist_vars, cx.opts.toplevel_vars, cx.opts.top_retain.as_deref(), cx.syms.as_ref());
+        hoisted = hoist::hoist(n, cx.opts.hoist_props, cx.opts.hoist_funs, cx.opts.hoist_vars, cx.opts.toplevel_vars, cx.opts.top_retain.as_ref(), cx.syms.as_ref());
+        // terser `AST_Definitions.to_assignments`.
+        let assigned = hoist::take_assigned();
+        if let Some(table) = cx.syms.as_mut() {
+            for (name, has_value) in &assigned {
+                let Some(id) = table.def_of(name) else { continue };
+                let d = &mut table.defs[id];
+                if *has_value && cx.opts.reduce_vars {
+                    d.fixed = None;
+                    d.fixed_null = false;
+                }
+                d.eliminated.set(d.eliminated.get() + 1);
+                d.unreplaced.set(d.unreplaced.get() + 1);
+            }
+        }
         let created = hoist::take_created();
         if !created.is_empty() {
             if let Some(table) = cx.syms.as_mut() {
@@ -1244,6 +1332,17 @@ fn transform(n: &N, cx: &mut Cx) -> N {
             folded
         }
     };
+    // terser `if_break_in_loop` `drop_it`: `self.body = ..transform(compressor)`, with the
+    // loop as the body's parent. The port transforms the body once the loop is rebuilt.
+    if let Data::For { init, cond, step, body } = &out.data {
+        if cx.transform_body.borrow_mut().remove(&body.id()) {
+            let body_m = transform(body, cx);
+            if !Rc::ptr_eq(&body_m, body) {
+                // keep: `self.body = ..`.
+                out = eval::edit(&out, Data::For { init: init.clone(), cond: cond.clone(), step: step.clone(), body: body_m });
+            }
+        }
+    }
     // `index.js` `Compressor.before`: after `optimize`, a scope runs
     // `drop_unused` and descends once more. `use asm` skips `drop_unused`.
     // Flags are copied onto the rebuilt tree: terser mutates in place, so a
@@ -1281,18 +1380,24 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     // rebuild that keeps the id) or left it alone. A block that `tighten_body` reduced to
     // its one statement returns that statement, a different node.
     let same = out.id() == n.id();
-    if was_scope(&n.data) && was_scope(&out.data) && cx.opts.unused && !cx.in_asm() {
+    if was_scope(&n.data) && was_scope(&out.data) && !cx.in_asm() {
         // `drop_unused` edits in place (its rebuilds keep the ids, so the flags); the
         // descend after it walks what is not `SQUEEZED`: what it made, and what an
-        // optimizer replaced (`OPTIMIZED` only).
-        let traced = if trace::on() { Some(trace::code(&out)) } else { None };
-        let dropped = drop_unused::drop_unused_cx(&out, cx.opts.toplevel_vars, cx.opts.toplevel_funcs, cx);
-        if let Some(code) = traced {
-            let after = trace::code(&dropped);
-            let after = if after == code { "=".to_string() } else { after };
-            trace::trace!("drop_unused", t = trace::type_name(&out), code = code, out = after);
-        }
-        follow_rebuilt(cx, &out, &dropped);
+        // optimizer replaced (`OPTIMIZED` only). Without `unused` it returns at once,
+        // and the descend still runs.
+        let dropped = if cx.opts.unused {
+            let traced = if trace::on() { Some(trace::code(&out)) } else { None };
+            let dropped = drop_unused::drop_unused_cx(&out, cx.opts.toplevel_vars, cx.opts.toplevel_funcs, cx);
+            if let Some(code) = traced {
+                let after = trace::code(&dropped);
+                let after = if after == code { "=".to_string() } else { after };
+                trace::trace!("drop_unused", t = trace::type_name(&out), code = code, out = after);
+            }
+            follow_rebuilt(cx, &out, &dropped);
+            dropped
+        } else {
+            Rc::clone(&out)
+        };
         set_parent(cx, &dropped);
         out = map_children(&dropped, cx);
         set_parent(cx, &out);

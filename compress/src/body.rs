@@ -1119,12 +1119,10 @@ fn property_key(prop: &N, cx: &Cx) -> Option<String> {
         let sorted: String = "dgimsuvy".chars().filter(|c| flags.contains(*c)).collect();
         return Some(format!("/{source}/{sorted}"));
     }
+    // `AST_Node.evaluate`: `if (!compressor.option("evaluate")) return this;`, a node, so
+    // the join stops (a literal key too).
     if !cx.opts.evaluate {
-        return match &prop.data {
-            Data::String { value, .. } => Some(value.clone()),
-            Data::Number { value, .. } => Some(crate::eval::js_num_tostring(*value)),
-            _ => None,
-        };
+        return None;
     }
     match crate::eval::eval_lit(prop, cx.syms.as_ref().filter(|_| cx.opts.reduce_vars), &cx.parents)? {
         Lit::Num(v) => Some(crate::eval::js_num_tostring(v)),
@@ -1159,11 +1157,42 @@ fn object_const_expr(n: &N) -> bool {
     }
 }
 
+/// Where terser's `defs` (`join_consecutive_vars`) is in the joined list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DefsAt {
+    Stmt(usize),
+    ForInit(usize),
+}
+
+fn defs_node(out: &[N], at: DefsAt) -> N {
+    match at {
+        DefsAt::Stmt(i) => Rc::clone(&out[i]),
+        DefsAt::ForInit(i) => match &out[i].data {
+            Data::For { init: Some(init), .. } => Rc::clone(init),
+            _ => Rc::clone(&out[i]),
+        },
+    }
+}
+
+/// `defs.definitions = defs.definitions.concat(..)`.
+fn append_to_defs(out: &mut [N], at: DefsAt, list: &[N]) {
+    match at {
+        DefsAt::Stmt(i) => out[i] = append_defs(&out[i], list),
+        DefsAt::ForInit(i) => {
+            let Data::For { init: Some(init), cond, step, body } = &out[i].data else { return };
+            let init = append_defs(init, list);
+            // keep: the `for` holds the `defs` object terser edits.
+            out[i] = eval::edit(&out[i], Data::For { init: Some(init), cond: cond.clone(), step: step.clone(), body: Rc::clone(body) });
+        }
+    }
+}
+
 fn join_consecutive_vars(stmts: &mut Vec<N>, cx: &Cx, st: &mut St) {
     let input = std::mem::take(stmts);
     let mut out: Vec<N> = Vec::with_capacity(input.len());
-    // Index in `out` of terser's `defs`.
-    let mut defs: Option<usize> = None;
+    // Where terser's `defs` is: a statement of `out`, or the `init` of the `for` at that
+    // index once `stat.init = prev` moved it there (later declarations still join it).
+    let mut defs: Option<DefsAt> = None;
     for stat in input {
         let prev_idx = out.len().checked_sub(1);
         match &stat.data {
@@ -1175,16 +1204,15 @@ fn join_consecutive_vars(stmts: &mut Vec<N>, cx: &Cx, st: &mut St) {
                     let p = prev_idx.unwrap();
                     out[p] = append_defs(&out[p], list);
                     st.changed = true;
-                } else if defs.is_some_and(|d| matches!(&out[d].data, Data::Defs { kind: dk, .. } if dk == kind))
+                } else if defs.is_some_and(|d| matches!(&defs_node(&out, d).data, Data::Defs { kind: dk, .. } if dk == kind))
                     && declarations_only(&stat)
                 {
-                    let d = defs.unwrap();
-                    out[d] = append_defs(&out[d], list);
+                    append_to_defs(&mut out, defs.unwrap(), list);
                     st.changed = true;
                 } else {
                     let _ = await_;
                     out.push(Rc::clone(&stat));
-                    defs = Some(out.len() - 1);
+                    defs = Some(DefsAt::Stmt(out.len() - 1));
                 }
             }
             Data::Defs { kind: DefKind::Using, defs: list, await_ } => {
@@ -1237,13 +1265,16 @@ fn join_consecutive_vars(stmts: &mut Vec<N>, cx: &Cx, st: &mut St) {
                         &stat,
                         Data::For { init: Some(new_init), cond: cond.clone(), step: step.clone(), body: Rc::clone(body) },
                     );
+                    // `prev` is `defs` (a `var` reaches `statements` only as `defs`).
+                    if defs == Some(DefsAt::Stmt(p)) {
+                        defs = Some(DefsAt::ForInit(p));
+                    }
                     st.changed = true;
-                } else if defs.is_some_and(|d| matches!(out[d].data, Data::Defs { kind: DefKind::Var, .. }))
+                } else if defs.is_some_and(|d| matches!(defs_node(&out, d).data, Data::Defs { kind: DefKind::Var, .. }))
                     && init.as_ref().is_some_and(|i| matches!(i.data, Data::Defs { kind: DefKind::Var, .. }) && declarations_only(i))
                 {
-                    let d = defs.unwrap();
                     if let Some(Data::Defs { defs: list, .. }) = init.as_ref().map(|i| &i.data) {
-                        out[d] = append_defs(&out[d], list);
+                        append_to_defs(&mut out, defs.unwrap(), list);
                     }
                     // keep: `stat.init = null` (tb 1486).
                     out.push(eval::edit(
@@ -1668,7 +1699,7 @@ fn collect_vardef_refs(n: &N, table: &crate::syms::SymTable, out: &mut std::coll
             if let Some(id) = table.def_of(name) {
                 // `usize::MAX`: the name is not in `def.orig` (a plain copy).
                 out.insert(crate::syms::ptr(name), table.referenced(name).unwrap_or(usize::MAX));
-                orig.insert(crate::syms::ptr(name), table.defs[id].orig_count as usize);
+                orig.insert(crate::syms::ptr(name), table.defs[id].orig_count.saturating_sub(table.defs[id].eliminated.get()) as usize);
             }
         }
         _ => {

@@ -61,7 +61,7 @@ pub struct At<'a> {
     pub in_loop: bool,
     pub reduce_funcs: bool,
     pub in_computed_key: bool,
-    pub top_retain: Option<&'a str>,
+    pub top_retain: Option<&'a crate::TopRetain>,
     /// Gives a copied node the optimizer flags of the node it copies (terser's
     /// copy shares that object, flags and all).
     pub copy_flags: &'a dyn Fn(&N, &N),
@@ -94,6 +94,16 @@ pub fn inline_ref(n: &N, table: &SymTable, at: &At) -> Option<N> {
         )
     };
     let fixed = table.defs[id].fixed.clone()?;
+    // terser `inline.js`: a global `top_retain` keeps its name unless the definition is
+    // single and its value no longer than the name (`is_const_symbol_short_than_init_value`).
+    if let Some(keep) = at.top_retain {
+        let def = &table.defs[id];
+        if def.global && keep.retains(&def.name) && (def.orig_count != 1 || crate::size::size(&fixed) > def.name.len()) {
+            // `def.fixed = false` (`def.single_use = false` is not kept).
+            def.suppress_fixed.set(true);
+            return None;
+        }
+    }
     // terser `inline.js` `dont_inline_lambda_in_loop`.
     if at.in_loop && is_lambda_or_class(&fixed) {
         return None;
@@ -1716,7 +1726,7 @@ fn block_decl(def: &SymbolDef) -> bool {
 
 /// terser `lib/compress/inline.js` `inline_into_symbolref` lambda and class checks.
 fn lambda_inline_ok(table: &SymTable, at: &At, id: usize, fixed: &N, sym: &N) -> bool {
-    if retain_top(at, fixed) {
+    if retain_top(table, at, fixed) {
         return false;
     }
     let (def_scope, escaped, funarg) = {
@@ -1741,10 +1751,11 @@ fn lambda_inline_ok(table: &SymTable, at: &At, id: usize, fixed: &N, sym: &N) ->
     true
 }
 
-fn retain_top(at: &At, func: &N) -> bool {
+/// terser `common.js` `retain_top_func`: `TOP` is on a defun of the toplevel body.
+fn retain_top(table: &SymTable, at: &At, func: &N) -> bool {
     let Some(keep) = at.top_retain else { return false };
     let Data::Func { kind: FuncKind::Decl, name: Some(name), .. } = &func.data else { return false };
-    sym_str(name).as_deref() == Some(keep)
+    table.def_of(name).is_some_and(|id| table.defs[id].global) && sym_str(name).is_some_and(|n| keep.retains(&n))
 }
 
 fn scope_is_inlined(table: &SymTable, func: &N) -> bool {

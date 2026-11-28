@@ -69,6 +69,11 @@ pub struct SymbolDef {
     pub replaced: Cell<u32>,
     /// terser `SymbolDef.orig.length`. A parameter redeclared in the body is more than one.
     pub orig_count: u32,
+    /// terser `def.eliminated` and the negative part of `def.replaced`, from
+    /// `to_assignments` (`hoist_vars`): each hoisted definition is `eliminated++` and
+    /// `replaced--`.
+    pub eliminated: Cell<u32>,
+    pub unreplaced: Cell<u32>,
 }
 
 impl SymbolDef {
@@ -408,6 +413,11 @@ fn walk(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable) {
                 define(table, scopes, 0, name.clone(), n, SymKind::Ref, None, true);
             } else if let Some(id) = resolve(scopes, scope, name) {
                 table.bind_def(n, id);
+            }
+            // terser `node.reference()`: `def.references.push(this)`. `reduce_vars`
+            // (`reset_def`) clears and recounts them.
+            if let Some(id) = table.def_of(n) {
+                table.defs[id].references.push(n.id());
             }
             // scope.js: `sym.scope instanceof AST_Lambda && name == "arguments"` sets
             // `uses_arguments` on that function.
@@ -770,6 +780,8 @@ fn define(
         single_use: SingleUse::No,
         replaced: Cell::new(0),
         orig_count: 1,
+        eliminated: Cell::new(0),
+        unreplaced: Cell::new(0),
     });
     scopes[scope].names.insert(name, id);
     table.bind_def(node, id);
@@ -868,6 +880,8 @@ impl SymTable {
                     single_use: SingleUse::No,
                     replaced: Cell::new(0),
                     orig_count: 0,
+                    eliminated: Cell::new(0),
+                    unreplaced: Cell::new(0),
                 };
                 let scope = def.scope;
                 self.defs.push(def);
@@ -955,10 +969,11 @@ impl SymTable {
             return None;
         }
         let d = &self.defs[self.def_of(name)?];
+        let unreplaced = d.unreplaced.get() as usize;
         if let Some(&(refs, replaced_then)) = self.fresh_refs.borrow().get(&name.id()) {
-            return Some(refs.saturating_sub(d.replaced.get().saturating_sub(replaced_then) as usize));
+            return Some((refs + unreplaced).saturating_sub(d.replaced.get().saturating_sub(replaced_then) as usize));
         }
-        Some(d.ref_count().saturating_sub(d.replaced.get() as usize))
+        Some((d.ref_count() + unreplaced).saturating_sub(d.replaced.get() as usize))
     }
 }
 
@@ -993,12 +1008,16 @@ pub fn retarget_fixed(table: &mut SymTable, old: &N, new_node: &N) {
 thread_local! {
     /// `toplevel.vars`: a global whose reads were all inlined can go.
     static DROP_GLOBALS: Cell<bool> = const { Cell::new(false) };
+    /// `top_retain`: a retained global stays (drop-unused.js `in_use_ids`).
+    static RETAIN: RefCell<Option<crate::TopRetain>> = const { RefCell::new(None) };
 }
 
-pub fn drop_replaced_toplevel(root: &N, table: &SymTable, unused: bool, toplevel_vars: bool) -> N {
+pub fn drop_replaced_toplevel(root: &N, table: &SymTable, unused: bool, toplevel_vars: bool, top_retain: Option<&crate::TopRetain>) -> N {
     DROP_GLOBALS.with(|g| g.set(toplevel_vars));
+    RETAIN.with(|r| *r.borrow_mut() = top_retain.cloned());
     let out = drop_replaced(root, table, unused);
     DROP_GLOBALS.with(|g| g.set(false));
+    RETAIN.with(|r| *r.borrow_mut() = None);
     out
 }
 
@@ -1052,6 +1071,9 @@ fn replaced_decl(def: &N, table: &SymTable) -> bool {
         return false;
     }
     if d.assignments > 0 || d.undeclared || d.exported || d.export_listed || (d.global && !DROP_GLOBALS.with(|g| g.get())) {
+        return false;
+    }
+    if d.global && RETAIN.with(|r| r.borrow().as_ref().is_some_and(|t| t.retains(&d.name))) {
         return false;
     }
     value.as_ref().map(|v| !side_effect(v)).unwrap_or(true)
