@@ -1139,9 +1139,7 @@ fn class_pure(n: &N, table: &SymTable, cx: Option<&crate::Cx>) -> bool {
     let Data::Class { extends, props, .. } = &n.data else { return true };
     // Inside a compress pass, the compressor's `has_side_effects` (`pure_getters`).
     let effects = |e: &N| match cx {
-        // `AST_Class.has_side_effects` for a class value.
-        Some(_) if matches!(e.data, Data::Class { .. }) => !class_pure(e, table, cx),
-        Some(cx) => crate::conditional::has_side_effects(e, cx),
+        Some(cx) => crate::unary::may_side_effect(e, cx),
         None => has_side_effects(e) || reads_undeclared(e, table),
     };
     if extends.as_ref().is_some_and(effects) {
