@@ -29,6 +29,9 @@ struct Tw<'a> {
     /// terser `defs_to_safe_ids`: the `safe_ids` frame a `fixed === null` def was marked in.
     /// Frame index and the frame's generation (`gens`): a write to a popped frame is lost.
     null_safe: HashMap<usize, (usize, u64)>,
+    /// terser `def.fixed === undefined`: reset from an `init` that is `undefined` (a
+    /// parameter, an import) and not written or read since. `fixed` is `None` then.
+    undef: std::collections::HashSet<usize>,
     /// A generation number per `safe` frame, unique over the walk.
     gens: Vec<u64>,
     next_gen: u64,
@@ -46,6 +49,7 @@ pub fn analyze(table: &mut SymTable, root: &N, env: &Env) {
         in_try: 0,
         loop_ids: HashMap::new(),
         null_safe: HashMap::new(),
+        undef: std::collections::HashSet::new(),
         gens: vec![0],
         next_gen: 1,
         parents: Vec::new(),
@@ -460,13 +464,13 @@ fn walk(n: &N, tw: &mut Tw) {
                 || (block && (tw.in_loop != 0 || tw.in_try != 0))
                 ;
             if special {
-                        tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
                         walk(value, tw);
                         tw.parents.pop();
                         return;
                     }
                     if safe_to_assign_value(tw, id, true) {
-                        tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(Rc::clone(value));
+                        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(Rc::clone(value));
                         tw.loop_ids.insert(id, tw.in_loop);
                         mark(tw, id, false);
                         walk(value, tw);
@@ -474,7 +478,7 @@ fn walk(n: &N, tw: &mut Tw) {
                         tw.parents.pop();
                         return;
                     } else {
-                        tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
                     }
                 }
                 walk(value, tw);
@@ -524,6 +528,7 @@ fn walk(n: &N, tw: &mut Tw) {
                     }
                     _ => Rc::clone(right),
                 };
+                tw.undef.remove(&id);
                 tw.table.defs[id].fixed_null = false;
                 tw.table.defs[id].fixed = Some(new_fixed);
                 mark(tw, id, false);
@@ -552,7 +557,7 @@ fn walk(n: &N, tw: &mut Tw) {
                 // `++` on a `const` drops `fixed`. The read stays the name (`reassign_const`).
                 if tw.table.defs[id].is_const {
                     tw.table.defs[id].assignments = tw.table.defs[id].assignments.saturating_add(1);
-                    tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                    tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
                     walk(expr, tw);
                     tw.parents.pop();
                     return;
@@ -572,14 +577,14 @@ fn walk(n: &N, tw: &mut Tw) {
                                 right: span_node(n, Data::Number { value: 1.0, raw: "1".into() }),
                             },
                         );
-                        tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(value);
+                        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(value);
                         mark(tw, id, true);
                         true
                     } else {
                         false
                     }
                 } else {
-                    tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                    tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
                     false
                 }
             } else {
@@ -598,7 +603,7 @@ fn walk(n: &N, tw: &mut Tw) {
         Data::Symbol { kind: SymKind::Catch, .. } => {
             // terser `reduce-vars.js` `AST_SymbolCatch`: a catch binding is not fixed.
             if let Some(id) = def_of(tw, n) {
-                tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
             }
         }
         _ => walk_children(n, tw),
@@ -719,6 +724,7 @@ fn reset_def(tw: &mut Tw, id: usize) {
     // (`orig[0]`) of a function, not of the toplevel.
     let uses_args = tw.table.scope_uses_arguments.get(d.scope).copied().unwrap_or(false);
     let funarg_args = (d.funarg || (d.name == "arguments" && d.is_defun && d.scope != 0)) && uses_args;
+    tw.undef.remove(&id);
     let d = &mut tw.table.defs[id];
     if d.pinned || funarg_args {
         d.fixed = None;
@@ -735,6 +741,9 @@ fn reset_def(tw: &mut Tw, id: usize) {
         } else {
             d.fixed = d.init.clone();
             d.fixed_null = false;
+            if d.fixed.is_none() {
+                tw.undef.insert(id);
+            }
         }
         return;
     } else {
@@ -832,6 +841,10 @@ fn safe_to_assign(tw: &mut Tw, id: usize) -> bool {
 /// name can take it when the write is in the scope that declares the function
 /// (`def.fixed.parent_scope === scope`).
 fn safe_to_assign_value(tw: &mut Tw, id: usize, value_node: bool) -> bool {
+    // `if (def.fixed === undefined) return true;`
+    if tw.undef.contains(&id) {
+        return true;
+    }
     if tw.table.defs[id].fixed_null {
         if let Some((frame, gen)) = tw.null_safe.remove(&id) {
             if let Some(f) = tw.safe.get_mut(frame).filter(|_| tw.gens[frame] == gen) {
@@ -900,7 +913,7 @@ fn on_ref(tw: &mut Tw, id: usize, node: &N) {
     tw.table.defs[id].references.push(node.id());
     let mut fixed_value = None;
     if (tw.table.defs[id].fixed.is_none() && !tw.table.defs[id].fixed_null) || !safe_to_read(tw, id) {
-        tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
         tw.table.defs[id].single_use = SingleUse::No;
     } else if let Some(fixed) = tw.table.defs[id].fixed.clone() {
         fixed_value = Some(Rc::clone(&fixed));
@@ -925,7 +938,7 @@ fn on_ref(tw: &mut Tw, id: usize, node: &N) {
             if matches!(tw.table.defs[id].single_use, SingleUse::Yes) {
                 tw.table.defs[id].single_use = SingleUse::Modified;
             } else {
-                tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
             }
         }
     }
@@ -1304,7 +1317,7 @@ fn suppress(n: &N, tw: &mut Tw) {
     match &n.data {
         Data::Symbol { .. } => {
             if let Some(id) = def_of(tw, n) {
-                tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
                 if matches!(n.data, Data::Symbol { kind: SymKind::Ref, .. }) {
                     tw.table.defs[id].references.push(n.id());
                 }
@@ -1367,7 +1380,7 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         let mut enclosing_defs = Vec::new();
         for id in enclosed {
             let d = &tw.table.defs[id];
-            let fixed_false = d.fixed.is_none() && !d.fixed_null;
+            let fixed_false = d.fixed.is_none() && !d.fixed_null && !tw.undef.contains(&id);
             if fixed_false || id == fname_def || tw.table.fn_of.get(d.scope).copied() != Some(parent_scope) {
                 continue;
             }
@@ -1487,13 +1500,14 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         let Some(&(_, defun_first_read)) = first_read.iter().find(|(k, _)| *k == defun) else { continue };
         for id in defs {
             let d = &mut tw.table.defs[id];
-            if d.fixed.is_none() && !d.fixed_null {
+            if d.fixed.is_none() && !d.fixed_null && !tw.undef.contains(&id) {
                 continue;
             }
             let last_write = last_write.get(&id).copied().unwrap_or(0);
             if defun_first_read < last_write {
                 d.fixed_null = false;
                 d.fixed = None;
+                tw.undef.remove(&id);
             }
         }
     }
@@ -1580,12 +1594,13 @@ fn bind_iife_params(tw: &mut Tw, func: &N) {
         if tw.table.defs[id].orig_count > 1 {
             continue;
         }
-        if tw.table.defs[id].fixed.is_some() {
-            tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+        // `d.fixed === undefined`, else `d.fixed = false`.
+        if !tw.undef.contains(&id) {
+            tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
             continue;
         }
         let value = call_args.get(i).cloned().unwrap_or_else(|| void0(func));
-        tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(value);
+        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(value);
         tw.loop_ids.insert(id, tw.in_loop);
         mark(tw, id, true);
     }
