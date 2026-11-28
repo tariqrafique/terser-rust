@@ -715,7 +715,10 @@ fn reset_def(tw: &mut Tw, id: usize) {
         // terser scope.js defines a `var` with `init` null, so it resets to
         // `fixed === null` and `AST_VarDef` assigns the initializer.
         // A function expression's name a `var` redeclares has the `var`'s `init`.
-        if d.var_decl && (!d.is_defun || d.init.is_none()) {
+        // A function declaration of the same name is `init` whichever comes
+        // first (`def_function`: `if (!def.init || def.init instanceof AST_Defun)`).
+        let defun_init = matches!(d.init.as_ref().map(|i| &i.data), Some(Data::Func { kind: FuncKind::Decl, .. }));
+        if d.var_decl && !defun_init {
             d.fixed = None;
             d.fixed_null = true;
         } else {
