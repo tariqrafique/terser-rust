@@ -1148,7 +1148,10 @@ fn constant_expression(n: &N, cx: &Cx) -> bool {
     let Some(table) = cx.syms.as_ref() else {
         return object_const_expr(n);
     };
-    let scope = cx.parents.iter().rev().find_map(|p| table.scope_of(p)).or(Some(0));
+    // A single-use lambda optimized where it is referenced (`fixed.optimize(compressor)`)
+    // is not on terser's stack: `find_scope()` is the scope of the reference.
+    let skip = usize::from(foreign(cx));
+    let scope = cx.parents.iter().rev().skip(skip).find_map(|p| table.scope_of(p)).or(Some(0));
     crate::reduce_vars::is_constant_expression(n, table, scope)
 }
 
