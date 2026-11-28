@@ -810,15 +810,6 @@ impl<'a> Tokenizer<'a> {
         }
     }
 
-    /// The token's value as the `ast::Tok` holds it.
-    fn ast_string(&self, value: &TokVal) -> String {
-        match value {
-            TokVal::Undef => String::new(),
-            TokVal::Num(n) => js_num_to_string(*n),
-            other => self.val_of(other).unwrap_or("").to_string(),
-        }
-    }
-
     fn fresh_list(&mut self) -> u32 {
         self.lists.push(Vec::new());
         (self.lists.len() - 1) as u32
@@ -836,8 +827,6 @@ impl<'a> Tokenizer<'a> {
     pub fn materialize(&self, idx: usize) -> Tok {
         let t = &self.tokens[idx];
         Tok {
-            ty: t.ty.name(),
-            value: self.ast_string(&t.value),
             line: t.line,
             col: t.col,
             pos: t.pos,
@@ -846,7 +835,6 @@ impl<'a> Tokenizer<'a> {
             comments_id: t.comments_before + 1,
             comments_after: Self::copy_list(&self.lists[t.comments_after as usize]),
             comments_after_id: t.comments_after + 1,
-            quote: t.quote,
         }
     }
 
@@ -2152,6 +2140,15 @@ impl<'a> Tokenizer<'a> {
         if let Some(old) = self.tokens[tok].snap.take() {
             self.stale.push((old, tok));
         }
+    }
+
+    /// The token `tok` is a copy of: the one at its position that made it, else the first.
+    pub fn index_of_tok(&self, tok: &Rc<Tok>) -> Option<usize> {
+        let first = self.index_of_pos(tok.pos)?;
+        let made = (first..self.tokens.len())
+            .take_while(|&i| self.tokens[i].pos == tok.pos)
+            .find(|&i| self.tokens[i].snap.as_ref().is_some_and(|s| Rc::ptr_eq(s, tok)));
+        Some(made.unwrap_or(first))
     }
 
     /// The first token that starts at `pos`.
