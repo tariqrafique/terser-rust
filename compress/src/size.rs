@@ -70,8 +70,7 @@ impl Walk<'_> {
             return size.saturating_add(self.own(value, n));
         }
         self.path.push(Rc::clone(n));
-        let parent = Rc::clone(n);
-        self.children(&parent, &mut size);
+        self.children(n, &mut size);
         self.path.pop();
         size
     }
@@ -124,13 +123,8 @@ impl Walk<'_> {
                     }
                 }
             }
-            _ => {
-                let mut kids = Vec::new();
-                ast::walk_children(n, &mut |c| kids.push(Rc::clone(c)));
-                for c in &kids {
-                    self.add(c, size);
-                }
-            }
+            // The sizes are summed, so the children are sized as the walk meets them.
+            _ => ast::walk_children(n, &mut |c| self.add(c, size)),
         }
     }
 
