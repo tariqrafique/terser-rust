@@ -53,6 +53,11 @@ fn child_env<'a>(env: &Env<'a>, in_loop: bool, in_try: bool) -> Env<'a> {
     }
 }
 
+/// The values of the `value_def` collapses since the last call (`VALUE_DEFS`).
+pub(crate) fn take_value_defs() -> Vec<N> {
+    VALUE_DEFS.with(|m| std::mem::take(&mut *m.borrow_mut()))
+}
+
 /// The candidates moved since the last call (`MOVED_WRITES`).
 pub(crate) fn take_moved_writes() -> Vec<ast::NodeId> {
     MOVED_WRITES.with(|m| std::mem::take(&mut *m.borrow_mut()))
@@ -233,6 +238,9 @@ thread_local! {
     /// Assignments and prefix updates a collapse moved to their use (terser
     /// `clear_flag(candidate, WRITE_ONLY)`); the caller clears their flags.
     static MOVED_WRITES: std::cell::RefCell<Vec<ast::NodeId>> = Default::default();
+    /// The values of `value_def` collapses (terser `value_def.single_use = false`);
+    /// the caller clears their definitions' `single_use`.
+    static VALUE_DEFS: std::cell::RefCell<Vec<N>> = Default::default();
     static PHANTOM: std::cell::RefCell<HashMap<String, usize>> = Default::default();
     /// `let` / `const` names of the enclosing function: terser `get_lhs`
     /// never takes an assignment to one.
@@ -1313,6 +1321,10 @@ fn apply_candidate(
     info.replaced = rw.hit;
     if mode == Mode::Move && matches!(cand.kind, Kind::Assign | Kind::Pre) {
         MOVED_WRITES.with(|m| m.borrow_mut().push(cand.node.id()));
+    }
+    // terser `value_def.single_use = false` after the multi-replacer.
+    if mode == Mode::ValueAll {
+        VALUE_DEFS.with(|m| m.borrow_mut().push(Rc::clone(&cand.value)));
     }
     // terser `remove_candidate` for a funarg: the argument becomes `0`, or the
     // rest parameter's arguments are dropped. A `value_def` collapse counts
