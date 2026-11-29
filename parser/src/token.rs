@@ -2107,10 +2107,15 @@ impl<'a> Tokenizer<'a> {
     }
 
     pub fn next_token_outer(&mut self, force_regexp: Option<String>) -> Result<usize, PErr> {
-        if let Some(src) = force_regexp {
-            return self.read_regexp(src);
+        match force_regexp {
+            Some(src) => self.read_regexp(src),
+            None => self.next_token_plain(),
         }
-        if self.shebang && self.pos == 0 && self.looking_at("#!") {
+    }
+
+    /// terser `next_token()`.
+    pub fn next_token_plain(&mut self) -> Result<usize, PErr> {
+        if self.pos == 0 && self.shebang && self.looking_at("#!") {
             self.start_token();
             self.forward(2)?;
             self.skip_line_comment("comment5");
@@ -2121,7 +2126,7 @@ impl<'a> Tokenizer<'a> {
             let Some(&u) = self.text.get(self.pos) else {
                 return Ok(self.push_token(TT::Eof, TokVal::Undef, false, false));
             };
-            if self.html5_comments && (u == b'<' as u16 || u == b'-' as u16) {
+            if (u == b'<' as u16 || u == b'-' as u16) && self.html5_comments {
                 if self.looking_at("<!--") {
                     self.forward(4)?;
                     self.skip_line_comment("comment3");

@@ -202,7 +202,7 @@ impl<'a> Parser<'a> {
             self.prev = Some(self.token);
         }
         if self.peeked.is_none() {
-            let t = self.tz.next_token_outer(None).map_err(|e| self.perr(e))?;
+            let t = self.tz.next_token_plain().map_err(|e| self.perr(e))?;
             self.peeked = Some(t);
         }
         self.token = self.peeked.take().unwrap();
@@ -217,7 +217,7 @@ impl<'a> Parser<'a> {
 
     fn peek_tok(&mut self) -> Result<usize, ParseError> {
         if self.peeked.is_none() {
-            let t = self.tz.next_token_outer(None).map_err(|e| self.perr(e))?;
+            let t = self.tz.next_token_plain().map_err(|e| self.perr(e))?;
             self.peeked = Some(t);
         }
         Ok(self.peeked.unwrap())
