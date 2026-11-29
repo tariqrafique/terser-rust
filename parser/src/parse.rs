@@ -2912,33 +2912,33 @@ fn is_assignable(n: &N) -> bool {
 
 fn is_assign_op(op: &str) -> bool {
     matches!(
-        op,
-        "=" | "+=" | "-=" | "??=" | "&&=" | "||=" | "/=" | "*=" | "**=" | "%=" | ">>=" | "<<=" | ">>>=" | "|=" | "^=" | "&="
+        op.as_bytes(),
+        b"=" | b"+=" | b"-=" | b"??=" | b"&&=" | b"||=" | b"/=" | b"*=" | b"**=" | b"%=" | b">>=" | b"<<=" | b">>>=" | b"|=" | b"^=" | b"&="
     )
 }
 fn is_unary_prefix(op: &str) -> bool {
-    matches!(op, "typeof" | "void" | "delete" | "--" | "++" | "!" | "~" | "-" | "+")
+    matches!(op.as_bytes(), b"typeof" | b"void" | b"delete" | b"--" | b"++" | b"!" | b"~" | b"-" | b"+")
 }
 fn is_unary_postfix(op: &str) -> bool {
-    matches!(op, "--" | "++")
+    matches!(op.as_bytes(), b"--" | b"++")
 }
 fn prec(op: &str) -> i32 {
     prec_opt(op).unwrap_or(0)
 }
 fn prec_opt(op: &str) -> Option<i32> {
-    Some(match op {
-        "||" => 1,
-        "??" => 2,
-        "&&" => 3,
-        "|" => 4,
-        "^" => 5,
-        "&" => 6,
-        "==" | "===" | "!=" | "!==" => 7,
-        "<" | ">" | "<=" | ">=" | "in" | "instanceof" => 8,
-        ">>" | "<<" | ">>>" => 9,
-        "+" | "-" => 10,
-        "*" | "/" | "%" => 11,
-        "**" => 12,
+    Some(match op.as_bytes() {
+        b"||" => 1,
+        b"??" => 2,
+        b"&&" => 3,
+        b"|" => 4,
+        b"^" => 5,
+        b"&" => 6,
+        b"==" | b"===" | b"!=" | b"!==" => 7,
+        b"<" | b">" | b"<=" | b">=" | b"in" | b"instanceof" => 8,
+        b">>" | b"<<" | b">>>" => 9,
+        b"+" | b"-" => 10,
+        b"*" | b"/" | b"%" => 11,
+        b"**" => 12,
         _ => return None,
     })
 }

@@ -483,37 +483,37 @@ fn is_nl(ch: &JsCh) -> bool {
 }
 fn is_keyword(w: &str) -> bool {
     matches!(
-        w,
-        "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default"
-            | "delete" | "do" | "else" | "export" | "extends" | "finally" | "for" | "function"
-            | "if" | "in" | "instanceof" | "let" | "new" | "return" | "switch" | "throw" | "try"
-            | "typeof" | "var" | "void" | "while" | "with"
+        w.as_bytes(),
+        b"break" | b"case" | b"catch" | b"class" | b"const" | b"continue" | b"debugger" | b"default"
+            | b"delete" | b"do" | b"else" | b"export" | b"extends" | b"finally" | b"for" | b"function"
+            | b"if" | b"in" | b"instanceof" | b"let" | b"new" | b"return" | b"switch" | b"throw" | b"try"
+            | b"typeof" | b"var" | b"void" | b"while" | b"with"
     )
 }
 fn is_keyword_atom(w: &str) -> bool {
-    matches!(w, "false" | "null" | "true")
+    matches!(w.as_bytes(), b"false" | b"null" | b"true")
 }
 pub fn is_reserved(w: &str) -> bool {
     is_keyword(w) || is_keyword_atom(w) || matches!(w, "enum" | "import" | "super" | "this")
 }
 fn is_kw_before_expr(w: &str) -> bool {
-    matches!(w, "return" | "new" | "delete" | "throw" | "else" | "case" | "yield" | "await")
+    matches!(w.as_bytes(), b"return" | b"new" | b"delete" | b"throw" | b"else" | b"case" | b"yield" | b"await")
 }
 fn is_operator_word(w: &str) -> bool {
     matches!(
-        w,
-        "in" | "instanceof" | "typeof" | "new" | "void" | "delete" | "++" | "--" | "+" | "-"
-            | "!" | "~" | "&" | "|" | "^" | "*" | "**" | "/" | "%" | ">>" | "<<" | ">>>" | "<"
-            | ">" | "<=" | ">=" | "==" | "===" | "!=" | "!==" | "?" | "=" | "+=" | "-=" | "||="
-            | "&&=" | "??=" | "/=" | "*=" | "**=" | "%=" | ">>=" | "<<=" | ">>>=" | "|=" | "^="
-            | "&=" | "&&" | "??" | "||"
+        w.as_bytes(),
+        b"in" | b"instanceof" | b"typeof" | b"new" | b"void" | b"delete" | b"++" | b"--" | b"+" | b"-"
+            | b"!" | b"~" | b"&" | b"|" | b"^" | b"*" | b"**" | b"/" | b"%" | b">>" | b"<<" | b">>>" | b"<"
+            | b">" | b"<=" | b">=" | b"==" | b"===" | b"!=" | b"!==" | b"?" | b"=" | b"+=" | b"-=" | b"||="
+            | b"&&=" | b"??=" | b"/=" | b"*=" | b"**=" | b"%=" | b">>=" | b"<<=" | b">>>=" | b"|=" | b"^="
+            | b"&=" | b"&&" | b"??" | b"||"
     )
 }
 fn is_unary_postfix(w: &str) -> bool {
-    matches!(w, "--" | "++")
+    matches!(w.as_bytes(), b"--" | b"++")
 }
 fn is_punc_before_expr(w: &str) -> bool {
-    matches!(w, "[" | "{" | "(" | "," | ";" | ":")
+    matches!(w.as_bytes(), b"[" | b"{" | b"(" | b"," | b";" | b":")
 }
 
 /// terser's token `type`.
@@ -1990,6 +1990,7 @@ impl<'a> Tokenizer<'a> {
         Ok(self.push_token(TT::Punc, TokVal::Static("."), false, true))
     }
 
+    #[inline(always)]
     fn word_token(&mut self, word: Result<(usize, usize), String>) -> usize {
         if !self.prev_was_dot {
             let mut buf = [0u8; 10];
@@ -2033,8 +2034,22 @@ impl<'a> Tokenizer<'a> {
     }
 
     fn read_word(&mut self) -> Result<usize, PErr> {
-        let word = self.read_name_range()?;
-        Ok(self.word_token(word))
+        // The plain case of `read_name_range`, here so that the token is made in one go.
+        let start = self.pos;
+        let text = &self.text;
+        if start < text.len() && is_ascii_id_start(text[start]) {
+            let mut end = start + 1;
+            while end < text.len() && is_ascii_id_char(text[end]) {
+                end += 1;
+            }
+            if end >= text.len() || (text[end] < 0x80 && text[end] != b'\\' as u16) {
+                self.pos = end;
+                self.col += (end - start) as u32;
+                return Ok(self.word_token(Ok((start, end))));
+            }
+        }
+        let name = self.read_name_hard()?;
+        Ok(self.word_token(Err(name)))
     }
 
     fn read_private_word(&mut self) -> Result<usize, PErr> {
