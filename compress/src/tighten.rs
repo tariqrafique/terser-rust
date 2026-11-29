@@ -535,6 +535,12 @@ pub(crate) fn set_lexical_targets(set: HashSet<usize>) {
     LEXICAL_TARGETS.with(|d| *d.borrow_mut() = set);
 }
 
+/// terser `is_lhs_read_only` of a symbol: the name of an enclosing function expression, or a
+/// definition one started (`function f(f) {}` inlined, the `f` is still read-only).
+fn lambda_target(n: &N, name: &str) -> bool {
+    LAMBDAS.with(|l| l.borrow().contains(name)) || on_demand(|f| crate::body::demand_lambda_name(n, &f.table)).unwrap_or(false)
+}
+
 fn lexical_target(n: &N) -> bool {
     if let Some(v) = on_demand(|f| crate::body::demand_lexical_target(n, &f.table)) {
         return v;
@@ -1127,7 +1133,7 @@ fn extract_candidates(n: &N, env: &Env<'_>, block_names: &BlockNames) -> Vec<Can
                         let injected = env.block_only && INJECTED.with(|i| i.borrow().contains_key(name));
                         // terser `get_lhs` takes any declared symbol (a free one has
                         // side effects and is skipped).
-                        let read_only = LAMBDAS.with(|l| l.borrow().contains(name));
+                        let read_only = lambda_target(left, name);
                         if !lexical_by_name(left, name, block_names) && !read_only && !lexical_target(left) && (env.locals.contains(name) || is_declared(left, name, env.declared) || injected) {
                             out.push(Cand {
                                 path: path.clone(),
@@ -1270,7 +1276,7 @@ fn extract_candidates(n: &N, env: &Env<'_>, block_names: &BlockNames) -> Vec<Can
                     // terser `get_lhs` takes the operand unless it is a `let` / `const`;
                     // an undeclared one has side effects and is skipped.
                     let injected = env.block_only && INJECTED.with(|i| i.borrow().contains_key(name));
-                    let read_only = LAMBDAS.with(|l| l.borrow().contains(name));
+                    let read_only = lambda_target(expr, name);
                     if !lexical_by_name(expr, name, block_names) && !read_only && !lexical_target(expr) && (env.locals.contains(name) || is_declared(expr, name, env.declared) || injected) {
                         out.push(Cand {
                             path: path.clone(),

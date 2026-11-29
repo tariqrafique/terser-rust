@@ -1524,8 +1524,13 @@ pub(crate) fn demand_declared_ref(n: &N, table: &crate::syms::SymTable, unsafe_o
 /// outside nested functions and classes: (`REFERENCED`, `ORIG`).
 pub(crate) fn demand_vardef(name: &N, table: &crate::syms::SymTable, lambda_def: Option<usize>) -> Option<(usize, usize)> {
     let id = table.def_of(name)?;
-    let referenced = if lambda_def == Some(id) { usize::MAX - 1 } else { table.referenced(name).unwrap_or(usize::MAX) };
+    let referenced = if lambda_def == Some(id) || table.defs[id].lambda_name { usize::MAX - 1 } else { table.referenced(name).unwrap_or(usize::MAX) };
     Some((referenced, table.defs[id].orig_count.saturating_sub(table.defs[id].eliminated.get()) as usize))
+}
+
+/// terser `is_lhs_read_only`: the symbol's definition starts with a function expression's name.
+pub(crate) fn demand_lambda_name(n: &N, table: &crate::syms::SymTable) -> bool {
+    table.def_of(n).is_some_and(|id| table.defs[id].lambda_name)
 }
 
 /// `collect_spread_refs` for the operand of one spread.
@@ -1932,8 +1937,10 @@ fn collect_vardef_refs(n: &N, table: &crate::syms::SymTable, out: &mut ast::fx::
         Data::Func { .. } | Data::Class { .. } => {}
         Data::VarDef { name, .. } => {
             if let Some(id) = table.def_of(name) {
-                // `usize::MAX`: the name is not in `def.orig` (a plain copy).
-                out.insert(crate::syms::ptr(name), table.referenced(name).unwrap_or(usize::MAX));
+                // `usize::MAX`: the name is not in `def.orig` (a plain copy); `usize::MAX - 1`: a
+                // function expression's name redeclared (`is_lhs_read_only`).
+                let referenced = if table.defs[id].lambda_name { usize::MAX - 1 } else { table.referenced(name).unwrap_or(usize::MAX) };
+                out.insert(crate::syms::ptr(name), referenced);
                 orig.insert(crate::syms::ptr(name), table.defs[id].orig_count.saturating_sub(table.defs[id].eliminated.get()) as usize);
             }
         }

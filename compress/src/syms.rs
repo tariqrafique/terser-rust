@@ -25,6 +25,9 @@ pub struct SymbolDef {
     pub funarg: bool,
     pub is_const: bool,
     pub is_defun: bool,
+    /// `def.orig[0] instanceof AST_SymbolLambda`: a function expression's own name defined
+    /// the name first, whatever redeclared it since (`function f(f) {}`, `var f`).
+    pub lambda_name: bool,
     /// Scope is pinned by direct `eval` or `with`.
     pub pinned: bool,
     pub fn_scope: usize,
@@ -619,6 +622,7 @@ fn moved_def(d: &SymbolDef, scope: usize, fn_scope: usize) -> SymbolDef {
         funarg: d.funarg,
         is_const: d.is_const,
         is_defun: d.is_defun,
+        lambda_name: d.lambda_name,
         pinned: d.pinned,
         fn_scope,
         scope,
@@ -1574,6 +1578,7 @@ fn define_id(
         funarg: kind == SymKind::Funarg,
         is_const: kind == SymKind::Const,
         is_defun: kind == SymKind::Defun,
+        lambda_name: kind == SymKind::Defun && init.as_ref().is_some_and(|i| matches!(i.data, Data::Func { kind: ast::FuncKind::Expr, .. })),
         pinned,
         fn_scope,
         scope,
@@ -1714,6 +1719,7 @@ impl SymTable {
                     funarg: false,
                     is_const: o.is_const,
                     is_defun: false,
+                    lambda_name: false,
                     pinned: o.pinned,
                     fn_scope: o.fn_scope,
                     scope: o.scope,
@@ -1877,12 +1883,47 @@ thread_local! {
     static DROP_GLOBALS: Cell<bool> = const { Cell::new(false) };
     /// `top_retain`: a retained global stays (drop-unused.js `in_use_ids`).
     static RETAIN: RefCell<Option<crate::TopRetain>> = const { RefCell::new(None) };
+    /// The tree being dropped from and, once a candidate asks, the definitions and (for a
+    /// read the table does not know) names it still reads.
+    static LIVE: RefCell<Option<(N, Option<(HashSet<usize>, HashSet<String>)>)>> = const { RefCell::new(None) };
+}
+
+/// A read in the tree of definition `id` (or, unbound, of that name): what is left of a
+/// reference that `replaced` counted may be a copy the table does not hold.
+fn still_read(table: &SymTable, id: usize, name: &str) -> bool {
+    LIVE.with(|l| {
+        let mut l = l.borrow_mut();
+        let Some((root, found)) = l.as_mut() else { return false };
+        let (ids, names) = found.get_or_insert_with(|| {
+            fn walk(n: &N, table: &SymTable, ids: &mut HashSet<usize>, names: &mut HashSet<String>) {
+                if let Data::Symbol { kind: SymKind::Ref, name, .. } = &n.data {
+                    match table.def_of(n) {
+                        Some(id) => {
+                            ids.insert(id);
+                        }
+                        None => {
+                            names.insert(name.clone());
+                        }
+                    }
+                    return;
+                }
+                ast::walk_children(n, &mut |c| walk(c, table, ids, names));
+            }
+            let mut ids = HashSet::default();
+            let mut names = HashSet::default();
+            walk(root, table, &mut ids, &mut names);
+            (ids, names)
+        });
+        ids.contains(&id) || names.contains(name)
+    })
 }
 
 pub fn drop_replaced_toplevel(root: &N, table: &SymTable, unused: bool, toplevel_vars: bool, top_retain: Option<&crate::TopRetain>) -> N {
     DROP_GLOBALS.with(|g| g.set(toplevel_vars));
     RETAIN.with(|r| *r.borrow_mut() = top_retain.cloned());
+    LIVE.with(|l| *l.borrow_mut() = Some((Rc::clone(root), None)));
     let out = drop_replaced(root, table, unused);
+    LIVE.with(|l| *l.borrow_mut() = None);
     DROP_GLOBALS.with(|g| g.set(false));
     RETAIN.with(|r| *r.borrow_mut() = None);
     out
@@ -1943,7 +1984,10 @@ fn replaced_decl(def: &N, table: &SymTable) -> bool {
     if d.global && RETAIN.with(|r| r.borrow().as_ref().is_some_and(|t| t.retains(&d.name))) {
         return false;
     }
-    value.as_ref().map(|v| !side_effect(v)).unwrap_or(true)
+    if !value.as_ref().map(|v| !side_effect(v)).unwrap_or(true) {
+        return false;
+    }
+    !still_read(table, id, &d.name)
 }
 
 fn side_effect(n: &N) -> bool {
