@@ -41,6 +41,7 @@ fn drop_unused_in(root: &N, toplevel_vars: bool, toplevel_funcs: bool, strict: b
     // a trigger, drops the unread name of a function expression of this scope and of a
     // class expression anywhere, and no more: without any of these it changes nothing.
     let quiet = matches!(root.data, Data::Func { .. })
+        && table.noted
         && !table.rewrite_triggers
         && !table.named_class
         && !table.own_named_fn

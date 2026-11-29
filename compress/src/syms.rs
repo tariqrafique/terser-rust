@@ -283,6 +283,9 @@ pub struct SymTable {
     /// already: the one place where a walk reads what an earlier walk of the same nodes
     /// (a subtree that is in the tree twice) left, so not a table to keep.
     late_class: bool,
+    /// The bind noted what `bind_defs` notes for drop_unused (not under `ie8`): the fields
+    /// below, `rewrite_triggers`, and `write_sites` / `droppable` of the definitions.
+    pub noted: bool,
     /// `bind_defs` only: a class expression with a name, anywhere under the root; under a
     /// root function, a function expression with a name in its own scope (not in a function
     /// below it). drop_unused drops such a name when nothing reads it.
@@ -755,6 +758,7 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         free: Vec::new(),
         record_free: false,
         late_class: false,
+        noted: false,
         named_class: false,
         own_named_fn: false,
         use_kept: false,
@@ -766,7 +770,8 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         fresh_ref_nodes: RefCell::new(ast::IdSet::default()),
     };
     table.use_kept = USE_KEPT.with(|k| k.get()) && LITE.with(|l| l.get());
-    table.record_free = LITE.with(|l| l.get()) && matches!(root.data, Data::Func { .. });
+    table.noted = LITE.with(|l| l.get());
+    table.record_free = table.noted && matches!(root.data, Data::Func { .. });
     table.bind_scope(root, 0);
     if let Data::Toplevel { body } = &root.data {
         hoist(body, 0, &mut scopes, &mut table);
