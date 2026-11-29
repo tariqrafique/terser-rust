@@ -50,9 +50,6 @@ fn drop_unused_in(root: &N, toplevel_vars: bool, toplevel_funcs: bool, strict: b
     let saved_dirty = BLOCK_DIRTY.with(|d| d.replace(0));
     let out = scope(root, &table, toplevel_vars, toplevel_funcs, cx);
     QUIET.with(|q| q.set(saved_quiet));
-    if Rc::ptr_eq(&out, root) && matches!(root.data, Data::Func { .. }) {
-        mark_settled(root);
-    }
     NESTED.with(|d| d.set(saved));
     ROOT.with(|r| r.set(saved_root));
     BLOCK_DEFS.with(|b| *b.borrow_mut() = saved_defs);
@@ -133,23 +130,8 @@ thread_local! {
     static LAST_IN_USE: std::cell::RefCell<InUse> = std::cell::RefCell::new(InUse::default());
 }
 
-thread_local! {
-    /// The functions (by pointer, kept alive) whose body the scope walk left as it was, as
-    /// the root of a run or below one. Until the options change (`set_keep`).
-    static SETTLED: std::cell::RefCell<HashMap<usize, N>> = std::cell::RefCell::new(HashMap::default());
-}
-
-fn is_settled(n: &N) -> bool {
-    SETTLED.with(|s| s.borrow().contains_key(&ptr(n)))
-}
-
-fn mark_settled(n: &N) {
-    SETTLED.with(|s| s.borrow_mut().insert(ptr(n), Rc::clone(n)));
-}
-
 /// Forget what the last pass's runs learned about its tree.
 pub(crate) fn clear_caches() {
-    SETTLED.with(|s| s.borrow_mut().clear());
     syms::clear_kept();
 }
 
@@ -236,18 +218,15 @@ fn scope_node(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Op
             if !is_root {
                 NESTED.with(|d| d.set(d.get() + 1));
             }
-            // Below another scope's function the walk only drops class names, by the
-            // class's own names: what it left alone once it leaves alone again.
-            let settled = if is_root { QUIET.with(|q| q.get()) } else { is_settled(n) };
+            // Below another scope's function the walk only drops the names of class
+            // expressions: none without one (the function's bind noted them).
+            let settled = if is_root { QUIET.with(|q| q.get()) } else { syms::kept_without_named_class(n) };
             let dirty = BLOCK_DIRTY.with(|d| d.get());
             let mapped = if settled && !cfg!(debug_assertions) { None } else { map_same(original, |s| scope(s, table, true, true, cx)) };
-            debug_assert!(!(settled && mapped.is_some()), "drop_unused: the scope walk changed a settled function");
+            debug_assert!(!(settled && mapped.is_some()), "drop_unused: the scope walk changed a function it was to leave alone");
             debug_assert!(!(settled && is_root && BLOCK_DIRTY.with(|d| d.get()) != dirty), "drop_unused: a block pass in a quiet function");
             if !is_root {
                 NESTED.with(|d| d.set(d.get() - 1));
-                if mapped.is_none() && !settled {
-                    mark_settled(n);
-                }
             }
             // drop-unused.js: an `AST_Function` name nothing reads is removed
             // (`keep_fnames` off), when the function sits in this scope.
@@ -911,7 +890,11 @@ fn assign_as_unused<'a>(n: &'a N, table: &SymTable, u: &Use) -> Option<&'a N> {
 
 /// `self.variables.get(name) === def`. An undeclared global is in `globals`, not `variables`.
 fn owned(table: &SymTable, u: &Use, n: &N, scope_id: Option<usize>) -> Option<usize> {
-    let id = def_id(table, n)?;
+    owned_def(table, u, def_id(table, n)?, scope_id)
+}
+
+/// [`owned`] for definition `id`.
+fn owned_def(table: &SymTable, u: &Use, id: usize, scope_id: Option<usize>) -> Option<usize> {
     if table.defs[id].undeclared {
         return None;
     }
@@ -1497,8 +1480,10 @@ fn rewrite_node(n: &N, table: &SymTable, u: &Use, scope_id: Option<usize>, drop_
         // descended. A parameter default or a class part is an expression in it.
         Data::Func { .. } | Data::Class { .. } => {
             // In a nested scope only a write of one of this scope's names is rewritten, and
-            // a sequence cut short: a function its bind shows to have neither stays.
-            let quiet = matches!(n.data, Data::Func { .. }) && syms::writes_nothing_outside(n);
+            // a sequence cut short: a function stays when its bind noted no such sequence
+            // and none of the names it writes is this scope's.
+            let quiet = matches!(n.data, Data::Func { .. })
+                && syms::kept_writes(n, |writes| !writes.iter().any(|w| table.def_of_id(*w).is_some_and(|id| owned_def(table, u, id, scope_id).is_some()))).unwrap_or(false);
             if quiet && !cfg!(debug_assertions) {
                 return Some(Rc::clone(n));
             }

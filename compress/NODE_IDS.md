@@ -63,7 +63,7 @@ pub struct Node { id: NodeId /* private */, pub start: Option<Tok>, pub end: Opt
   - `tighten`'s `sites`
   - unary's `active`
   - the `reduce_vars` `Tw` maps
-- **Content caches stay on pointers.** This is `Cx.scope_cache` / `cached_names`. With id keys, a rebuilt scope would get stale name sets.
+- **Content caches stay on pointers.** This is `Cx.scope_cache` / `cached_names`. With id keys, a rebuilt scope would get stale name sets. The same holds for the bind `drop_unused` keeps of each function within a pass (`syms.rs` `Kept`, copied into the bind of an enclosing scope): it holds the node, so the address cannot be reused.
 - **Spans.** Comments print from `start`, so a span change is an output change.
   - `rebuild` uses the node's own span.
   - Convert a site to `rebuild` only when its span argument already is the node being edited. Flag every other site for review.
