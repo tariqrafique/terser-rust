@@ -13,6 +13,10 @@ Sources: terser cloned at tag `v5.51.4` (`bd270d0`) into `oracle/.cache/terser` 
 - `test/mocha` as byte cases: 2508 unique replayable records. The port passes 2475. 4 more are probe artifacts, 1 is multi-file input (unsupported), and the 28 left fail for real (list in [Mocha probe failures](#mocha-probe-failures)). The 29 `sourceMap` records only compared `code`, so their maps are untested.
 - Coverage outside mocha is larger: `test/compress.js` `reminify` runs 9 option sets over the 1307 cases with `expect_stdout`. That is about 9,100 new byte cases for sets the board does not run.
 
+## Known output differences
+
+- `compress.ie8`: `drop_unused` leaves unused definitions in place. `function f(){var a=g(); return 2}` with `{"compress":{"ie8":true}}` gives `function f(){var n=g();return 2}`; terser gives `function f(){g();return 2}`. Under `ie8` the scope bind takes no notes, so pass 3's idle test always holds (`compress/src/syms.rs`). No board case covers it.
+
 ## Feature table
 
 Status: **ported** (matches terser on the boards or in the probes), **partial**, **missing**, **N/A** (a JS-only mechanism with no Rust counterpart), **out of scope** (ESTree).
