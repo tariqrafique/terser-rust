@@ -57,6 +57,7 @@ const OPTS = {
     E: { compress: false, mangle: false, parse: { bare_returns: true } },
     F: { compress: false, mangle: false, parse: { html5_comments: false, shebang: false } },
     G: { compress: false, mangle: false, module: true, parse: { bare_returns: true } },
+    H: { compress: false, mangle: false, parse: { strict: true } },
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -295,7 +296,7 @@ if (!files.length && single === null) {
             for (let r = 0; r < rounds && m != null; r++) m = mutate(m);
             if (m == null || m === s) continue;
             const before = cases.length;
-            add(m, "mutant", SETS.length > 1 ? ["A", "B"].filter((x) => SETS.includes(x)) : SETS);
+            add(m, "mutant", SETS);
             if (cases.length > before) made++;
         }
     }

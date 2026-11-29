@@ -213,6 +213,9 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     let section_module = |section: &str| resolved.get(section).and_then(Value::as_object).is_some_and(|m| m.get("module").is_some_and(truthy));
     if !compress_on && mangle_on(opts) {
         scope::check_early_errors(&ast, section_module("mangle")).map_err(scope_error)?;
+    } else if compress_on && ast::take_early_check() {
+        // A sign in the parse: the check is made before the compressor reads the tree.
+        scope::check_early_errors(&ast, section_module("compress")).map_err(scope_error)?;
     }
     let mut props = if mangle_on(opts) { prop_options(&resolved) } else { None };
     if let Some(props) = props.as_mut() {

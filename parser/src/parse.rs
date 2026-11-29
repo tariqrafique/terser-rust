@@ -20,18 +20,20 @@ pub struct ParseError {
 }
 
 /// terser `parse(text, options)` options that the port reads. `expression`,
-/// `strict`, `toplevel` and `spidermonkey` are not ported.
+/// `toplevel` and `spidermonkey` are not ported.
 #[derive(Clone, Debug)]
 pub struct ParseOptions {
     pub bare_returns: bool,
     pub html5_comments: bool,
     pub module: bool,
     pub shebang: bool,
+    /// No automatic semicolon insertion, and no trailing comma in an array or an object.
+    pub strict: bool,
 }
 
 impl Default for ParseOptions {
     fn default() -> Self {
-        Self { bare_returns: false, html5_comments: true, module: false, shebang: true }
+        Self { bare_returns: false, html5_comments: true, module: false, shebang: true, strict: false }
     }
 }
 
@@ -56,6 +58,7 @@ impl ParseOptions {
         o.html5_comments = flag("html5_comments", o.html5_comments);
         o.module = flag("module", o.module);
         o.shebang = flag("shebang", o.shebang);
+        o.strict = flag("strict", o.strict);
         o
     }
 
@@ -79,6 +82,9 @@ pub fn parse(src: &str) -> Result<N, ParseError> {
 pub fn parse_with(src: &str, opts: &ParseOptions) -> Result<N, ParseError> {
     let mut p = Parser::new(src, opts);
     let top = p.parse_toplevel()?;
+    if let Some(err) = p.deferred.take() {
+        return Err(err);
+    }
     Ok(p.finish(top))
 }
 
@@ -111,6 +117,9 @@ struct Parser<'a> {
     /// The first token of the toplevel statement being read: an `import` or `export` elsewhere
     /// is an error of the scope pass.
     top_stmt: usize,
+    /// An error terser throws after the parse, when it prints (or reads) what the parse made:
+    /// it is the result of the parse unless the parse fails.
+    deferred: Option<ParseError>,
     /// The next `statement` is the body of `do`, `while` or `with`: terser calls the function
     /// without its token wrapper there (the name `statement` inside its own body is the inner
     /// function), so an `export` there keeps the start `export_statement` gave it.
@@ -127,6 +136,7 @@ struct Parser<'a> {
     comments_moved: bool,
     module: bool,
     bare_returns: bool,
+    strict: bool,
 }
 
 #[derive(Clone)]
@@ -178,6 +188,7 @@ impl<'a> Parser<'a> {
             tz: Tokenizer::new(src, opts.html5_comments, opts.shebang),
             module: opts.module,
             bare_returns: opts.bare_returns,
+            strict: opts.strict,
             token: 0,
             cur: TT::Eof,
             cur_static: None,
@@ -191,6 +202,7 @@ impl<'a> Parser<'a> {
             in_loop: 0,
             in_class: false,
             top_stmt: usize::MAX,
+            deferred: None,
             body_unwrapped: false,
             static_labels: usize::MAX,
             arrows_ok: true,
@@ -336,7 +348,7 @@ impl<'a> Parser<'a> {
     }
 
     fn can_asi(&self) -> bool {
-        self.is(TT::Eof, None) || self.is(TT::Punc, Some("}")) || self.tz.has_newline_before(self.token)
+        !self.strict && (self.is(TT::Eof, None) || self.is(TT::Punc, Some("}")) || self.tz.has_newline_before(self.token))
     }
     fn semicolon(&mut self, optional: bool) -> Result<(), ParseError> {
         if self.is(TT::Punc, Some(";")) {
@@ -832,6 +844,8 @@ impl<'a> Parser<'a> {
         let label = self.symbol(SymKind::Label)?;
         let name = match &label.data {
             Data::Symbol { name, .. } => name.clone(),
+            Data::This => "this".to_string(),
+            Data::Super => "super".to_string(),
             _ => String::new(),
         };
         if name == "await" && self.in_async == self.in_function && self.in_function != 0 {
@@ -844,6 +858,10 @@ impl<'a> Parser<'a> {
         self.labels.push(LabelFrame { name: name.clone(), continues: Vec::new() });
         let body = self.statement(false, false, false)?;
         let frame = self.labels.pop().unwrap();
+        if !is_iteration(&body) && matches!(label.data, Data::This | Data::Super) {
+            // `label.references.forEach`: `AST_This` and `AST_Super` have no `references`.
+            return Err(thrown("TypeError", "Cannot read properties of undefined (reading 'forEach')"));
+        }
         if !is_iteration(&body) {
             if let Some(tok) = frame.continues.first().copied() {
                 return Err(self.at_own(
@@ -861,6 +879,8 @@ impl<'a> Parser<'a> {
             let node = self.symbol(SymKind::LabelRef)?;
             let lname = match &node.data {
                 Data::Symbol { name, .. } => name.clone(),
+                Data::This => "this".to_string(),
+                Data::Super => "super".to_string(),
                 _ => String::new(),
             };
             if let Some(at) = self.labels.iter().rposition(|l| l.name == lname) {
@@ -1182,7 +1202,12 @@ impl<'a> Parser<'a> {
         }
         let in_stmt = kind == FuncKind::Decl;
         let name = if self.is(TT::Name, None) {
-            Some(self.symbol(if in_stmt { SymKind::Defun } else { SymKind::Lambda })?)
+            let name = self.symbol(if in_stmt { SymKind::Defun } else { SymKind::Lambda })?;
+            // `!(name instanceof AST_SymbolDeclaration)`: `this` and `super` make other nodes.
+            if matches!(name.data, Data::This | Data::Super) {
+                return Err(self.unexpected(self.prev.unwrap_or(self.token)));
+            }
+            Some(name)
         } else {
             None
         };
@@ -1583,7 +1608,7 @@ impl<'a> Parser<'a> {
     }
 
     fn symbol(&mut self, kind: SymKind) -> Result<N, ParseError> {
-        if !self.is(TT::Name, None) && !self.is(TT::PrivateName, None) {
+        if !self.is(TT::Name, None) {
             return Err(self.croak("Name expected"));
         }
         let name = self.sval();
@@ -2210,7 +2235,7 @@ impl<'a> Parser<'a> {
     fn array_lit(&mut self) -> Result<N, ParseError> {
         let start = self.token;
         self.expect_punc("[")?;
-        let elements = self.expr_list("]", true, true)?;
+        let elements = self.expr_list("]", !self.strict, true)?;
         Ok(self.mk(Data::Array { elements }, start, self.prev.unwrap_or(start)))
     }
 
@@ -2226,7 +2251,7 @@ impl<'a> Parser<'a> {
             } else {
                 self.expect_punc(",")?;
             }
-            if self.is(TT::Punc, Some("}")) {
+            if !self.strict && self.is(TT::Punc, Some("}")) {
                 // allow trailing comma
                 break;
             }
@@ -2276,7 +2301,11 @@ impl<'a> Parser<'a> {
             let (key, _) = match prop_name {
                 PName::Name { name, quote, .. } => (Key::Static { name, quote }, ()),
                 PName::Computed(expr) => (Key::Computed(expr), ()),
-                PName::Star => return Err(self.unexpected(self.token)),
+                // A `null` key (`{*a}`): printing it throws.
+                PName::Star => {
+                    self.defer_null_name();
+                    (Key::Static { name: "null".into(), quote: None }, ())
+                }
             };
             let prop = self.mk(
                 Data::Prop { method: None, key, value, static_: false, private: false, generator: false, async_: false },
@@ -2317,6 +2346,8 @@ impl<'a> Parser<'a> {
     fn object_or_class_property(&mut self, name: PName, start: usize, is_class: bool) -> Result<(Option<N>, PName), ParseError> {
         let name_is = |n: &PName, s: &str| matches!(n, PName::Name { name, .. } if name == s);
         let mut name = name;
+        // The name the caller read: a shorthand property keeps it, not the name of a later token.
+        let mut first_name: Option<PName> = None;
         let mut is_private = self.prev.is_some_and(|p| self.tz.kind(p) == TT::PrivateName);
         let mut is_async = false;
         let mut is_static = false;
@@ -2338,19 +2369,23 @@ impl<'a> Parser<'a> {
                 return Ok((Some(self.mk(Data::StaticBlock { body }, block_start, end)), name));
             }
             is_static = true;
-            name = self.as_property_name()?;
+            let next = self.as_property_name()?;
+            first_name.get_or_insert(std::mem::replace(&mut name, next));
         }
         if name_is(&name, "async") && self.not_method_start(is_private) {
             is_async = true;
-            name = self.as_property_name()?;
+            let next = self.as_property_name()?;
+            first_name.get_or_insert(std::mem::replace(&mut name, next));
         }
         if self.prev.is_some_and(|p| self.tz.kind(p) == TT::Operator && self.tz.val_is(p, "*")) {
             is_generator = true;
-            name = self.as_property_name()?;
+            let next = self.as_property_name()?;
+            first_name.get_or_insert(std::mem::replace(&mut name, next));
         }
         if (name_is(&name, "get") || name_is(&name, "set")) && self.not_method_start(is_private) {
             accessor = Some(if name_is(&name, "get") { MethodKind::Get } else { MethodKind::Set });
-            name = self.as_property_name()?;
+            let next = self.as_property_name()?;
+            first_name.get_or_insert(std::mem::replace(&mut name, next));
         }
         if !is_private && self.prev.is_some_and(|p| self.tz.kind(p) == TT::PrivateName) {
             is_private = true;
@@ -2427,7 +2462,7 @@ impl<'a> Parser<'a> {
             }
             return Ok((None, PName::Star));
         }
-        Ok((None, name))
+        Ok((None, first_name.unwrap_or(name)))
     }
 
     /// terser `class_`, after the `class` keyword.
@@ -2697,6 +2732,10 @@ impl<'a> Parser<'a> {
             let value = self.sval();
             let end = self.tz.template_end(self.token);
             let units = self.tz.units_of(self.token);
+            if !end && self.kind() == TT::Num && self.deferred.is_none() {
+                // The segment's value is a number, which the printer calls `replace` on.
+                self.deferred = Some(thrown("TypeError", "str.replace is not a function"));
+            }
             segments.push(ast::Seg::Cooked { value, raw, units });
             if end {
                 self.bump()?;
@@ -2796,25 +2835,27 @@ impl<'a> Parser<'a> {
 
     /// `make_symbol(type, quote)` of terser's `map_name`: the symbol is the next property name,
     /// whatever that is (`{if}`, `{"s"}`, `{1}`, `{this}` are names here).
-    fn make_symbol(&mut self, kind: SymKind, quote: Option<char>, first: bool) -> Result<N, ParseError> {
+    fn make_symbol(&mut self, kind: SymKind, quote: Option<char>) -> Result<(N, bool), ParseError> {
         let name = self.as_property_name()?;
         let prev = self.prev.unwrap_or(self.token);
+        let mut star = false;
         let name = match name {
             PName::Name { name, .. } => name,
             PName::Computed(_) => "[object Object]".to_string(),
-            // A `null` name: the print of the first one throws, the second one prints `null`.
-            PName::Star if first => {
-                return Err(ParseError {
-                    name: "TypeError",
-                    message: "Cannot read properties of null (reading 'toString')".into(),
-                    line: 0,
-                    col: 0,
-                    pos: 0,
-                });
+            // A `null` name prints as `null` where it is the foreign one.
+            PName::Star => {
+                star = true;
+                "null".to_string()
             }
-            PName::Star => "null".to_string(),
         };
-        Ok(self.mk(Data::Symbol { name, kind, quote }, prev, prev))
+        Ok((self.mk(Data::Symbol { name, kind, quote }, prev, prev), star))
+    }
+
+    /// A `null` local name (`{*}`): printing it throws.
+    fn defer_null_name(&mut self) {
+        if self.deferred.is_none() {
+            self.deferred = Some(thrown("TypeError", "Cannot read properties of null (reading 'toString')"));
+        }
     }
 
     fn map_name(&mut self, is_import: bool) -> Result<N, ParseError> {
@@ -2822,23 +2863,36 @@ impl<'a> Parser<'a> {
         let start_quote = self.tz.quote(start);
         let foreign_kind = if is_import { SymKind::ImportForeign } else { SymKind::ExportForeign };
         let kind = if is_import { SymKind::Import } else { SymKind::Export };
-        let first = self.make_symbol(if is_import { foreign_kind } else { kind }, start_quote, true)?;
+        let (first, first_star) = self.make_symbol(if is_import { foreign_kind } else { kind }, start_quote)?;
         let (foreign, name);
         if self.is(TT::Name, Some("as")) {
             self.bump()?;
             if is_import {
-                name = self.make_symbol(kind, None, false)?;
+                let (second, second_star) = self.make_symbol(kind, None)?;
+                if second_star {
+                    self.defer_null_name();
+                }
+                name = second;
                 foreign = first;
             } else {
                 let quote = self.tz.quote(self.token);
-                foreign = self.make_symbol(foreign_kind, quote, false)?;
+                foreign = self.make_symbol(foreign_kind, quote)?.0;
+                if first_star {
+                    self.defer_null_name();
+                }
                 name = first;
             }
         } else if is_import {
             // `new SymbolImport(foreign_name)`: a symbol that has no quote
+            if first_star {
+                self.defer_null_name();
+            }
             name = self.clone_symbol(&first, kind, false);
             foreign = first;
         } else {
+            if first_star {
+                self.defer_null_name();
+            }
             foreign = self.clone_symbol(&first, foreign_kind, true);
             name = first;
         }
@@ -2933,10 +2987,12 @@ impl<'a> Parser<'a> {
             ));
         }
         let node = self.statement(is_default, false, false)?;
-        if matches!(node.data, Data::Defs { .. }) && is_default {
+        // `AST_Using` is an `AST_DefinitionsLike`, not an `AST_Definitions`.
+        let definitions = matches!(&node.data, Data::Defs { kind, .. } if *kind != DefKind::Using);
+        if definitions && is_default {
             return Err(self.unexpected_node_start(&node, start));
         }
-        if matches!(node.data, Data::Defs { .. } | Data::Func { kind: FuncKind::Decl, .. } | Data::Class { stmt: true, .. }) {
+        if definitions || matches!(node.data, Data::Func { kind: FuncKind::Decl, .. } | Data::Class { stmt: true, .. }) {
             return Ok(self.mk(
                 Data::Export { is_default, names: None, value: None, definition: Some(node), module_name: None, attributes: None },
                 start,
@@ -2962,6 +3018,11 @@ impl<'a> Parser<'a> {
             None => self.unexpected(fallback),
         }
     }
+}
+
+/// A JavaScript error of terser's own code, which has no position.
+fn thrown(name: &'static str, message: &str) -> ParseError {
+    ParseError { name, message: message.into(), line: 0, col: 0, pos: 0 }
 }
 
 fn is_iteration(n: &N) -> bool {

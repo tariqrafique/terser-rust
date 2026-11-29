@@ -1531,7 +1531,8 @@ impl<'a> Out<'a> {
     }
 
     fn print_template(&mut self, node: &'a N, segments: &'a [ast::Seg], _tagged_parent: bool) {
-        let tagged = self.parent(0).is_some_and(|p| matches!(&p.data, Data::TaggedTemplate { template, .. } if Rc::ptr_eq(template, node)));
+        // `output.parent() instanceof AST_PrefixedTemplateString`: the tag is a child of it too.
+        let tagged = self.parent(0).is_some_and(|p| matches!(&p.data, Data::TaggedTemplate { .. }));
         self.print("`");
         for seg in segments {
             match seg {
