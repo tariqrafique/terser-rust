@@ -9,6 +9,7 @@
 /harness/lwc/.cache
 /harness/lwc-rollup/node_modules
 /harness/lwc-rollup/.cache
+/harness/sfdc/.cache
 /harness/corpus/lwc-rollup/.staging
 /harness/corpus/lwc-rollup/.inputs-old
 /.audit
