@@ -2511,9 +2511,14 @@ impl<'a> Parser<'a> {
     }
 
     fn yield_expr(&mut self) -> Result<N, ParseError> {
-        let start = self.prev.unwrap_or(self.token);
+        // terser's `_yield_expression` reads its start after `yield` is consumed, so the node starts
+        // at the token after the keyword and a comment before `yield` belongs to no node.
+        let start = self.token;
         let mut star = false;
-        let expr = if self.can_asi() || (self.is(TT::Punc, None) && matches!(self.tv(), ";" | ")" | "]" | "," | ":")) {
+        let expr = if self.can_asi()
+            || (self.is(TT::Punc, None) && matches!(self.tv(), ";" | ")" | "]" | "," | ":"))
+            || self.is(TT::TemplateCont, None)
+        {
             None
         } else if self.is(TT::Operator, Some("*")) {
             star = true;

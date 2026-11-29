@@ -293,4 +293,16 @@ r D10-function-name-redeclared-stays-read-only '(function f(f) { f = x; f[1] = 0
 r D11-injected-var-read-by-a-closure-is-kept '((factory) => { factory() })(() => ((fn) => { fn()().prop() })(() => { let bar = () => { var quux = () => { console.log("PASS") }, foo = () => { console.log; quux() }; return { prop: foo } }; return bar }))' '{"compress":true,"mangle":false,"sourceMap":false,"format":{"wrap_func_args":false},"module":true}'
 # `x = x` is only dropped for a declared binding: an undeclared `console`/`Number` is not, with or without `unsafe`.
 r U3-self-assignment-of-an-undeclared-global 'function f(a) { Number = Number; console = console; Math = Math; return a }' '{"compress":{"unsafe":true}}'
+# The sfdc compiler's options (no `module`, no `toplevel`), the set of the 779-chunk check (tools/rollup-check.py).
+S='{"compress":true,"mangle":true,"sourceMap":false,"format":{"wrap_func_args":false}}'
+# terser's `_yield_expression` takes its start after `yield` was consumed, so a comment before `yield` is on no node's start and is
+# dropped (a parenthesised or nested `yield`); `await` starts at its own token and keeps it.
+r P1-yield-node-starts-after-the-keyword 'function*t(){x=(
+/**! @preserve 1 */
+yield a).y;f(/*! b */yield,/*! c */yield*x)}
+async function u(){(
+/**! @preserve 2 */
+await a).y}' "$S"
+# `yield` before a template continuation has no operand: `${yield}` is valid (the port rejected it).
+r P2-yield-before-a-template-continuation 'function*g(){return `a${yield}b${yield}`}' "$S"
 echo "$same same, $diff differ"
