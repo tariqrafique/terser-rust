@@ -5,7 +5,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/tools/.out"; mkdir -p "$OUT"
 M=false; [ "$2" = mangle ] && M=true
-O="{\"compress\":true,\"mangle\":$M,\"sourceMap\":false,\"format\":{\"wrap_func_args\":false},\"module\":true}"
+O="{\"compress\":true,\"mangle\":$M,\"sourceMap\":false,\"format\":{\"wrap_func_args\":false}}"
 node "$ROOT/tools/terser.mjs" "$O" < "$1" > "$OUT/e.txt"
 "$ROOT/target/release/examples/try" "$O" < "$1" > "$OUT/a.txt" 2>&1
 python3 - "$OUT" <<'PY'

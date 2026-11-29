@@ -24,7 +24,7 @@ The objects below are what both the oracle and the board pass through. `compress
 | `mangle` | `{ compress: false, mangle: true }` | `compress`, `lwc`, and `bundles` |
 | `default` | `{}` (terser's own defaults: compress on, mangle on) | `compress`, `lwc`, and `bundles` |
 | `fixture` | the compress test's own options, translated below | `test/compress` cases only |
-| `lwc-rollup` | `{ compress: true, mangle: true, sourceMap: false, format: { wrap_func_args: false }, module: true }` | `lwc-rollup` inputs only |
+| `lwc-rollup` | `{ compress: true, mangle: true, sourceMap: false, format: { wrap_func_args: false } }`, the object `@lwc/sfdc-lwc-compiler` 15.0.11 passes to terser's `minify` (`dist/compiler/plugins/minify.js`, `minifyWithTerser`): no `module`, no `toplevel` | `lwc-rollup` inputs only |
 
 `mangle: true` is the same as `mangle: {}` inside terser (`defaults()` treats `true` as `{}`).
 
@@ -111,7 +111,7 @@ LWC: `corpus/lwc/README.md`.
 
 sfdc: `harness/sfdc/README.md`. The port against the terser inside `@lwc/sfdc-lwc-compiler` 15.0.11 (5.46.2) on LWC components, with `corpus/sfdc-candidates` as the committed set. It is not part of the board. `corpus/default-args` holds the default-parameter inputs the candidates found, which `tools/default-args.sh` runs.
 
-LWC rollup bundles are described in `corpus/lwc-rollup/README.md`. `node harness/lwc-rollup/build.mjs` rebuilds that corpus. The board scores the `lwc-rollup` set on unique input sha256 values. The manifest keeps every chunk.
+LWC rollup bundles are described in `corpus/lwc-rollup/README.md`. `node harness/lwc-rollup/build.mjs` rebuilds that corpus (its inputs are the strings `@rollup/plugin-terser` gets, which come from rollup with `module: true`; the board does not minify them with that option). The board scores the `lwc-rollup` set on unique input sha256 values. The manifest keeps every chunk. `node harness/oracle.mjs` rewrites all of `expected/`; to refresh only the rollup records after a change to the set, delete `expected/lwc-rollup` and run it with `ORACLE_RESUME=1`, which skips every record that already exists. The same 779 chunks are checked by `tools/rollup-check.py` with the release `try`.
 
 Bundles (`node harness/fetch-bundles.mjs`, sources gitignored):
 

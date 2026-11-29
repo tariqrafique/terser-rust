@@ -31,8 +31,8 @@ Notes for a host application:
 | The same cases with mangling, and as a parse/print roundtrip | 2617 each | 2617 each |
 | LWC component modules, three option sets | 339 each | 339 each |
 | Three large application bundles, three option sets | 3 each | 3 each |
-| Rollup chunks from an LWC application build (319 MB of input) | 779 | 779 |
-| Regression repros for bugs found outside the corpora | 161 | 161 |
+| Rollup chunks from an LWC application build (319 MB of input), with the options `@lwc/sfdc-lwc-compiler` passes to terser (`compress`, `mangle`, `sourceMap: false`, `format.wrap_func_args: false`; no `module`, no `toplevel`) | 779 | 779 |
+| Regression repros for bugs found outside the corpora | 163 | 163 |
 | `@lwc/sfdc-lwc-compiler` with the port in place of its terser: lightning-base-components, the dreamhouse and e-bikes sample apps, and 19 components written to hit the differences between 5.46.2 and later versions | 250 | 250 (244 identical, 6 rejected by the compiler with the same error) |
 
 Where terser 5.46.2 has a bug that changes the output, the port has it too, so the bytes match. Three examples: ``(await x)`a` `` prints as ``await x`a` ``; a default parameter that reads a name the function body declares (`function (e = easeOut) { const easeOut = e(.5) }`) is compressed into code that throws at run time; `𐊀 in x` loses the space before `in`. The one terser bug not copied is a crash: 5.46.2 throws on `keep_fnames` with a destructuring pattern, and the port minifies it.
@@ -41,7 +41,7 @@ Known differences from 5.46.2, none of them in the checks above:
 
 - `let x; function x() {}` in a function body: the port reports a redeclaration under `mangle`, where terser mangles it.
 - With `compress.unsafe`: collapsing a value that holds a pure native call (2 of the 779 rollup chunks with `unsafe` and `passes: 2`), `localeCompare` folding (the port has no ICU collation), and three smaller cases listed in `GAPS.md`.
-- 40 of terser's `test/compress` cases differ when run with the rollup options (`module`, `toplevel`) instead of their own: class static fields, top-level collapse, and a function declaration in a strict-mode `if`.
+- Options the checks above do not use. With the options `@lwc/sfdc-lwc-compiler` passes, terser's `test/compress` inputs, the LWC modules, the three bundles and the default-parameter inputs (2973 inputs) all match terser. Run with `module: true` instead of each case's own options, 40 of the `test/compress` inputs differ: class static fields, top-level collapse, and a function declaration in a strict-mode `if`. With `toplevel: true`, 36 differ (most of the same ones, and also top-level `arguments`, a redeclaration that terser rejects and the port accepts, and `import o` next to `function o(){}`). `node tools/sweep-compress.mjs` runs this.
 - Invalid input: `([a.b]) => 1` is accepted, and a few error messages differ.
 
 `harness/sfdc` runs the Salesforce compiler comparison; `GAPS.md` has the commits between 5.46.2 and 5.51.4 and what the port does about each.
@@ -50,7 +50,7 @@ Known differences from 5.46.2, none of them in the checks above:
 
 ## Speed
 
-Compress and mangle with `{"compress":true,"mangle":true,"sourceMap":false,"format":{"wrap_func_args":false},"module":true}`, median of 9 runs on one core, against terser 5.51.4 on Node on the same machine:
+Compress and mangle with `{"compress":true,"mangle":true,"sourceMap":false,"format":{"wrap_func_args":false},"module":true}` (the object `@rollup/plugin-terser` passes for an es bundle; the rollup parity check above uses the same without `module`), median of 9 runs on one core, against terser 5.51.4 on Node on the same machine:
 
 | Input | terser-rust | terser | Speed-up |
 | --- | --- | --- | --- |

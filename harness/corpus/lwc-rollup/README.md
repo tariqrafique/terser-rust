@@ -1,6 +1,6 @@
 # LWC rollup inputs
 
-The strings `@rollup/plugin-terser` passes to `terser.minify` when each LWC sample component is bundled. Rebuild with:
+The strings `@rollup/plugin-terser` passes to `terser.minify` when each LWC sample component is bundled. The board and `tools/rollup-check.py` minify them with the options of `@lwc/sfdc-lwc-compiler` (see Options). Rebuild with:
 
 ```
 node harness/lwc-rollup/build.mjs
@@ -31,13 +31,17 @@ Each component is its own entry. `lwc()` is called with no options. Output `form
 
 ## Options
 
-The script passes this object to the terser plugin:
+Two option sets are in play, and they differ by one key.
+
+The build script passes this object to the terser plugin (the manifest's `minify_options_stated`):
 
 ```js
 { compress: true, mangle: true, sourceMap: false, format: { wrap_func_args: false } }
 ```
 
-For an `es` bundle the plugin adds `module: true` before calling `minify`. The named set `lwc-rollup` is that full object, including `module: true`. The manifest records the stated plugin options and the added `module` key separately.
+For an `es` bundle the plugin adds `module: true` before calling `minify` (`minify_options_added_by_plugin`, `minify_options_received`). That is how the inputs were captured, and what `build.mjs` checks the plugin's return against.
+
+The board set `lwc-rollup` and `tools/rollup-check.py` use the stated object only, without `module`: exactly what `@lwc/sfdc-lwc-compiler` 15.0.11 passes to terser's `minify` (`dist/compiler/plugins/minify.js`, `minifyWithTerser`, where `sourceMap` is the compiler's `sourcemap` output option, `false` by default). With `module` off, terser does not set `toplevel`, so top-level names are neither mangled nor dropped, and the `"use strict"` directive is not added. The inputs are the `es` chunks rollup gives the plugin (top-level `import` and `export`), not the AMD bundles the compiler gives terser; terser 5.46.2 parses `import` and `export` in a script, so none of the 779 inputs is rejected under these options. `harness/expected/lwc-rollup` holds terser 5.46.2's output for them under the stated object (779 code records, no error records).
 
 ## Counts
 
@@ -49,7 +53,7 @@ A second run reproduced every input sha256. The corpus was first built with ters
 - 296 inputs contain the engine marker `$$lwc-synthetic-mode`
 - 518 inputs contain a hash placeholder
 - 0 plugin returns equal the final chunk
-- 779 oracle outputs equal the plugin `renderChunk` return
+- 779 oracle outputs with `module: true` (what `build.mjs` runs) equal the plugin `renderChunk` return; `harness/expected` is made without `module`, so those records are not that return
 
 The engine sits inside the component chunk, mixed with that component. It is not a separate input repeated byte for byte, so the unique count equals the file count. The board still drops duplicate input sha256 values. This tree has none.
 

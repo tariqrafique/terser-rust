@@ -2,7 +2,8 @@
 //! in-process (after one warm-up run) and print the median wall time and the median of each
 //! phase (`ast::prof`); `--min` prints the minimum instead, which a loaded machine distorts
 //! less; `--excl` adds the per-node exclusive sections (`x.*`), which inflate the totals by
-//! about a tenth. Options default to the lwc-rollup set. `tools/bench.mjs` does the same
+//! about a tenth. Options default to the object `@rollup/plugin-terser` passes for an es bundle (with
+//! `module: true`; the board set `lwc-rollup` has no `module`). `tools/bench.mjs` does the same
 //! with the terser oracle; `tools/bench.sh` prints both side by side.
 //!
 //! Build with `cargo build --release -p terser --example bench`.
