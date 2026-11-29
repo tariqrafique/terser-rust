@@ -150,6 +150,8 @@ r W2-switch-branches-equal-text-not-equivalent 'switch(x){case 1:for(var i=0;i<n
 r ARW1-arrow-default-value-parens 'function f(a=()=>1,{b=(c,d)=>c-d}={}){}var[l=()=>2]=[];x=(a=async()=>1)=>a;f(e,t=(e,t)=>e-t);y=(()=>1)+2;(()=>1)()' "$RT"
 # The callee of a `new` is a callee: an arrow function there is parenthesized.
 r ARW2-arrow-as-new-callee 'new (()=>1);new (async a=>a)();x=new (()=>({}).x)(y)' "$RT"
+# The body of an arrow function is parenthesized when its leftmost node is an object, through calls but not through a `new`.
+r ARW3-arrow-body-new-object 'x=a=>new{b:1};y=a=>({b:1}).c;z=a=>({b:1})()' "$RT"
 # `a[new c]`: a `new` without arguments is parenthesized as a property too, and a call anywhere under the callee of a `new`
 # (a `new`, a call in a template tag) needs parentheses around it.
 r NEW1-new-in-computed-property 'x=a[new c];y=a?.[new d];new (a[new c].d);new (a.b()`c`.d);new (a[`${b()}`].d)' "$RT"

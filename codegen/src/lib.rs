@@ -2411,7 +2411,8 @@ fn left_is_object(node: &N) -> bool {
     match &node.data {
         Data::Object { .. } => true,
         Data::Seq { exprs } => exprs.first().is_some_and(left_is_object),
-        Data::Call { expr, .. }
+        // `node.TYPE === "Call"`: an `AST_New` is of TYPE "New".
+        Data::Call { expr, is_new: false, .. }
         | Data::TaggedTemplate { tag: expr, .. }
         | Data::Dot { expr, .. }
         | Data::Sub { expr, .. }
