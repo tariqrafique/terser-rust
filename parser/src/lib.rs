@@ -5,6 +5,7 @@
 
 mod parse;
 mod token;
+mod unicode_id;
 
 pub use parse::parse;
 pub use parse::{parse_expression, parse_with, ParseError, ParseOptions};

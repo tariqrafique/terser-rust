@@ -62,6 +62,43 @@ impl IdBits {
     }
 }
 
+thread_local! {
+    static COMMENTS: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with the printers told how many comments the tokens of the trees they print hold
+/// at most: `all` of any kind, `some` that [`ast::is_some_comment`] keeps. The caller has
+/// them from [`ast::comments_noted`], read before the trees were parsed and again now.
+///
+/// A print whose `comments` option lets none of them through then leaves the tokens alone
+/// (they are most of what a print reads besides the nodes themselves): with nothing to
+/// print, the only other use of the comment lists is the parentheses around a `return` or
+/// `throw` value with comments before it, in a statement that has no token of its own; a
+/// print that meets one starts again with the tokens. Debug builds check each token.
+pub fn with_comment_counts<R>(all: u64, some: u64, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<(u64, u64)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            COMMENTS.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(COMMENTS.with(|c| c.replace(Some((all, some)))));
+    f()
+}
+
+/// Whether `comment_filter` keeps none of the comments counted by [`with_comment_counts`].
+fn prints_no_comment(opts: &OutputOptions) -> bool {
+    let Some((all, some)) = COMMENTS.with(|c| c.get()) else { return false };
+    if opts.preserve_annotations {
+        return all == 0;
+    }
+    match &opts.comments {
+        Comments::None => true,
+        Comments::Some => some == 0,
+        Comments::All | Comments::Regex(_) => all == 0,
+    }
+}
+
 /// `print_to_string(options)` with `OutputStream`'s default options.
 pub fn print(root: &N) -> String {
     print_impl(root, &OutputOptions::default(), false)
@@ -94,12 +131,25 @@ fn print_impl(root: &N, opts: &OutputOptions, readonly: bool) -> String {
 }
 
 fn print_names(root: &N, opts: &OutputOptions, readonly: bool, names: Option<&Names>, privates: Option<&HashMap<String, String>>) -> String {
-    let mut out = Out::new(opts.clone(), readonly);
-    out.names = names.filter(|n| !n.is_empty());
-    out.privates = privates.filter(|p| !p.is_empty());
-    out.print_node(root, false);
-    if !matches!(root.data, Data::Toplevel { .. }) {
-        out.print("");
+    let run = |with_lists: bool| {
+        let mut out = Out::new(opts.clone(), readonly);
+        out.no_comments &= !with_lists;
+        out.buf.reserve(source_len(root));
+        out.names = names.filter(|n| !n.is_empty());
+        out.privates = privates.filter(|p| !p.is_empty());
+        out.print_node(root, false);
+        if !matches!(root.data, Data::Toplevel { .. }) {
+            out.print("");
+        }
+        out
+    };
+    let mut out = run(false);
+    #[cfg(debug_assertions)]
+    if out.no_comments && !out.redo {
+        assert!(run(true).buf == out.buf, "print: leaving the comment lists alone changed the output");
+    }
+    if out.redo {
+        out = run(true);
     }
     out.get()
 }
@@ -188,15 +238,41 @@ fn name_map_text(out: &mut String, import: bool, foreign: &str, local: &str) {
     out.push_str(second);
 }
 
+/// Room for the print of `root` when it is a whole program: about the length of its source
+/// (the position of its last token), so that the output does not grow by copies. Minified
+/// output is shorter; a longer one grows as before.
+fn source_len(root: &N) -> usize {
+    match (&root.data, &root.end) {
+        (Data::Toplevel { .. }, Some(end)) => end.pos as usize,
+        _ => 0,
+    }
+}
+
 /// See [`Template`]. `defs` is each symbol node's definition (by `Rc::as_ptr`), as
 /// [`Names::from_defs`] takes it.
 pub fn print_template(root: &N, opts: &OutputOptions, defs: &FxMap<usize, u32>) -> Option<Template> {
     if !template_options(opts) || !matches!(root.data, Data::Toplevel { .. }) {
         return None;
     }
-    let mut out = Out::new(opts.clone(), false);
-    out.tmpl = Some(defs);
-    out.print_node(root, false);
+    let run = |with_lists: bool| {
+        let mut out = Out::new(opts.clone(), false);
+        out.no_comments &= !with_lists;
+        out.buf.reserve(source_len(root));
+        // At most one event per symbol node.
+        out.events.reserve(defs.len());
+        out.tmpl = Some(defs);
+        out.print_node(root, false);
+        out
+    };
+    let mut out = run(false);
+    #[cfg(debug_assertions)]
+    if out.no_comments && !out.redo {
+        let slow = run(true);
+        assert!(slow.buf == out.buf && slow.tmpl_abort == out.tmpl_abort, "print: leaving the comment lists alone changed the output");
+    }
+    if out.redo {
+        out = run(true);
+    }
     if out.tmpl_abort || out.buf.len() > u32::MAX as usize {
         return None;
     }
@@ -253,6 +329,11 @@ struct Out<'a> {
     privates: Option<&'a HashMap<String, String>>,
     /// `OutputStream()` without options: no comments, no shebang.
     readonly: bool,
+    /// [`with_comment_counts`]: no token holds a comment that `comment_filter` keeps, and
+    /// the comment lists are not looked at.
+    no_comments: bool,
+    /// A print with `no_comments` met a case that the lists decide: print again with them.
+    redo: bool,
     buf: String,
     /// `last`: the byte range in `buf` of the string last printed.
     last: (usize, usize),
@@ -285,6 +366,8 @@ impl<'a> Out<'a> {
     fn new(opts: OutputOptions, readonly: bool) -> Self {
         Self {
             track_col: opts.beautify || opts.max_line_len.is_some() || !opts.semicolons,
+            no_comments: !readonly && prints_no_comment(&opts),
+            redo: false,
             opts,
             names: None,
             privates: None,
@@ -375,9 +458,13 @@ impl<'a> Out<'a> {
         if matches!(node.data, Data::Directive { .. }) {
             // keep
         }
-        self.prepend_comments(node);
+        if !self.no_comments || self.buf.is_empty() {
+            self.prepend_comments(node);
+        }
         self.codegen(node);
-        self.append_comments(node);
+        if !self.no_comments {
+            self.append_comments(node);
+        }
         let _ = was_directive;
     }
 
@@ -1124,8 +1211,16 @@ impl<'a> Out<'a> {
     fn print_exit_value(&mut self, value: Option<&'a N>) {
         let Some(value) = value else { return };
         self.space();
-        let comments = value.start.as_ref().map(|t| t.comments_id);
-        let pending = comments.is_some_and(|id| !self.printed_lists.contains(&id) && value.start.as_ref().is_some_and(|t| !t.comments_before.is_empty()));
+        let pending = if self.no_comments {
+            // `prepend_comments` on the statement marks the value's list as printed, unless
+            // the statement has no token: then the marks of the nodes before it decide.
+            if self.stack.last().is_some_and(|stmt| stmt.start.is_none()) && value.start.as_ref().is_some_and(|t| !t.comments_before.is_empty()) {
+                self.redo = true;
+            }
+            false
+        } else {
+            value.start.as_ref().is_some_and(|t| !self.printed_lists.contains(&t.comments_id) && !t.comments_before.is_empty())
+        };
         if pending {
             self.print("(");
             self.print_node(value, false);
@@ -1502,12 +1597,19 @@ impl<'a> Out<'a> {
         static STARTS_SCRIPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         let source = regexp_source_fix(source);
         let flags = sort_flags(flags);
-        // Avoid printing the end of a script tag (the first one only: no `g` flag).
-        let slash = SLASH_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)(<\s*/\s*script)").unwrap());
-        let source = slash.replacen(&source, 1, |c: &regex::Captures| c[1].replacen('/', "\\/", 1)).into_owned();
-        let starts = STARTS_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)^\s*script").unwrap());
-        if starts.is_match(&source) && self.last_str().ends_with('<') {
-            self.print(" ");
+        // Avoid printing the end of a script tag (the first one only: no `g` flag). The
+        // regexps are only made for a source or an output they can match.
+        let source = if source.contains('<') {
+            let slash = SLASH_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)(<\s*/\s*script)").unwrap());
+            slash.replacen(&source, 1, |c: &regex::Captures| c[1].replacen('/', "\\/", 1)).into_owned()
+        } else {
+            source
+        };
+        if self.last_str().ends_with('<') {
+            let starts = STARTS_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)^\s*script").unwrap());
+            if starts.is_match(&source) {
+                self.print(" ");
+            }
         }
         let text = to_utf8(&self.opts, &format!("/{source}/{flags}"), false, true);
         self.print(&text);
@@ -1931,7 +2033,7 @@ impl<'a> Out<'a> {
         }
         match &self.opts.comments {
             Comments::None => false,
-            Comments::Some => is_some_comments(c),
+            Comments::Some => ast::is_some_comment(c.ty, &c.value),
             Comments::All => true,
             Comments::Regex(re) => c.ty != "comment5" && re.is_match(&c.value),
         }
@@ -1943,6 +2045,9 @@ impl<'a> Out<'a> {
         if value.chars().all(js_space) {
             return String::new();
         }
+        if !value.contains('<') {
+            return value;
+        }
         static SCRIPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         let re = SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)(<\s*/\s*)(script)").unwrap());
         re.replacen(&value, 1, "<\\/$2").into_owned()
@@ -1950,6 +2055,12 @@ impl<'a> Out<'a> {
 
     fn prepend_comments(&mut self, node: &'a N) {
         if self.readonly {
+            return;
+        }
+        if self.no_comments && !self.buf.is_empty() {
+            // Nothing to print; `print_exit_value` deals with the lists not being marked.
+            #[cfg(debug_assertions)]
+            self.check_no_comments(node);
             return;
         }
         let Some(start) = node.start.as_ref() else { return };
@@ -1969,7 +2080,7 @@ impl<'a> Out<'a> {
             Vec::new()
         } else {
             self.printed_lists.insert(list_id);
-            start.comments_before.clone()
+            start.comments_before.to_vec()
         };
         if let Some(val) = keyword_value {
             hoist_comments(val, &mut comments, &mut self.printed_lists);
@@ -2030,12 +2141,26 @@ impl<'a> Out<'a> {
         }
     }
 
+    /// [`with_comment_counts`] holds for `node`.
+    #[cfg(debug_assertions)]
+    fn check_no_comments(&self, node: &N) {
+        for t in [&node.start, &node.end].into_iter().flatten() {
+            let kept = t.comments_before.iter().chain(t.comments_after.iter()).any(|c| self.comment_filter(c));
+            assert!(!kept, "with_comment_counts: a token holds a comment that the print keeps");
+        }
+    }
+
     fn append_comments(&mut self, node: &'a N) {
         self.append_comments_tail(node, false);
     }
 
     fn append_comments_tail(&mut self, node: &'a N, tail: bool) {
         if self.readonly || (matches!(self.opts.comments, Comments::None) && !self.opts.preserve_annotations) {
+            return;
+        }
+        if self.no_comments {
+            #[cfg(debug_assertions)]
+            self.check_no_comments(node);
             return;
         }
         let Some(token) = node.end.as_ref() else { return };
@@ -2171,23 +2296,6 @@ fn hoist_comments(node: &N, into: &mut Vec<Comment>, lists: &mut IdBits) {
     }
 }
 
-/// `is_some_comments`.
-fn is_some_comments(c: &Comment) -> bool {
-    if c.ty != "comment1" && c.ty != "comment2" {
-        return false;
-    }
-    let lower = c.value.to_ascii_lowercase();
-    if lower.contains("@preserve") || lower.contains("@copyright") || lower.contains("@lic") || lower.contains("@cc_on") {
-        return true;
-    }
-    let b = c.value.as_bytes();
-    let mut i = 0;
-    while i < b.len() && b[i] == b'*' {
-        i += 1;
-    }
-    i < b.len() && b[i] == b'!'
-}
-
 fn annotation_re() -> &'static regex::Regex {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| regex::Regex::new(r"[@#]__(PURE|INLINE|NOINLINE)__").unwrap())
@@ -2195,11 +2303,14 @@ fn annotation_re() -> &'static regex::Regex {
 
 /// `r_annotation.test(value)`.
 fn has_annotation(value: &str) -> bool {
-    annotation_re().is_match(value)
+    value.contains("__") && annotation_re().is_match(value)
 }
 
 /// `value.replace(r_annotation, " ")`: the first annotation only.
 fn strip_annotation(value: &str) -> String {
+    if !value.contains("__") {
+        return value.to_string();
+    }
     annotation_re().replacen(value, 1, " ").into_owned()
 }
 
@@ -2984,7 +3095,8 @@ fn inline_script_escape(ret: &str) -> String {
 fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut String) {
     let bytes = s.as_bytes();
     // Per byte: 1 a double quote, 2 a single quote, 4 a byte that may need an escape
-    // (U+2028 / U+2029 start with E2, U+FEFF with EF).
+    // (U+2028 / U+2029 start with E2, U+FEFF with EF), 8 an angle bracket (every text that
+    // `inline_script` rewrites has one).
     static CLASS: [u8; 256] = {
         let mut t = [0u8; 256];
         t[b'"' as usize] = 1;
@@ -2999,15 +3111,22 @@ fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut Stri
         }
         t[0xe2] = 4;
         t[0xef] = 4;
+        t[b'<' as usize] = 8;
+        t[b'>' as usize] = 8;
         t
     };
-    let (mut dq, mut sq) = (0usize, 0usize);
+    // Which classes the string holds; the quotes are only counted when it has any.
     let mut seen = 0u8;
     for &b in bytes {
-        let c = CLASS[b as usize];
-        dq += (c & 1) as usize;
-        sq += ((c >> 1) & 1) as usize;
-        seen |= c;
+        seen |= CLASS[b as usize];
+    }
+    let (mut dq, mut sq) = (0usize, 0usize);
+    if seen & 3 != 0 {
+        for &b in bytes {
+            let c = CLASS[b as usize];
+            dq += (c & 1) as usize;
+            sq += ((c >> 1) & 1) as usize;
+        }
     }
     // Whether a byte other than a quote may need an escape.
     let special = seen & 4 != 0;
@@ -3046,7 +3165,7 @@ fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut Stri
     } else {
         let mut run = 0;
         for (i, &b) in bytes.iter().enumerate() {
-            if CLASS[b as usize] == 0 {
+            if CLASS[b as usize] & 7 == 0 {
                 continue;
             }
             let esc: &str = match b {
@@ -3100,7 +3219,7 @@ fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut Stri
         out.push_str(&s[run..]);
     }
     out.push(q as char);
-    if opts.inline_script && needs_inline_script_escape(s) {
+    if opts.inline_script && seen & 8 != 0 && needs_inline_script_escape(s) {
         let fixed = inline_script_escape(&out[begin..]);
         out.truncate(begin);
         out.push_str(&fixed);
@@ -3241,4 +3360,48 @@ fn sort_flags(flags: &str) -> String {
 #[allow(dead_code)]
 fn _symkind_touch(k: SymKind) -> bool {
     matches!(k, SymKind::Ref)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ast::Node;
+
+    /// `function f(){return /*c*/x}` with the `return` replaced by one without tokens, as
+    /// the compressor makes them: the comment list of `x` is then never marked as printed,
+    /// and the value is parenthesized.
+    fn tokenless_return() -> N {
+        let top = parser::parse("function f(){return /*c*/x}").ok().unwrap();
+        let Data::Toplevel { body } = &top.data else { panic!() };
+        let func = &body[0];
+        let Data::Func { kind, name, args, body: stmts, async_, generator } = &func.data else { panic!() };
+        let Data::Return { value } = &stmts[0].data else { panic!() };
+        let ret = Node::new(Data::Return { value: value.clone() });
+        let func = func.rebuild(Data::Func { kind: *kind, name: name.clone(), args: args.clone(), body: vec![ret], async_: *async_, generator: *generator });
+        top.rebuild(Data::Toplevel { body: vec![func] })
+    }
+
+    /// A print that leaves the comment lists alone gives what the print with them gives,
+    /// also where the lists decide the output.
+    #[test]
+    fn comment_counts() {
+        let top = tokenless_return();
+        let opts = OutputOptions::default();
+        let with_lists = print_with(&top, &opts);
+        assert_eq!(with_lists, "function f(){return(x)}");
+        // One comment, which `comments: "some"` does not keep.
+        assert_eq!(with_comment_counts(1, 0, || print_with(&top, &opts)), with_lists);
+        let defs = FxMap::default();
+        let template = with_comment_counts(1, 0, || print_template(&top, &opts, &defs)).unwrap();
+        assert_eq!(template.text(), with_lists);
+        // A comment that is kept is printed either way.
+        let kept = parser::parse("/*! a */f(/* b */);").ok().unwrap();
+        let printed = print_with(&kept, &opts);
+        assert_eq!(printed, "/*! a */f();");
+        assert_eq!(with_comment_counts(2, 1, || print_with(&kept, &opts)), printed);
+        // `comments: false` keeps none, whatever the counts.
+        let none = OutputOptions { comments: Comments::None, ..OutputOptions::default() };
+        assert_eq!(with_comment_counts(2, 1, || print_with(&kept, &none)), print_with(&kept, &none));
+        assert_eq!(print_with(&kept, &none), "f();");
+    }
 }

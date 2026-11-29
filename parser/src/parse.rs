@@ -88,6 +88,11 @@ pub fn parse_expression(src: &str) -> Result<N, ParseError> {
 struct Parser<'a> {
     tz: Tokenizer<'a>,
     token: usize,
+    /// The type of `token`: most of the questions asked about it end there.
+    cur: TT,
+    /// The value of `token` when it is one of the fixed spellings (punctuation, an operator,
+    /// a keyword, an atom).
+    cur_static: Option<&'static str>,
     prev: Option<usize>,
     peeked: Option<usize>,
     started: bool,
@@ -100,7 +105,7 @@ struct Parser<'a> {
     arrows_ok: bool,
     labels: Vec<LabelFrame>,
     /// `outer_comments_before_counts`, by the position of a `(` token.
-    outer_counts: HashMap<u32, usize>,
+    outer_counts: ast::fx::FxMap<u32, usize>,
     /// A parenthesized expression moved comments between tokens after nodes
     /// copied them: `parse` refreshes every node's tokens.
     comments_moved: bool,
@@ -154,6 +159,8 @@ impl<'a> Parser<'a> {
             module: opts.module,
             bare_returns: opts.bare_returns,
             token: 0,
+            cur: TT::Eof,
+            cur_static: None,
             prev: None,
             peeked: None,
             started: false,
@@ -165,7 +172,7 @@ impl<'a> Parser<'a> {
             in_class: false,
             arrows_ok: true,
             labels: Vec::new(),
-            outer_counts: HashMap::new(),
+            outer_counts: Default::default(),
             comments_moved: false,
         }
     }
@@ -195,12 +202,14 @@ impl<'a> Parser<'a> {
             self.prev = Some(self.token);
         }
         if self.peeked.is_none() {
-            let t = self.tz.next_token_outer(None).map_err(|e| self.perr(e))?;
+            let t = self.tz.next_token_plain().map_err(|e| self.perr(e))?;
             self.peeked = Some(t);
         }
         self.token = self.peeked.take().unwrap();
+        self.cur = self.tz.kind(self.token);
+        self.cur_static = self.tz.static_val(self.token);
         if self.in_directives {
-            self.in_directives = self.tz.kind(self.token) == TT::Str || self.is(TT::Punc, Some(";"));
+            self.in_directives = self.cur == TT::Str || self.is(TT::Punc, Some(";"));
         }
         self.started = true;
         Ok(())
@@ -208,7 +217,7 @@ impl<'a> Parser<'a> {
 
     fn peek_tok(&mut self) -> Result<usize, ParseError> {
         if self.peeked.is_none() {
-            let t = self.tz.next_token_outer(None).map_err(|e| self.perr(e))?;
+            let t = self.tz.next_token_plain().map_err(|e| self.perr(e))?;
             self.peeked = Some(t);
         }
         Ok(self.peeked.unwrap())
@@ -218,7 +227,7 @@ impl<'a> Parser<'a> {
         self.tz.ty(self.token)
     }
     fn kind(&self) -> TT {
-        self.tz.kind(self.token)
+        self.cur
     }
     fn sval(&self) -> String {
         self.tz.val_str(self.token)
@@ -226,11 +235,21 @@ impl<'a> Parser<'a> {
     /// The token's value when it is text (not a number, not `eof`), else "": for comparing
     /// with a spelling.
     fn tv(&self) -> &str {
-        self.tz.str_val(self.token).unwrap_or("")
+        match self.cur_static {
+            Some(s) => s,
+            None => self.tz.str_val(self.token).unwrap_or(""),
+        }
     }
     #[inline(always)]
     fn is(&self, ty: TT, val: Option<&str>) -> bool {
-        self.is_at(self.token, ty, val)
+        if self.cur != ty {
+            return false;
+        }
+        match (val, self.cur_static) {
+            (None, _) => true,
+            (Some(v), Some(s)) => s == v,
+            (Some(v), None) => self.tz.val_is(self.token, v),
+        }
     }
     #[inline(always)]
     fn is_at(&self, idx: usize, ty: TT, val: Option<&str>) -> bool {
@@ -308,6 +327,8 @@ impl<'a> Parser<'a> {
             let rest = if v.len() > 1 { v[1..].to_string() } else { String::new() };
             self.peeked = None;
             self.token = self.tz.next_token(Some(rest)).map_err(|e| self.perr(e))?;
+            self.cur = self.tz.kind(self.token);
+            self.cur_static = self.tz.static_val(self.token);
         }
         Ok(())
     }
@@ -334,7 +355,7 @@ impl<'a> Parser<'a> {
         let Some(tok) = before else { return };
         let comments = match self.tz.index_of_pos(tok.pos) {
             Some(idx) => self.tz.comments_before(idx),
-            None => &tok.comments_before,
+            None => &tok.comments_before[..],
         };
         if comments.is_empty() {
             return;
@@ -1562,7 +1583,11 @@ impl<'a> Parser<'a> {
             if !self.is(TT::Operator, None) {
                 break;
             }
-            let op = self.sval();
+            // The operator's spelling is only copied for a node.
+            let op: std::borrow::Cow<'static, str> = match self.tz.static_val(self.token) {
+                Some(op) => op.into(),
+                None => self.sval().into(),
+            };
             if op == "in" && no_in {
                 break;
             }
@@ -1592,7 +1617,7 @@ impl<'a> Parser<'a> {
             let _ = start;
             let end = self.prev.unwrap_or(self.token);
             let span_start = self.token_index_of(&left).unwrap_or(end);
-            left = self.mk(Data::Binary { op, left, right }, span_start, end);
+            left = self.mk(Data::Binary { op: op.into_owned(), left, right }, span_start, end);
         }
         Ok(left)
     }
@@ -2632,7 +2657,7 @@ impl<'a> Parser<'a> {
         let start = self.token;
         let mut segments = Vec::new();
         loop {
-            let raw = self.tz.template_raws.get(&self.token).cloned().unwrap_or_default();
+            let raw = self.tz.template_raws.remove(&self.token).unwrap_or_default();
             let value = self.sval();
             let end = self.tz.template_end(self.token);
             let units = self.tz.units_of(self.token);
@@ -2908,35 +2933,85 @@ fn is_assignable(n: &N) -> bool {
 
 fn is_assign_op(op: &str) -> bool {
     matches!(
-        op,
-        "=" | "+=" | "-=" | "??=" | "&&=" | "||=" | "/=" | "*=" | "**=" | "%=" | ">>=" | "<<=" | ">>>=" | "|=" | "^=" | "&="
+        op.as_bytes(),
+        b"=" | b"+=" | b"-=" | b"??=" | b"&&=" | b"||=" | b"/=" | b"*=" | b"**=" | b"%=" | b">>=" | b"<<=" | b">>>=" | b"|=" | b"^=" | b"&="
     )
 }
 fn is_unary_prefix(op: &str) -> bool {
-    matches!(op, "typeof" | "void" | "delete" | "--" | "++" | "!" | "~" | "-" | "+")
+    matches!(op.as_bytes(), b"typeof" | b"void" | b"delete" | b"--" | b"++" | b"!" | b"~" | b"-" | b"+")
 }
 fn is_unary_postfix(op: &str) -> bool {
-    matches!(op, "--" | "++")
+    matches!(op.as_bytes(), b"--" | b"++")
 }
 fn prec(op: &str) -> i32 {
     prec_opt(op).unwrap_or(0)
 }
 fn prec_opt(op: &str) -> Option<i32> {
-    Some(match op {
-        "||" => 1,
-        "??" => 2,
-        "&&" => 3,
-        "|" => 4,
-        "^" => 5,
-        "&" => 6,
-        "==" | "===" | "!=" | "!==" => 7,
-        "<" | ">" | "<=" | ">=" | "in" | "instanceof" => 8,
-        ">>" | "<<" | ">>>" => 9,
-        "+" | "-" => 10,
-        "*" | "/" | "%" => 11,
-        "**" => 12,
+    // By length, then by character: the question is asked of every operator token.
+    let b = op.as_bytes();
+    Some(match b.len() {
+        1 => match b[0] {
+            b'|' => 4,
+            b'^' => 5,
+            b'&' => 6,
+            b'<' | b'>' => 8,
+            b'+' | b'-' => 10,
+            b'*' | b'/' | b'%' => 11,
+            _ => return None,
+        },
+        2 => match (b[0], b[1]) {
+            (b'|', b'|') => 1,
+            (b'?', b'?') => 2,
+            (b'&', b'&') => 3,
+            (b'=', b'=') | (b'!', b'=') => 7,
+            (b'<', b'=') | (b'>', b'=') | (b'i', b'n') => 8,
+            (b'>', b'>') | (b'<', b'<') => 9,
+            (b'*', b'*') => 12,
+            _ => return None,
+        },
+        3 => match b {
+            b"===" | b"!==" => 7,
+            b">>>" => 9,
+            _ => return None,
+        },
+        10 if b == b"instanceof" => 8,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn prec_opt() {
+        let table = [
+            ("||", 1), ("??", 2), ("&&", 3), ("|", 4), ("^", 5), ("&", 6), ("==", 7), ("===", 7), ("!=", 7), ("!==", 7),
+            ("<", 8), (">", 8), ("<=", 8), (">=", 8), ("in", 8), ("instanceof", 8), (">>", 9), ("<<", 9), (">>>", 9),
+            ("+", 10), ("-", 10), ("*", 11), ("/", 11), ("%", 11), ("**", 12),
+        ];
+        for (op, p) in table {
+            assert_eq!(super::prec_opt(op), Some(p), "{op}");
+        }
+        // Every other string of up to three of the operator characters, and the operator words.
+        let chars = b"|?&^=!<>+-*/%~in";
+        let mut all: Vec<String> = vec![String::new()];
+        for len in 1..=3 {
+            for i in 0..chars.len().pow(len) {
+                let mut i = i;
+                let mut s = String::new();
+                for _ in 0..len {
+                    s.push(chars[i % chars.len()] as char);
+                    i /= chars.len();
+                }
+                all.push(s);
+            }
+        }
+        all.extend(["typeof", "void", "delete", "new", "instanceo", "instanceoff", "=", "+=", "?", "++", "--", ">>>=", "&&=", "||=", "??="].map(String::from));
+        for op in all {
+            if !table.iter().any(|(o, _)| *o == op) {
+                assert_eq!(super::prec_opt(&op), None, "{op}");
+            }
+        }
+    }
 }
 
 fn split_regexp(raw: &str) -> (String, String) {
@@ -3269,6 +3344,7 @@ impl<'a> Parser<'a> {
                 self.bump()?;
             } else {
                 self.tz.drop_first_char(self.token);
+                self.cur_static = self.tz.static_val(self.token);
             }
             return Ok(true);
         }

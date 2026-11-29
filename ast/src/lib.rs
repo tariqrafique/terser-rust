@@ -30,16 +30,45 @@ pub struct Comment {
     pub nlb: bool,
 }
 
+/// A token's comments before or after it, read as a slice. Nearly every token has none, so
+/// the list is one pointer: with it a shared token is 64 bytes, one cache line, where two
+/// vectors made it 96.
+#[derive(Clone, Default)]
+pub struct Comments(Option<Box<Vec<Comment>>>);
+
+impl std::ops::Deref for Comments {
+    type Target = [Comment];
+    #[inline]
+    fn deref(&self) -> &[Comment] {
+        match &self.0 {
+            Some(list) => list,
+            None => &[],
+        }
+    }
+}
+
+impl From<Vec<Comment>> for Comments {
+    fn from(list: Vec<Comment>) -> Self {
+        Comments(if list.is_empty() { None } else { Some(Box::new(list)) })
+    }
+}
+
+impl std::fmt::Debug for Comments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Tok {
     pub line: u32,
     pub col: u32,
     pub pos: u32,
     pub nlb: bool,
-    pub comments_before: Vec<Comment>,
+    pub comments_before: Comments,
     /// Identity of this comment list. Terser compares the array by reference.
     pub comments_id: u32,
-    pub comments_after: Vec<Comment>,
+    pub comments_after: Comments,
     /// Identity of `comments_after`. Shared with the next token's `comments_before`.
     pub comments_after_id: u32,
 }
@@ -77,6 +106,46 @@ pub fn reset_ids() {
 /// The number of ids minted since [`reset_ids`]: an upper bound for dense tables.
 pub fn ids_minted() -> usize {
     NEXT_ID.with(|c| c.get() as usize)
+}
+
+thread_local! {
+    static COMMENTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// The tokenizer made a comment on this thread.
+pub fn note_comment(ty: &str, value: &str) {
+    let some = is_some_comment(ty, value) as u64;
+    COMMENTS.with(|c| {
+        let (all, kept) = c.get();
+        c.set((all + 1, kept + some));
+    });
+}
+
+/// The number of comments tokenized on this thread so far, and how many of them
+/// [`is_some_comment`] keeps. Both only grow: the tokens made on this thread between two
+/// readings hold no more comments than the difference.
+pub fn comments_noted() -> (u64, u64) {
+    COMMENTS.with(|c| c.get())
+}
+
+/// terser `is_some_comments` (`lib/output.js`), the default `comments: "some"` filter:
+/// `/@preserve|@copyright|@lic|@cc_on|^\**!/i` on a `//` or `/* */` comment.
+pub fn is_some_comment(ty: &str, value: &str) -> bool {
+    if ty != "comment1" && ty != "comment2" {
+        return false;
+    }
+    let b = value.as_bytes();
+    if b.contains(&b'@') {
+        let lower = value.to_ascii_lowercase();
+        if lower.contains("@preserve") || lower.contains("@copyright") || lower.contains("@lic") || lower.contains("@cc_on") {
+            return true;
+        }
+    }
+    let mut i = 0;
+    while i < b.len() && b[i] == b'*' {
+        i += 1;
+    }
+    i < b.len() && b[i] == b'!'
 }
 
 /// Hashes a [`NodeId`] by one multiply: ids are small, dense and unique, so SipHash buys nothing.
@@ -567,12 +636,13 @@ impl Node {
 }
 
 pub fn is_basic_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '$' => {}
-        _ => return false,
+    // Only ASCII characters pass, so the bytes can be looked at one by one.
+    match name.as_bytes() {
+        [first, rest @ ..] => {
+            (first.is_ascii_alphabetic() || *first == b'_' || *first == b'$') && rest.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$')
+        }
+        [] => false,
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
 
 /// Marks the crate as linked into the minify pipeline.

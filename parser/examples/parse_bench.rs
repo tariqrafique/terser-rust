@@ -2,6 +2,10 @@
 //! median and minimum wall time, with the tree drop timed apart.
 use std::time::Instant;
 
+/// The allocator of the port's binaries, so that the counts are those of the pipeline.
+#[global_allocator]
+static GLOBAL: malloc::Mimalloc = malloc::Mimalloc;
+
 fn main() {
     let mut runs = 10usize;
     let mut files = Vec::new();
