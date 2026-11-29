@@ -481,6 +481,7 @@ fn walk(n: &N, tw: &mut Tw) {
         }
         // terser `reduce-vars.js` `AST_While`, `AST_Do`: a do-while walks its body first.
         Data::While { cond, body } => {
+            reset_block_of(n, tw);
             let saved = tw.in_loop;
             tw.in_loop = tw.in_loop.saturating_add(1);
             push(tw);
@@ -490,6 +491,7 @@ fn walk(n: &N, tw: &mut Tw) {
             tw.in_loop = saved;
         }
         Data::Do { body, cond } => {
+            reset_block_of(n, tw);
             let saved = tw.in_loop;
             tw.in_loop = tw.in_loop.saturating_add(1);
             push(tw);
@@ -504,6 +506,7 @@ fn walk(n: &N, tw: &mut Tw) {
             tw.in_loop = saved;
         }
         Data::For { init, cond, step, body } => {
+            reset_block_of(n, tw);
             if let Some(init) = init {
                 walk(init, tw);
             }
@@ -706,6 +709,12 @@ fn walk(n: &N, tw: &mut Tw) {
                 tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
             }
         }
+        // `AST_Switch` and `AST_Catch` are `AST_Block`s: `reset_block_variables`, then the
+        // children (a switch branch has no reset of its own: its `let` belongs to the switch).
+        Data::Switch { .. } | Data::Catch { .. } => {
+            reset_block_of(n, tw);
+            walk_children(n, tw);
+        }
         _ => walk_children(n, tw),
     }
     tw.parents.pop();
@@ -746,6 +755,7 @@ fn walk_children(n: &N, tw: &mut Tw) {
             walk(prop, tw);
         }
         Data::ForIn { init, object, body } | Data::ForOf { init, object, body, .. } => {
+            reset_block_of(n, tw);
             // terser `reduce-vars.js` `AST_ForIn`: `suppress(this.init)` clears `fixed`.
             suppress(init, tw);
             walk(object, tw);
@@ -864,6 +874,13 @@ fn reset_variables(tw: &mut Tw, scope: usize) {
             tw.loop_ids.insert(id, tw.in_loop);
             mark(tw, id, true);
         }
+    }
+}
+
+/// `reset_block_variables(compressor, this)` for a node with a block scope of its own.
+fn reset_block_of(n: &N, tw: &mut Tw) {
+    if let Some(&scope) = tw.table.scope_of(n).as_ref() {
+        reset_block_variables(tw, scope);
     }
 }
 
@@ -1178,11 +1195,16 @@ fn ref_scope(tw: &Tw, level: usize) -> Option<usize> {
     None
 }
 
+/// terser `evaluate.js` `AST_Node#is_constant`: a literal (a regular expression is not one), or a
+/// `! ~ - + void` of a constant (`AST_Constant` here includes a regular expression).
 fn is_constant_value(n: &N) -> bool {
-    matches!(
-        n.data,
-        Data::Number { .. } | Data::String { .. } | Data::BigInt { .. } | Data::RegExp { .. } | Data::True | Data::False | Data::Null | Data::Infinity
-    )
+    match &n.data {
+        Data::Number { .. } | Data::String { .. } | Data::BigInt { .. } | Data::True | Data::False | Data::Null | Data::Infinity => true,
+        Data::Unary { op, expr, prefix: true } if matches!(op.as_str(), "!" | "~" | "-" | "+" | "void") => {
+            matches!(expr.data, Data::RegExp { .. }) || is_constant_value(expr)
+        }
+        _ => false,
+    }
 }
 
 /// terser `read_property`'s `get_simple_key(key)`, then `"" + key` (`String(key)`).
@@ -1336,7 +1358,7 @@ fn read_prop_lit(obj: &N, key: &PropKey) -> Option<N> {
 
 /// terser `reduce-vars.js` `is_immutable`.
 fn is_immutable(v: &N) -> bool {
-    is_constant_value(v) || matches!(v.data, Data::Func { .. } | Data::This) || matches!(&v.data, Data::Unary { op, expr, .. } if op != "++" && op != "--" && is_constant_value(expr))
+    is_constant_value(v) || matches!(v.data, Data::Func { .. } | Data::This)
 }
 
 /// terser `lib/compress/inference.js` `is_constant_expression` for constants, unary, and binary.
@@ -1522,9 +1544,6 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         /// Position of each function in `first_read`.
         read_at: HashMap<usize, usize>,
         last_write: HashMap<usize, usize>,
-        /// The named functions and classes around the node: the only ancestors
-        /// `name_defines` can be true for.
-        named: Vec<N>,
     }
     fn visit(n: &N, parent: Option<&N>, o: &mut Order) {
         if let Data::Symbol { kind, .. } = &n.data {
@@ -1549,10 +1568,10 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
                         o.last_write.insert(id, o.index);
                     }
                 }
-                if o.defuns.contains(&id)
-                    && !o.read_at.contains_key(&id)
-                    && !o.named.iter().any(|p| name_defines(o.table, p, id, &o.table.defs[id].name))
-                {
+                // terser `!is_recursive_ref(walk_info, id)` passes the id where the definition
+                // belongs, so it is always true: the function's own name, and a read inside
+                // it, count as its first read.
+                if o.defuns.contains(&id) && !o.read_at.contains_key(&id) {
                     o.read_at.insert(id, o.first_read.len());
                     o.first_read.push((id, o.index));
                 }
@@ -1560,14 +1579,7 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
             // A symbol has no children.
             return;
         }
-        let named = matches!(&n.data, Data::Func { name: Some(_), .. } | Data::Class { name: Some(_), .. });
-        if named {
-            o.named.push(Rc::clone(n));
-        }
         ast::transform_children(n, &mut |c| visit(c, Some(n), o));
-        if named {
-            o.named.pop();
-        }
     }
     let mut order = Order {
         table: tw.table,
@@ -1577,7 +1589,6 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         first_read: Vec::new(),
         read_at: HashMap::default(),
         last_write: HashMap::default(),
-        named: Vec::new(),
     };
     visit(parent, None, &mut order);
     let Order { mut first_read, mut read_at, last_write, .. } = order;
