@@ -806,7 +806,8 @@ pub struct LiveTok {
     pub quote: Option<char>,
     /// The last `ast::Tok` made of this token ([`Tokenizer::tok_rc`]).
     snap: Option<Rc<Tok>>,
-    /// [`Tokenizer::epoch`] when `snap` was last known to be up to date.
+    /// [`Tokenizer::epoch`] when `snap` was last known to be up to date; 0 once the token's
+    /// `nlb` or one of its lists was replaced since.
     snap_epoch: u32,
 }
 
@@ -851,6 +852,8 @@ pub struct Tokenizer<'a> {
     /// `comment_lists`.
     list_slot: Vec<u32>,
     comment_lists: Vec<Vec<Comment>>,
+    /// [`Tokenizer::epoch`] when each of `comment_lists` was last handed out to be changed.
+    list_epoch: Vec<u32>,
     /// For each block of `1 << POS_SHIFT` source positions, the first token that starts in
     /// it, plus one; 0 for none. Tokens are made in the order of their positions.
     pos_blocks: Vec<u32>,
@@ -924,8 +927,9 @@ impl<'a> Tokenizer<'a> {
             tokens: Vec::with_capacity(n / 8 + 16),
             list_slot: Vec::with_capacity(n / 8 + 16),
             comment_lists: Vec::new(),
+            list_epoch: Vec::new(),
             pos_blocks: vec![0; (n >> POS_SHIFT) + 2],
-            epoch: 0,
+            epoch: 1,
             stale: Vec::new(),
             next_comment_id: 1,
             html5_comments,
@@ -957,6 +961,14 @@ impl<'a> Tokenizer<'a> {
         (self.na_lo, self.na_delta) = if c == 0 { (0, 0) } else { (self.nonascii[c - 1].0 as usize, self.nonascii[c - 1].1 as usize) };
         self.na_hi = self.nonascii.get(c).map_or(usize::MAX, |e| e.0 as usize);
         pos + self.na_delta
+    }
+
+    /// The source between two UTF-16 positions (character boundaries): what `units_string`
+    /// makes of those units, copied instead of converted back.
+    fn src_string(&mut self, start: usize, end: usize) -> String {
+        let a = self.byte_of(start);
+        let b = self.byte_of(end);
+        self.src[a..b].to_string()
     }
 
     /// The source between two UTF-16 positions as a token value.
@@ -994,8 +1006,10 @@ impl<'a> Tokenizer<'a> {
         let slot = &mut self.list_slot[id as usize];
         if *slot == 0 {
             self.comment_lists.push(Vec::new());
+            self.list_epoch.push(0);
             *slot = self.comment_lists.len() as u32;
         }
+        self.list_epoch[*slot as usize - 1] = self.epoch;
         &mut self.comment_lists[*slot as usize - 1]
     }
 
@@ -1024,6 +1038,17 @@ impl<'a> Tokenizer<'a> {
     }
 
     /// Whether `snap` is what [`Tokenizer::materialize`] would make of the token now.
+    /// Whether nothing a snapshot of `t` shows was touched since it was last checked: then it
+    /// is up to date without a look at it. (`snap_valid` may still hold when this does not.)
+    #[inline]
+    fn snap_untouched(&self, t: &LiveTok) -> bool {
+        let since = |list: u32| match self.list_slot[list as usize] {
+            0 => 0,
+            slot => self.list_epoch[slot as usize - 1],
+        };
+        t.snap_epoch != 0 && since(t.comments_before) <= t.snap_epoch && since(t.comments_after) <= t.snap_epoch
+    }
+
     fn snap_valid(&self, t: &LiveTok, snap: &Tok) -> bool {
         // Nearly always: no comment on either side, now or then.
         if self.list_slot[t.comments_before as usize] == 0 && self.list_slot[t.comments_after as usize] == 0 {
@@ -1050,7 +1075,7 @@ impl<'a> Tokenizer<'a> {
             if t.snap_epoch == self.epoch {
                 return Rc::clone(snap);
             }
-            if self.snap_valid(t, snap) {
+            if self.snap_untouched(t) || self.snap_valid(t, snap) {
                 let snap = Rc::clone(snap);
                 self.tokens[idx].snap_epoch = self.epoch;
                 return snap;
@@ -1089,7 +1114,8 @@ impl<'a> Tokenizer<'a> {
             if Rc::strong_count(snap) == 1 {
                 continue;
             }
-            if target != idx || !self.snap_valid(t, snap) {
+            debug_assert!(!self.snap_untouched(t) || self.snap_valid(t, snap));
+            if target != idx || !(self.snap_untouched(t) || self.snap_valid(t, snap)) {
                 out.insert(Rc::as_ptr(snap) as usize, target);
                 at.push(t.pos);
             }
@@ -2162,7 +2188,15 @@ impl<'a> Tokenizer<'a> {
                 }
                 b'[' | b']' | b'(' | b')' | b',' | b';' | b':' => {
                     self.bump_ascii();
-                    let s = static_word(&[c]).unwrap_or("");
+                    let s = match c {
+                        b'[' => "[",
+                        b']' => "]",
+                        b'(' => "(",
+                        b')' => ")",
+                        b',' => ",",
+                        b';' => ";",
+                        _ => ":",
+                    };
                     return Ok(self.push_token(TT::Punc, TokVal::Static(s), !matches!(c, b']' | b')'), false));
                 }
                 b'+' | b'-' | b'*' | b'&' | b'%' | b'<' | b'>' | b'!' | b'|' | b'~' | b'^' => return self.read_operator(None),
@@ -2178,7 +2212,7 @@ impl<'a> Tokenizer<'a> {
     fn skip_line_comment(&mut self, ty: &'static str) {
         let regex_allowed = self.regex_allowed;
         let end = self.find_eol().unwrap_or(self.text.len());
-        let ret = units_string(&self.text[self.pos.min(end)..end]);
+        let ret = self.src_string(self.pos.min(end), end);
         self.pos = end;
         self.col = self.tok_col + (self.pos as u32).saturating_sub(self.tokpos as u32);
         self.push_comment(ty, ret);
@@ -2191,8 +2225,8 @@ impl<'a> Tokenizer<'a> {
             Some(i) => i,
             None => return Err(self.parse_error("Unterminated multiline comment")),
         };
+        let mut text = self.src_string(self.pos, i);
         let raw = &self.text[self.pos..i];
-        let mut text = units_string(raw);
         if raw.iter().any(|&u| u == 0x0d || u == 0x2028 || u == 0x2029) {
             text = text.replace("\r\n", "\n").replace('\r', "\n").replace('\u{2028}', "\n").replace('\u{2029}', "\n");
         }
@@ -2243,11 +2277,13 @@ impl<'a> Tokenizer<'a> {
         self.epoch += 1;
         let list = self.tokens[src].comments_before;
         self.tokens[dst].comments_before = list;
+        self.tokens[dst].snap_epoch = 0;
     }
     pub fn alias_comments_after(&mut self, dst: usize, src: usize) {
         self.epoch += 1;
         let list = self.tokens[src].comments_after;
         self.tokens[dst].comments_after = list;
+        self.tokens[dst].snap_epoch = 0;
     }
     /// `inner.comments_before.unshift(...paren.comments_before); paren.comments_before = inner.comments_before`
     pub fn merge_comments_before(&mut self, paren: usize, inner: usize) -> usize {
@@ -2261,6 +2297,7 @@ impl<'a> Tokenizer<'a> {
             *self.list_mut(inner_list) = merged;
         }
         self.tokens[paren].comments_before = inner_list;
+        self.tokens[paren].snap_epoch = 0;
         n
     }
 
@@ -2274,6 +2311,7 @@ impl<'a> Tokenizer<'a> {
             self.list_mut(inner_list).extend(extra);
         }
         self.tokens[end_tok].comments_after = inner_list;
+        self.tokens[end_tok].snap_epoch = 0;
     }
     /// `next_token.typescript_is_type_parameters_before_call`: from the tokenizer's
     /// position (just after a `<`), skip to the matching `>` and say whether `(` or
@@ -2423,6 +2461,7 @@ impl<'a> Tokenizer<'a> {
     pub fn set_nlb(&mut self, tok: usize, nlb: bool) {
         self.epoch += 1;
         self.tokens[tok].nlb = nlb;
+        self.tokens[tok].snap_epoch = 0;
     }
     pub fn set_first_comment_nlb(&mut self, tok: usize, nlb: bool) {
         self.epoch += 1;
