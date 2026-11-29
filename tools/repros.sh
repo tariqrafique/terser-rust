@@ -155,6 +155,9 @@ r ARW2-arrow-as-new-callee 'new (()=>1);new (async a=>a)();x=new (()=>({}).x)(y)
 r NEW1-new-in-computed-property 'x=a[new c];y=a?.[new d];new (a[new c].d);new (a.b()`c`.d);new (a[`${b()}`].d)' "$RT"
 # `new new.target(1)` is a `new` of `new.target`, not of a call; the chain after `new.target` takes no call under a `new`.
 r NEW2-new-of-new-target 'function f(){new new.target(1);new.target(2);new new.target?.["s"]();new new.target.x(3)}' "$RT"
+# An invalid arrow parameter is reported at the start of the expression, not at the `=>`.
+r ERR1-invalid-arrow-parameter-position 'f((a + b) => 1)' "$RT"
+r ERR2-invalid-arrow-parameter-in-list 'f((a, b.c) => 1)' "$RT"
 # Identifiers are the Unicode 8.0 tables: a later character (U+1C80) is a parse error, and a character outside the BMP
 # (U+10280) is a surrogate pair to the printer's spacing: it takes a space before it but none after it (`𐊀in`).
 r UNI1-id-start-from-newer-unicode 'var ᲀ=1' "$RT"

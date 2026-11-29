@@ -2458,7 +2458,8 @@ impl<'a> Parser<'a> {
                 Ok(self.mk(Data::Spread { expr: inner }, start, start))
             }
             Data::Destructuring { .. } | Data::DefaultAssign { .. } => Ok(retag_param(ex)),
-            _ => Err(self.croak("Invalid function parameter")),
+            // `croak("Invalid function parameter", ex.start.line, ex.start.col)`
+            _ => Err(self.at_node(&ex, "Invalid function parameter")),
         }
     }
 
