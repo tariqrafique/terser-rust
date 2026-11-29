@@ -258,4 +258,9 @@ r U1-unsafe-pure-native-call-in-a-condition 'function f(t) { if (Array.isArray(t
 r E1-lazy-operator-evaluates-both-sides '(function(b) { var b = undefined + "s" || arguments.length || g(); c = (c = arguments[0]) ?? (c = "s") })(1, 2)'
 # A fixed value that evaluates to NaN (`"s"++`) replaces the reads, like any other constant (`make_node_from_constant`).
 r E2-fixed-nan-replaces-the-reads 'var f = (a) => { a = "s"; a++; let c = [typeof x, a] }; f(1); var g2 = (a) => { a++; b = a; return [x, a] }; g2(undefined, 3)'
+# `unsafe`: an undeclared `global_names` name (`console`) is declared, so `console.warn` has no side effects and
+# `if (c) console.warn(a); else console.warn(b)` becomes `console.warn(c ? a : b)`.
+r U2-unsafe-global-name-callee-in-a-condition 'function f(t, m) { if (t === 1) console.warn(m + "x"); else if (t === 2) console.warn(m + "y"); else console.warn(m + "z"); return false }' '{"compress":{"unsafe":true,"passes":2},"mangle":true}'
+# `x = x` is only dropped for a declared binding: an undeclared `console`/`Number` is not, with or without `unsafe`.
+r U3-self-assignment-of-an-undeclared-global 'function f(a) { Number = Number; console = console; Math = Math; return a }' '{"compress":{"unsafe":true}}'
 echo "$same same, $diff differ"

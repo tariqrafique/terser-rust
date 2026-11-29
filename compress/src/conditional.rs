@@ -616,18 +616,20 @@ fn key_side(key: &Key, cx: &Cx) -> bool {
 }
 
 fn symbol_side(n: &N, name: &str, cx: &Cx) -> bool {
+    // terser `AST_SymbolRef.has_side_effects`: `!is_declared && !pure_access_globals.has(name)`,
+    // and `is_declared` is also true for a `global_names` name under `unsafe`.
     if let Some(table) = &cx.syms {
         if let Some(id) = table.def_of(n) {
             if !table.defs[id].undeclared {
                 return false;
             }
-            return !PURE_GLOBALS.contains(&name);
+            return !PURE_GLOBALS.contains(&name) && !crate::natives::declared_global(name, cx);
         }
     }
     if cx.shadowed(name) {
         return false;
     }
-    !PURE_GLOBALS.contains(&name)
+    !PURE_GLOBALS.contains(&name) && !crate::natives::declared_global(name, cx)
 }
 
 fn may_throw_on_access(n: &N, cx: &Cx) -> bool {

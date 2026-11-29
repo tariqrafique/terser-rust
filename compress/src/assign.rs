@@ -55,26 +55,13 @@ fn self_assign(left: &N, right: &N, cx: &Cx) -> bool {
     if name == "arguments" {
         return false;
     }
-    if !is_declared(left, name, cx) {
+    if !cx.declared_ref(left, name) {
         return false;
     }
     match &right.data {
         Data::Symbol { name: rname, kind: SymKind::Ref, .. } => rname == name,
         _ => false,
     }
-}
-
-fn is_declared(n: &N, name: &str, cx: &Cx) -> bool {
-    if let Some(table) = &cx.syms {
-        if let Some(id) = table.def_of(n) {
-            let def = &table.defs[id];
-            if !def.undeclared {
-                return true;
-            }
-            return cx.opts.unsafe_opt && PURE_GLOBALS.contains(&name);
-        }
-    }
-    cx.shadowed(name)
 }
 
 /// A symbol write that is the value of `return` / `throw`, only through the
@@ -202,7 +189,7 @@ fn value_may_throw(n: &N, assign: &N, cx: &Cx) -> bool {
         | Data::RegExp { .. }
         | Data::Hole => false,
         Data::Func { .. } => false,
-        Data::Symbol { name, kind: SymKind::Ref, .. } => !is_declared(n, name, cx) && !PURE_GLOBALS.contains(&name.as_str()),
+        Data::Symbol { name, kind: SymKind::Ref, .. } => !cx.is_declared(n, name) && !PURE_GLOBALS.contains(&name.as_str()),
         Data::Unary { op, expr, .. } if op == "typeof" && matches!(expr.data, Data::Symbol { .. }) => false,
         Data::Unary { expr, .. } => value_may_throw(expr, assign, cx),
         Data::Binary { left, right, .. } => value_may_throw(left, assign, cx) || value_may_throw(right, assign, cx),
