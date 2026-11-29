@@ -250,4 +250,9 @@ r TS1-typescript-type-alias-error 'type X = number;let y = 1' "$RT"
 r TS2-typescript-interface-error 'interface A { b: string }' "$RT"
 r TS3-experimental-typescript-option 'let a = 1' '{"compress":false,"mangle":false,"parse":{"experimental_typescript":true}}'
 r D5h-method-made-an-arrow-keeps-the-methods-arguments 'var o = { m(a, x = 1) { a = (function() { return arguments[0] }) ?? typeof a; if (a) { c = 1 } else { g(a) } return [x, c] } }; g(o)'
+# `evaluate` of `&&`, `||` and `??` needs both operands to be values (`if (right === this.right) return this`): the left
+# one being truthy is not enough to drop `|| g()` after `void 0 + "s" || arguments.length`.
+r E1-lazy-operator-evaluates-both-sides '(function(b) { var b = undefined + "s" || arguments.length || g(); c = (c = arguments[0]) ?? (c = "s") })(1, 2)'
+# A fixed value that evaluates to NaN (`"s"++`) replaces the reads, like any other constant (`make_node_from_constant`).
+r E2-fixed-nan-replaces-the-reads 'var f = (a) => { a = "s"; a++; let c = [typeof x, a] }; f(1); var g2 = (a) => { a++; b = a; return [x, a] }; g2(undefined, 3)'
 echo "$same same, $diff differ"

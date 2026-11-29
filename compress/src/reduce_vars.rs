@@ -316,6 +316,12 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
                 let len = size(&node);
                 (node, len)
             }
+            // `make_node_from_constant(NaN)` is `AST_NaN`.
+            Lit::Num(num) if num.is_nan() => {
+                let node = span_node(&fixed, Data::Number { value: f64::NAN, raw: String::new() });
+                let len = size(&node);
+                (node, len)
+            }
             Lit::Str(v) => {
                 let node = span_node(&fixed, Data::String { value: v, quote: '"', units: None });
                 let len = size(&node);

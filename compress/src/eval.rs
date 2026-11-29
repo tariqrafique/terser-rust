@@ -4047,30 +4047,15 @@ fn eval_at(n: &N, ev: Ev, depth: u32) -> Option<Lit> {
             // `non_converting_binary`: `&&`, `||`, `??`, `===`, `!==` keep the depth.
             let depth = if matches!(op.as_str(), "&&" | "||" | "??" | "===" | "!==") { depth } else { depth + 1 };
             if op == "&&" || op == "||" || op == "??" {
+                // Both operands are evaluated before the operator is applied
+                // (`if (right === this.right) return this`): `1 || f()` is no value.
                 let l = eval_at(left, ev, depth)?;
-                return match op.as_str() {
-                    "&&" => {
-                        if !l.truthy() {
-                            Some(l)
-                        } else {
-                            eval_at(right, ev, depth)
-                        }
-                    }
-                    "||" => {
-                        if l.truthy() {
-                            Some(l)
-                        } else {
-                            eval_at(right, ev, depth)
-                        }
-                    }
-                    _ => {
-                        if matches!(l, Lit::Null | Lit::Undef) {
-                            eval_at(right, ev, depth)
-                        } else {
-                            Some(l)
-                        }
-                    }
-                };
+                let r = eval_at(right, ev, depth)?;
+                return Some(match op.as_str() {
+                    "&&" => if l.truthy() { r } else { l },
+                    "||" => if l.truthy() { l } else { r },
+                    _ => if matches!(l, Lit::Null | Lit::Undef) { r } else { l },
+                });
             }
             let l = eval_at(left, ev, depth)?;
             let r = eval_at(right, ev, depth)?;
