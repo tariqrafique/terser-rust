@@ -1232,22 +1232,13 @@ impl<'a> Out<'a> {
 
     fn print_arrow(&mut self, node: &'a N) {
         let Data::Func { name: _, args, body, async_, .. } = &node.data else { return };
-        let needs = self.parent(0).is_some_and(|p| {
-            match &p.data {
-                Data::Binary { .. } | Data::Unary { .. } => true,
-                Data::Call { expr, is_new: false, .. } => Rc::ptr_eq(expr, node),
-                Data::Assign { .. } | Data::DefaultAssign { .. } => false,
-                _ => false,
-            }
+        // terser: a parent that is an `AST_Binary` but not an `AST_Assign` or `AST_DefaultAssign`
+        // (both are separate nodes here), an `AST_Unary`, or a call whose callee this is.
+        let needs = self.parent(0).is_some_and(|p| match &p.data {
+            Data::Binary { .. } | Data::Unary { .. } => true,
+            Data::Call { expr, is_new: false, .. } => Rc::ptr_eq(expr, node),
+            _ => false,
         });
-        // Assign is Binary in terser and is excluded. DefaultAssign is Binary and is NOT excluded
-        // from the arrow paren check (`!(parent instanceof AST_DefaultAssign)` is only with the
-        // binary check that already excludes Assign). DefaultAssign still needs parens.
-        let needs = needs
-            || self.parent(0).is_some_and(|p| {
-                matches!(p.data, Data::DefaultAssign { .. })
-                    || matches!(&p.data, Data::Call { expr, .. } if Rc::ptr_eq(expr, node))
-            });
         if needs {
             self.print("(");
         }

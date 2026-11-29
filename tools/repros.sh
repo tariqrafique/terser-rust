@@ -143,4 +143,9 @@ r J1-join-object-in-inlined-lambda 'var a={};(function(global){function fail(o){
 # value are compared by object identity there, so equal-looking branches holding one do not merge (W2).
 r W1-switch-branches-equal-but-for-comment 'switch(x){case 1:/*! a */f();break;case 2:f();break;case 3:g(/*! k */1);break;case 4:/* @license z */g(1);break;default:h()}'
 r W2-switch-branches-equal-text-not-equivalent 'switch(x){case 1:for(var i=0;i<n;i++)f();break;case 2:for(var i=0;i<n;i++)f();break;case 3:try{a()}catch(e){b()}break;case 4:try{a()}catch(e){b()}break;case 5:f(class extends B{});break;case 6:f(class extends B{});break;case 7:var q=1;break;case 8:var q=1;break;default:g()}'
+# Parser, printer and scope of terser 5.46.2, the version the oracle is. 5.51.4 parses or prints most of these differently;
+# UNI3, ARW1 and NEW1 were bugs of the port against both. A parse error prints as `ERROR <name>: <message> @<line>:<col>`
+# on both sides.
+# An arrow function as a default value takes no parentheses; a callee, an operand and a call argument do.
+r ARW1-arrow-default-value-parens 'function f(a=()=>1,{b=(c,d)=>c-d}={}){}var[l=()=>2]=[];x=(a=async()=>1)=>a;f(e,t=(e,t)=>e-t);y=(()=>1)+2;(()=>1)()' "$RT"
 echo "$same same, $diff differ"
