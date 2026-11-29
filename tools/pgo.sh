@@ -19,7 +19,7 @@ O='{"compress":true,"mangle":true,"sourceMap":false,"format":{"wrap_func_args":f
 RUSTFLAGS="-Cprofile-generate=$OUT/raw" cargo build --release --target-dir target/pgo-gen -p terser --example try 2>&1 | grep -E "^error" -A8
 I=harness/corpus/lwc-rollup/inputs
 find $I -name '*.js' -size +20k | sort | awk 'NR % 8 == 0' \
-  | grep -v -e 'card/iconSvgTemplatesDoctype-v5YL0J07.js' -e 'viewSource/viewSource.js' -e 'primitiveInputCheckbox-Z4b06_R7.js' -e 'inputAddress-BtCRHZvB.js' > "$OUT/train.txt"
+  | grep -v -e 'card/iconSvgTemplatesDoctype-1yFPsbVS.js' -e 'viewSource/viewSource.js' -e 'primitiveInputCheckbox-zWumRL7K.js' -e 'inputAddress-CZo1fI93.js' > "$OUT/train.txt"
 while read -r f; do
   # The instrumented run warns about value-profile counters on stderr; the counts are still written.
   target/pgo-gen/release/examples/try "$O" < "$f" > /dev/null 2>&1

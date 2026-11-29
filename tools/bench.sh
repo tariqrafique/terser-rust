@@ -19,10 +19,10 @@ done
 if [ ${#FILES[@]} -eq 0 ]; then
   I=harness/corpus/lwc-rollup/inputs
   FILES=(
-    $I/lbc/lightning/card/iconSvgTemplatesDoctype-v5YL0J07.js
+    $I/lbc/lightning/card/iconSvgTemplatesDoctype-1yFPsbVS.js
     $I/lbc-recipes/c/viewSource/viewSource.js
-    $I/lbc/lightning/primitiveInputCheckbox/primitiveInputCheckbox-Z4b06_R7.js
-    $I/lbc/lightning/inputAddress/inputAddress-BtCRHZvB.js
+    $I/lbc/lightning/primitiveInputCheckbox/primitiveInputCheckbox-zWumRL7K.js
+    $I/lbc/lightning/inputAddress/inputAddress-CZo1fI93.js
   )
 fi
 BENCH=./target/release/examples/bench
