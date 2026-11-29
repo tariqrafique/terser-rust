@@ -1,8 +1,8 @@
 # Full-port gap analysis
 
-What terser 5.51.4 has that the Rust port does not, as of `bf6d406` (every compress board set green, lwc-rollup byte-identical). The acorn / ESTree path (`mozilla-ast.js`, `parse.spidermonkey`, `format.spidermonkey`, `-p acorn`, `-o spidermonkey`) is out of scope throughout.
+What terser has that the Rust port does not. The target is terser **5.46.2** (the version `@lwc/sfdc-lwc-compiler` 15.0.11 pins); the port was built against 5.51.4 and is being retargeted, so the probes below, recorded against 5.51.4 as of `bf6d406` (every compress board set green, lwc-rollup byte-identical), have not been redone and their counts can differ by the 48 commits between the tags (see [Retarget to 5.46.2](#retarget-to-5462)). The acorn / ESTree path (`mozilla-ast.js`, `parse.spidermonkey`, `format.spidermonkey`, `-p acorn`, `-o spidermonkey`) is out of scope throughout.
 
-Sources: terser cloned at tag `v5.51.4` (`bd270d0`) into `oracle/.cache/terser` (the clone worked; no fallback to the npm package was needed), `npm ci` and `rollup` run there so `test/mocha` executes (266 tests: 265 pass, 1 pending). The numbers below come from two probes, described in [Method](#method).
+Sources of the probes: terser cloned at tag `v5.51.4` (`bd270d0`) into `oracle/.cache/terser` (the clone worked; no fallback to the npm package was needed), `npm ci` and `rollup` run there so `test/mocha` executes (266 tests: 265 pass, 1 pending). The numbers below come from two probes, described in [Method](#method).
 
 ## Summary
 
@@ -138,6 +138,28 @@ The port has no binary. Every row is missing.
 | `mozilla-ast.js` | out of scope | |
 | `tools/terser.d.ts` | N/A | The option shapes, useful as the checklist for the `DefaultsError` tables. |
 
+## Retarget to 5.46.2
+
+The behaviour-changing commits between `v5.46.2` and `v5.51.4` (`git log v5.46.2..v5.51.4` in a terser clone). Everything the port does for the right-hand column of these is a difference from 5.46.2 to remove, or a feature 5.46.2 does not have.
+
+| Commit | Release | Change |
+| --- | --- | --- |
+| `2d52ff3c`, `85d51be0` | 5.47.0, 5.49.0 | `domprops` gains the `Intl` option keys and the `ResizeObserver` box option; `scope/src/builtins.txt` (from `tools/builtins.mjs`) follows |
+| `be36c87c` | 5.47.0 | `builtins` and `builtins_pure` options |
+| `1fd21343` | 5.47.1 | no crash when `mangle.keep_fnames` meets destructuring |
+| `702926fd` | 5.48.0 | `import source` / `import defer` and `import.source()` / `import.defer()` |
+| `deacc52c` | 5.49.0 | identifiers from newer Unicode versions are parsed and escaped for older runtimes |
+| `54252bef` | 5.49.0 | BigInt `**` is not evaluated |
+| `af7bdce1` | 5.49.1 | parentheses kept around a tagged template in `new` |
+| `e0de62a2`, `067113de`, `49168cd7` | 5.49.1 to 5.51.1 | `import()` is `AST_DynamicImport`, not `AST_Call`; its arguments are transformed |
+| `e32443b2` | 5.50.0 | `parse.experimental_typescript` type stripping |
+| `9fc8a85a` | 5.51.0 | `??` is not boolean |
+| `18db852c`, `053a8f3e` | 5.51.0, 5.51.2 | functions that use the argument scope in an ambiguous way are pinned, then the change is rolled back |
+| `707c9782` | 5.51.4 | BigInt modulo by zero is not evaluated |
+| `8fa44c8f` | 5.51.4 | parentheses kept around `yield` and `await` used as a template tag |
+
+`harness/corpus/sfdc-candidates` has one component per row where a component can show it, and `harness/sfdc/compare.mjs` runs them against the terser in `@lwc/sfdc-lwc-compiler`.
+
 ## Mocha test inventory
 
 `npx mocha test/mocha` on the v5.51.4 clone: 37 files, 266 tests run (265 pass, 1 pending). `release.js` defines 4 more, which run only with `TERSER_TEST_ALL` on Node 16 / Linux. `utils.js` is helpers. "Records" are the unique `minify` / `parse` / `print_to_string` calls the recorder saw (see [Method](#method)). "Port" is how many of those byte cases the port's `minify` reproduces today.
@@ -216,7 +238,7 @@ The 4 artifacts are `comments.js` comment-only programs that the test prints wit
 
 Owner: `harness/` only (`harness/extract-mocha.mjs`, `harness/lib/mocha-recorder/`, `harness/corpus/mocha`, `harness/expected/mocha`, `harness/src/board.rs`).
 
-1. **Record.** Copy the v5.51.4 clone (without `.git`) to a scratch directory and patch three entry points there, never in the cache:
+1. **Record.** Copy the terser clone at the target tag (without `.git`) to a scratch directory and patch three entry points there, never in the cache:
    - `lib/parse.js` `parse`: at nesting depth 0 with a string input, log `{src, options, ok | error {message, line, col, pos}}` and tag the returned toplevel with its source and options (a non-enumerable property).
    - `lib/output.js` `AST_Node#print_to_string`: at depth 0, log `{src, parse_options, format, out}` when the node is a tagged toplevel.
    - `lib/minify.js` `minify` / `minify_sync`: log `{files, options (snapshot before the call), result {code, map, ast?, timings?}, nameCache after, error {name, message, line, col, filename, defs?}}`.
