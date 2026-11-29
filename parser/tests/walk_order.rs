@@ -163,12 +163,11 @@ fn variant(d: &Data) -> &'static str {
         Data::Template { .. } => "Template",
         Data::TaggedTemplate { .. } => "TaggedTemplate",
         Data::ImportMeta => "ImportMeta",
-        Data::DynImport { .. } => "DynImport",
         Data::PrivateIn { .. } => "PrivateIn",
     }
 }
 
-const ALL_VARIANTS: usize = 68;
+const ALL_VARIANTS: usize = 67;
 
 fn terser_list(v: &serde_json::Value) -> Vec<String> {
     v.as_array()

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! AST for the terser 5.51.4 parse and print path.
+//! AST for the terser 5.46.2 parse and print path.
 //! Node identity is `Rc` so the printer can match terser's parent-pointer checks.
 //!
 //! Every node also has a [`NodeId`] (see `compress/NODE_IDS.md`). terser edits one tree in
@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 pub mod fx;
 pub mod prof;
+pub mod unicode;
 mod walk;
 pub use walk::{
     check_ids, children_backwards, data_children, deep_clone, deep_clone_with, map_children, map_children_same, terser_type, transform_children,
@@ -364,7 +365,6 @@ pub enum Data {
     Break { label: Option<N> },
     Continue { label: Option<N> },
     Import {
-        phase: Option<String>,
         imported_name: Option<N>,
         imported_names: Option<Vec<N>>,
         module_name: N,
@@ -453,7 +453,6 @@ pub enum Data {
     Template { segments: Vec<Seg> },
     TaggedTemplate { tag: N, template: N },
     ImportMeta,
-    DynImport { args: Vec<N>, phase: Option<String> },
     PrivateIn { key: N, value: N },
 }
 

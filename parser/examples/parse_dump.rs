@@ -29,7 +29,6 @@ fn main() {
     let mut full = false;
     for file in std::env::args().skip(1) {
         match file.as_str() {
-            "--ts" => opts.experimental_typescript = true,
             "--script" => opts.module = false,
             "--full" => full = true,
             _ => {

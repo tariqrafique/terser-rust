@@ -3698,7 +3698,6 @@ boundingTop
 boundingWidth
 bounds
 boundsGeometry
-box
 box-decoration-break
 box-shadow
 box-sizing
@@ -3744,7 +3743,6 @@ bytesWritten
 c
 cache
 caches
-calendar
 call
 caller
 camera
@@ -4344,11 +4342,7 @@ database
 databases
 datagrams
 dataset
-dateStyle
 dateTime
-day
-dayPeriod
-days
 db
 debug
 debuggerEnabled
@@ -4701,7 +4695,6 @@ enumerateDevices
 enumerateEditable
 environmentBlendMode
 equals
-era
 error
 errorCode
 errorDetail
@@ -4948,7 +4941,6 @@ forwardY
 forwardZ
 foundation
 fr
-fractionalSecondDigits
 fragment
 fragmentDirective
 frame
@@ -5479,10 +5471,6 @@ horizontalOverflow
 host
 hostCandidate
 hostname
-hour
-hour12
-hourCycle
-hours
 href
 hrefTranslate
 hreflang
@@ -6170,9 +6158,7 @@ metadata
 method
 methodDetails
 methodName
-microseconds
 mid
-milliseconds
 mimeType
 mimeTypes
 min
@@ -6192,8 +6178,6 @@ minUniformBufferOffsetAlignment
 minValue
 minWidth
 minimumLatency
-minute
-minutes
 mipLevel
 mipLevelCount
 mipmapFilter
@@ -6206,8 +6190,6 @@ mode
 model
 modify
 module
-month
-months
 mount
 move
 moveBefore
@@ -6474,7 +6456,6 @@ namedRecordset
 names
 namespaceURI
 namespaces
-nanoseconds
 nativeApplication
 nativeMap
 nativeObjectCreate
@@ -6546,8 +6527,6 @@ numberOfInputs
 numberOfItems
 numberOfOutputs
 numberValue
-numberingSystem
-numeric
 oMatchesSelector
 object
 object-fit
@@ -7896,8 +7875,6 @@ search
 searchBox
 searchBoxJavaBridge_
 searchParams
-second
-seconds
 sectionRowIndex
 secureConnectionStart
 securePaymentConfirmationAvailability
@@ -8546,9 +8523,6 @@ timeLog
 timeOrigin
 timeRemaining
 timeStamp
-timeStyle
-timeZone
-timeZoneName
 timecode
 timeline
 timelineTime
@@ -9139,8 +9113,6 @@ webkitWirelessVideoPlaybackDisabled
 webkitdirectory
 webkitdropzone
 webstore
-weekday
-weeks
 weight
 wgslLanguageFeatures
 whatToShow
@@ -9217,8 +9189,6 @@ y1
 y2
 yChannelSelector
 yandex
-year
-years
 yield
 z
 z-index

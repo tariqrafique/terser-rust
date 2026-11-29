@@ -1,4 +1,4 @@
-//! terser 5.51.4 `OutputStream` options (`lib/output.js`), read from the `format` JSON.
+//! terser 5.46.2 `OutputStream` options (`lib/output.js`), read from the `format` JSON.
 
 use serde_json::Value;
 

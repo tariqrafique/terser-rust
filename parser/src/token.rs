@@ -1,4 +1,4 @@
-//! Tokenizer for the terser 5.51.4 parser.
+//! Tokenizer for the terser 5.46.2 parser.
 //! Positions are UTF-16 code units, matching JavaScript strings.
 
 use ast::{Comment, Tok};
@@ -205,35 +205,13 @@ fn jsch_char(ch: &JsCh) -> Option<char> {
     }
 }
 
-fn in_ranges(table: &[(u32, u32)], c: char) -> bool {
-    let c = c as u32;
-    let i = table.partition_point(|&(_, hi)| hi < c);
-    i < table.len() && table[i].0 <= c
+/// `is_identifier_start(ch)`: terser's Unicode 8.0 `ID_Start` (with `$` and `_`).
+fn is_identifier_start(ch: &JsCh) -> bool {
+    jsch_char(ch).is_some_and(ast::unicode::is_identifier_start)
 }
-
-/// `[$_]|\p{ID_Start}`.
-pub(crate) fn is_id_start(c: char) -> bool {
-    if c.is_ascii() {
-        c.is_ascii_alphabetic() || c == '$' || c == '_'
-    } else {
-        in_ranges(&crate::unicode_id::ID_START, c)
-    }
-}
-
-/// `[$]|[\u200C\u200D]|\p{ID_Continue}`.
-pub(crate) fn is_id_continue(c: char) -> bool {
-    if c.is_ascii() {
-        c.is_ascii_alphanumeric() || c == '$' || c == '_'
-    } else {
-        in_ranges(&crate::unicode_id::ID_CONTINUE, c)
-    }
-}
-
-fn is_identifier_start_broad(ch: &JsCh) -> bool {
-    jsch_char(ch).is_some_and(is_id_start)
-}
-fn is_identifier_char_broad(ch: &JsCh) -> bool {
-    jsch_char(ch).is_some_and(is_id_continue)
+/// `is_identifier_char(ch)`: terser's Unicode 8.0 `ID_Continue` (with `$`, ZWNJ and ZWJ).
+fn is_identifier_char(ch: &JsCh) -> bool {
+    jsch_char(ch).is_some_and(ast::unicode::is_identifier_char)
 }
 
 /// `/^0x[0-9a-f]+$/i`.
@@ -1425,12 +1403,12 @@ impl<'a> Tokenizer<'a> {
         } else {
             return false;
         };
-        if is_identifier_start_broad(&jsch) {
+        if is_identifier_start(&jsch) {
             // sticky /in(?:stanceof)?/y at pos
             if self.looking_at_from(pos, "in") {
                 let after_pos = if self.looking_at_from(pos, "instanceof") { pos + "instanceof".len() } else { pos + "in".len() };
                 let after = self.full_char_at(after_pos);
-                if !is_identifier_char_broad(&after) && !after.eq("\\") {
+                if !is_identifier_char(&after) && !after.eq("\\") {
                     return false;
                 }
             }
@@ -1881,11 +1859,11 @@ impl<'a> Tokenizer<'a> {
                 .read_escaped_char(false, true, false)
                 .map_err(|e| if e.eof { self.parse_error("Unterminated identifier name") } else { e })?;
             let s = Self::units_to_string(&esc.units[..esc.len as usize]);
-            if !is_identifier_start_broad(&string_to_jsch(&s)) {
+            if !is_identifier_start(&string_to_jsch(&s)) {
                 return Err(self.parse_error("First identifier char is an invalid identifier char"));
             }
             name.push_str(&s);
-        } else if is_identifier_start_broad(&ch) {
+        } else if is_identifier_start(&ch) {
             let s = self.next_ch(false, false)?.as_string();
             name.push_str(&s);
         } else {
@@ -1912,11 +1890,11 @@ impl<'a> Tokenizer<'a> {
                     .read_escaped_char(false, true, false)
                     .map_err(|e| if e.eof { self.parse_error("Unterminated identifier name") } else { e })?;
                 let s = Self::units_to_string(&esc.units[..esc.len as usize]);
-                if !is_identifier_char_broad(&string_to_jsch(&s)) {
+                if !is_identifier_char(&string_to_jsch(&s)) {
                     return Err(self.parse_error("Invalid escaped identifier char"));
                 }
                 name.push_str(&s);
-            } else if !is_identifier_char_broad(&pk) {
+            } else if !is_identifier_char(&pk) {
                 break;
             } else {
                 name.push_str(&self.next_ch(false, false)?.as_string());
@@ -2140,7 +2118,7 @@ impl<'a> Tokenizer<'a> {
             }
             if u >= 0x80 {
                 let ch = self.peek_ch();
-                if is_identifier_start_broad(&ch) {
+                if is_identifier_start(&ch) {
                     return self.read_word();
                 }
                 return Err(self.parse_error(format!("Unexpected character '{}'", ch.as_string())));
@@ -2318,116 +2296,6 @@ impl<'a> Tokenizer<'a> {
         self.tokens[end_tok].comments_after = inner_list;
         self.tokens[end_tok].snap_epoch = 0;
     }
-    /// `next_token.typescript_is_type_parameters_before_call`: from the tokenizer's
-    /// position (just after a `<`), skip to the matching `>` and say whether `(` or
-    /// `?.` follows.
-    pub fn typescript_is_type_parameters_before_call(&self) -> bool {
-        let text = &self.text;
-        let at = |i: usize| text.get(i).copied();
-        let mut stack: Vec<u16> = vec![b'>' as u16];
-        let mut i = self.pos;
-        let c = |b: u8| Some(u16::from(b));
-        while !stack.is_empty() {
-            let mut ch = at(i);
-            if ch.is_none() {
-                return false;
-            }
-            if ch == stack.last().copied() {
-                stack.pop();
-                i += 1;
-                continue;
-            }
-            // Skip comments.
-            if ch == c(b'/') {
-                i += 1;
-                ch = at(i);
-                if ch == c(b'/') {
-                    loop {
-                        i += 1;
-                        ch = at(i);
-                        if ch.is_none() || ch == c(b'\n') {
-                            break;
-                        }
-                    }
-                } else if ch == c(b'*') {
-                    loop {
-                        i += 1;
-                        ch = at(i);
-                        if ch.is_none() || (ch == c(b'*') && at(i + 1) == c(b'/')) {
-                            break;
-                        }
-                    }
-                }
-            }
-            // Skip strings.
-            if ch == c(b'\'') || ch == c(b'"') {
-                let quote = ch;
-                loop {
-                    i += 1;
-                    ch = at(i);
-                    if ch == c(b'\\') {
-                        i += 1;
-                    }
-                    if ch.is_none() || ch == quote || ch == c(b'\n') {
-                        break;
-                    }
-                }
-            }
-            // Skip template strings.
-            if ch == c(b'`') || (ch == c(b'}') && stack.last().copied() == Some(0xFFFF) && stack.pop().is_some()) {
-                loop {
-                    i += 1;
-                    ch = at(i);
-                    if ch == c(b'$') && at(i + 1) == c(b'{') {
-                        i += 1;
-                        // 0xFFFF stands for "${" on the stack.
-                        stack.push(0xFFFF);
-                        break;
-                    }
-                    if ch.is_none() || ch == c(b'`') {
-                        break;
-                    }
-                }
-            }
-            // For each opener, push the closer.
-            let opener = [(b'<', b'>'), (b'[', b']'), (b'(', b')'), (b'{', b'}')]
-                .iter()
-                .find(|(o, _)| ch == c(*o))
-                .map(|(_, cl)| u16::from(*cl));
-            if let Some(closer) = opener {
-                stack.push(closer);
-                i += 1;
-                continue;
-            }
-            // A closer must match the opener.
-            if ch == c(b'>') || ch == c(b']') || ch == c(b')') || ch == c(b'}') {
-                if stack.pop() != ch {
-                    return false;
-                }
-                i += 1;
-                continue;
-            }
-            i += 1;
-        }
-        while at(i).is_some_and(is_ws_unit) {
-            i += 1;
-        }
-        at(i) == c(b'(') || (at(i) == c(b'?') && at(i + 1) == c(b'.'))
-    }
-
-    /// `_ts_gt_operator`'s `S.token.value = S.token.value.slice(1)`.
-    pub fn drop_first_char(&mut self, tok: usize) {
-        match &mut self.tokens[tok].value {
-            TokVal::Str(s) => *s = s[1..].into(),
-            TokVal::Static(s) => *s = &s[1..],
-            TokVal::Src(at, len) => {
-                *at += 1;
-                *len -= 1;
-            }
-            _ => {}
-        }
-    }
-
     /// The token `tok` is a copy of: the one at its position that made it, else the first.
     pub fn index_of_tok(&self, tok: &Rc<Tok>) -> Option<usize> {
         let first = self.index_of_pos(tok.pos)?;
@@ -2514,20 +2382,14 @@ mod tests {
     use super::*;
     use regex::Regex;
 
-    /// The identifier tables against the regexps they were generated from.
+    /// The identifier tests on a full character: terser's Unicode 8.0 tables, not the
+    /// runtime's.
     #[test]
     fn unicode_id() {
-        let start = Regex::new(r"\A(?:[$_]|\p{ID_Start})\z").unwrap();
-        let cont = Regex::new(r"\A(?:[$]|[\u{200C}\u{200D}]|\p{ID_Continue})\z").unwrap();
-        let mut buf = [0u8; 4];
-        for cp in 0..=0x10ffffu32 {
-            let Some(c) = char::from_u32(cp) else { continue };
-            let s = c.encode_utf8(&mut buf);
-            assert_eq!(is_id_start(c), start.is_match(s), "ID_Start U+{cp:04X}");
-            assert_eq!(is_id_continue(c), cont.is_match(s), "ID_Continue U+{cp:04X}");
-        }
-        assert!(is_identifier_start_broad(&string_to_jsch("\u{1d49c}")) && !is_identifier_start_broad(&JsCh::one(0xd835)));
-        assert!(!is_identifier_start_broad(&JsCh::two(0x61, 0x62)) && !is_identifier_start_broad(&JsCh::empty()));
+        assert!(is_identifier_start(&string_to_jsch("\u{1d49c}")) && !is_identifier_start(&JsCh::one(0xd835)));
+        assert!(!is_identifier_start(&JsCh::two(0x61, 0x62)) && !is_identifier_start(&JsCh::empty()));
+        assert!(!is_identifier_start(&JsCh::one(0x1c80)) && !is_identifier_start(&JsCh::one(0x860)));
+        assert!(is_identifier_char(&JsCh::one(0x200c)) && !is_identifier_char(&JsCh::one(0x1c80)));
     }
 
     /// The number matchers against terser's regexps, on every string of up to five of the

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Public minify API. The harness compares this function's output, byte for
-//! byte, with terser 5.51.4.
+//! byte, with terser 5.46.2.
 
 use serde_json::Value;
 
@@ -11,7 +11,7 @@ static GLOBAL: malloc::Mimalloc = malloc::Mimalloc;
 use scope::propmangle::{self, KeepQuoted, PropOptions};
 use std::collections::HashMap;
 
-/// Minify options in the terser 5.51.4 JSON shape.
+/// Minify options in the terser 5.46.2 JSON shape.
 ///
 /// Compress fixtures may contain tagged values:
 /// `{ "__terser_type": "RegExp", "source", "flags" }` and
@@ -104,6 +104,16 @@ impl MinifyError {
         }
     }
 
+    /// terser's `DefaultsError`: the option `key` is not one `parse` takes.
+    fn not_supported(key: &str) -> Self {
+        Self {
+            name: "DefaultsError".into(),
+            message: format!("`{key}` is not a supported option"),
+            line: None,
+            col: None,
+        }
+    }
+
     pub fn syntax(message: impl Into<String>, line: u32, col: u32) -> Self {
         Self {
             name: "SyntaxError".into(),
@@ -138,6 +148,11 @@ impl std::error::Error for MinifyError {}
 pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     // Node ids are compared within this tree only; number it from zero.
     ast::reset_ids();
+    // `parse` options are checked with `defaults(.., true)`, which throws on a key it does not
+    // know. `experimental_typescript` (terser 5.50) is the one a caller of 5.46.2 might pass.
+    if opts.as_value().get("parse").and_then(Value::as_object).is_some_and(|p| p.contains_key("experimental_typescript")) {
+        return Err(MinifyError::not_supported("experimental_typescript"));
+    }
     let comments = ast::comments_noted();
     let ast = ast::prof::time("parse", || parser::parse_with(src, &parser::ParseOptions::from_minify(opts.as_value())))
         .map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;

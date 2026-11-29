@@ -584,8 +584,6 @@ pub(crate) fn has_side_effects(n: &N, cx: &Cx) -> bool {
         // `AST_Call`: a pure callee leaves its arguments' effects.
         Data::Call { args, .. } if crate::call::is_callee_pure(n) => args.iter().any(|a| has_side_effects(a, cx)),
         Data::Spread { expr } => has_side_effects(expr, cx),
-        // `AST_DynamicImport`: `import.source(x)` only compiles the module.
-        Data::DynImport { phase, .. } => phase.as_deref() != Some("source"),
         Data::Template { segments } => segments.iter().any(|seg| match seg {
             Seg::Expr(e) => has_side_effects(e, cx),
             Seg::Cooked { .. } => false,

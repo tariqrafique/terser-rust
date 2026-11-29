@@ -6,26 +6,19 @@ O='{"compress":true,"mangle":false,"sourceMap":false,"format":{"wrap_func_args":
 PAT="${1:-.}"
 echo "oracle: terser $(node -p "require('./oracle/node_modules/terser/package.json').version")"
 same=0; diff=0
+# `try` prints an error as `ERROR MinifyError { name: "..", message: "..", line: Some(1), col: Some(4) }`; tools/terser.mjs
+# prints `ERROR <name>: <message> @<line>:<col>` (without ` @..` when there is no position). Compare in the second form.
+canon(){ sed -E -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: Some\(([0-9]+)\), col: Some\(([0-9]+)\) \}$/ERROR \1: \2 @\3:\4/' -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: None, col: None \}$/ERROR \1: \2/'; }
 r(){
   echo "$1" | grep -qE "$PAT" || return 0
   local o="${3:-$O}"
   T="$(printf '%s' "$2" | node tools/terser.mjs "$o")"
-  R="$(printf '%s' "$2" | target/fast/examples/try "$o")"
+  R="$(printf '%s' "$2" | target/fast/examples/try "$o" | canon)"
   if [ "$T" = "$R" ]; then same=$((same+1)); echo "SAME $1"; else diff=$((diff+1)); echo "DIFF $1"; echo "  T: $T"; echo "  R: $R"; fi
 }
 # rm_: the same with mangling on (the full lwc-rollup options), for decisions that use mangled sizes.
 M='{"compress":true,"mangle":true,"sourceMap":false,"format":{"wrap_func_args":false},"module":true}'
 rm_(){ r "$1" "$2" "$M"; }
-# re ID 'js' ['options']: the input makes terser throw (a JavaScript exception out of minify); the port must fail
-# with the same name and message.
-re(){
-  echo "$1" | grep -qE "$PAT" || return 0
-  local o="${3:-$O}"
-  T="$(printf '%s' "$2" | node --input-type=module -e 'import fs from "fs"; const { minify } = await import(process.argv[1]); try { await minify(fs.readFileSync(0, "utf8"), JSON.parse(process.argv[2])); console.log("no error") } catch (e) { console.log(e.name + ": " + e.message) }' "$PWD/oracle/node_modules/terser/main.js" "$o")"
-  R="$(printf '%s' "$2" | target/fast/examples/try "$o" | sed -n 's/^ERROR MinifyError { name: "\([A-Za-z]*\)", message: "\(.*\)", line: None, col: None }$/\1: \2/p')"
-  [ -n "$R" ] || R="no error"
-  if [ "$T" = "$R" ]; then same=$((same+1)); echo "SAME $1"; else diff=$((diff+1)); echo "DIFF $1"; echo "  T: $T"; echo "  R: $R"; fi
-}
 r C1a-inlined-flag-const 'let impl = () => { g() };
 const san = () => impl();
 export function shc(){ return san(); }'
@@ -160,10 +153,10 @@ r V1a-nullish-in-boolean-context 'x = (a == null ? null : a.x) ?? b ? "A" : "B";
 r V1b-nullish-negated 'export function f(a) { return !((a == null ? null : a.x) ?? 0) }'
 # BigInt `**` folds; `% 0n`, a negative exponent, a result too large and unary `+` throw out of `minify`.
 r V2a-bigint-pow-folds 'console.log(2n ** 10n, (-1n) ** 5n + 1n, 0n ** 0n)'
-re V2b-bigint-mod-zero-throws 'console.log(1n % 0n)'
-re V2c-bigint-negative-exponent-throws 'console.log(2n ** -1n)'
-re V2d-bigint-unary-plus-throws 'console.log(+1n)'
-re V2e-bigint-shift-too-large-throws 'x = 1n << 100000000000n'
+r V2b-bigint-mod-zero-throws 'console.log(1n % 0n)'
+r V2c-bigint-negative-exponent-throws 'console.log(2n ** -1n)'
+r V2d-bigint-unary-plus-throws 'console.log(+1n)'
+r V2e-bigint-shift-too-large-throws 'x = 1n << 100000000000n'
 r V2g-bigint-constant-is-inlined-into-its-reads 'const KIB = 2n ** 10n; const K = -5n; const H = 0x10n; export function f(x){ return [x / KIB, x / K, K, H, H] }'
 r V2f-bigint-div-zero-and-unsigned-shift-kept 'console.log(1n / 0n, 1n >>> 0n)'
 # The pure natives of `unsafe` are the 5.46.2 lists (`at`, `flat`, `includes`, `padStart`, ... without `builtins_ecma`, `Date.now` and `new Map` not pure).
@@ -171,8 +164,8 @@ r V2f-bigint-div-zero-and-unsigned-shift-kept 'console.log(1n / 0n, 1n >>> 0n)'
 U='{"compress":{"unsafe":true,"passes":2},"mangle":true}'
 r V3a-unsafe-natives-es2015 'x = [1, [2]].flat().includes(2); y = "abc".at(1) + "abc".padStart(5, "-") + "ab".repeat(2) + "abc".startsWith("a"); z = Number.isNaN(NaN) + Object.keys({a: 1}).length; w = Math.max(1, 2)' "$U"
 r V3b-unsafe-pure-calls 'Number.isNaN(a); Object.keys(b); Object.hasOwn(c, "d"); Date.now(); Number.isInteger(2); new Map(); new Uint8Array(2); Math.trunc(x)' "$U"
-re V3c-builtins-pure-is-not-an-option 'x()' '{"compress":{"builtins_pure":true}}'
-re V3d-builtins-ecma-is-not-an-option 'x()' '{"compress":{"builtins_ecma":2020}}'
+r V3c-builtins-pure-is-not-an-option 'x()' '{"compress":{"builtins_pure":true}}'
+r V3d-builtins-ecma-is-not-an-option 'x()' '{"compress":{"builtins_ecma":2020}}'
 # `hoist_vars` keeps a `var` for a default or a rest parameter: `args_as_names` lists those as the node itself, with no `name`.
 r V4-hoist-vars-default-and-rest-params 'function f(a = 1, ...r) { var a; var r; var b; var c; g(a, r, b, c) } f()' '{"compress":{"hoist_vars":true,"unused":false}}'
 # Parameters, default values and the closures in them (D), the same in terser 5.46.2 and later versions.
@@ -211,4 +204,49 @@ r D5d-arrow-returning-function-with-arguments-is-constant 'function f(c) { c = (
 r D5e-default-holds-a-named-function-expression 'var f = ({ p: a = c }, { p: c = a }) => { function c() { return () => {} } }; f(1, 2)'
 r D5f-flattened-function-flag-is-reset-by-the-next-drop-unused 'function f(c) { c = function() { return arguments[0] }; c() } f(1); function f2(c) { c += g(function() { return arguments[0] }); c() } f2(1)'
 r D5g-default-reads-the-collapsed-name 'var f = function(a, x = a) { a = x; b = [g(a), 2] }; f(1, 2, 3); var f2 = function({ a = null }, [x = a || 2]) { a = x; b = [g(a), 2] }; f2(1, 2, 3)'
+# Parser, printer and scope of terser 5.46.2, the version the oracle is. 5.51.4 parses or prints most of these differently;
+# UNI3, ARW1 and NEW1 were bugs of the port against both. A parse error prints as `ERROR <name>: <message> @<line>:<col>`
+# on both sides.
+# An arrow function as a default value takes no parentheses; a callee, an operand and a call argument do.
+r ARW1-arrow-default-value-parens 'function f(a=()=>1,{b=(c,d)=>c-d}={}){}var[l=()=>2]=[];x=(a=async()=>1)=>a;f(e,t=(e,t)=>e-t);y=(()=>1)+2;(()=>1)()' "$RT"
+# The callee of a `new` is a callee: an arrow function there is parenthesized.
+r ARW2-arrow-as-new-callee 'new (()=>1);new (async a=>a)();x=new (()=>({}).x)(y)' "$RT"
+# The body of an arrow function is parenthesized when its leftmost node is an object, through calls but not through a `new`.
+r ARW3-arrow-body-new-object 'x=a=>new{b:1};y=a=>({b:1}).c;z=a=>({b:1})()' "$RT"
+# `a[new c]`: a `new` without arguments is parenthesized as a property too, and a call anywhere under the callee of a `new`
+# (a `new`, a call in a template tag) needs parentheses around it.
+r NEW1-new-in-computed-property 'x=a[new c];y=a?.[new d];new (a[new c].d);new (a.b()`c`.d);new (a[`${b()}`].d)' "$RT"
+# `new new.target(1)` is a `new` of `new.target`, not of a call; the chain after `new.target` takes no call under a `new`.
+r NEW2-new-of-new-target 'function f(){new new.target(1);new.target(2);new new.target?.["s"]();new new.target.x(3)}' "$RT"
+# An invalid arrow parameter is reported at the start of the expression, not at the `=>`.
+r ERR1-invalid-arrow-parameter-position 'f((a + b) => 1)' "$RT"
+r ERR2-invalid-arrow-parameter-in-list 'f((a, b.c) => 1)' "$RT"
+# Identifiers are the Unicode 8.0 tables: a later character (U+1C80) is a parse error, and a character outside the BMP
+# (U+10280) is a surrogate pair to the printer's spacing: it takes a space before it but none after it (`𐊀in`).
+r UNI1-id-start-from-newer-unicode 'var ᲀ=1' "$RT"
+r UNI2-id-continue-escape-from-newer-unicode 'var a\u1c80=1' "$RT"
+r UNI3-astral-id-no-space-before-keyword 'var 𐊀=1;if(𐊀 in x)y;z=𐊀 instanceof w' "$RT"
+# Property mangling keeps the names of terser 5.46.2's domprops, not those added by 5.47 to 5.49 (year, hour, box, ...).
+r DOM1-domprops-5-46-2 'var o={year:1,hour:2,box:3,calendar:4,weekday:5,timeZone:6,foo:7};console.log(o.year,o.hour,o.box,o.calendar,o.weekday,o.timeZone,o.foo)' '{"compress":false,"mangle":{"properties":true}}'
+# `const {a};` has no initializer check, a `var import` is refused only after its value is read, a name list needs no comma.
+r VAR1-destructuring-without-initializer 'const {a};const [b];let {c};for(const {d} of e);' "$RT"
+r VAR2-var-import-error-after-value 'var import = 1' "$RT"
+r VAR3-const-import-missing-initializer 'const import' "$RT"
+r VAR4-named-imports-without-commas 'import {a b} from "x";import {c as d e} from "y";export {a b};export {f as g h}' "$RT"
+# A template tag that is `await` or `yield` is not parenthesized, and `new (a()`b`)` loses its parentheses.
+r TPL1-await-yield-template-tag 'async function f(){(await x)`a`}function*g(){(yield x)`a`}' "$RT"
+r TPL2-new-callee-tagged-template 'new (a()`b`);new (a`b`);new (a.b()`c`.d);new a`b`' "$RT"
+# `import(...)` is an `AST_Call` of the name `import`: a call that can be pure, is a name in any other position, and is
+# not `import.source(...)` / `import.defer(...)` / `import source x from ...`, which do not parse.
+r IMP1-dynamic-import-await-no-parens 'export async function f(a){const{default:L}=await import("./x.js");return L(a)}export function g(){return import("./y.js").then(m=>m.x)}'
+r IMP2-dynamic-import-pure-annotation '/*@__PURE__*/import("x");f(/*@__PURE__*/import("y"))'
+r IMP3-import-as-a-name 'x=import;y=import+1;import(a,b);new import("c");z=import.meta.url;import.meta' "$RT"
+r IMP4-import-source-statement-error 'import source x from "y"' "$RT"
+r IMP5-import-defer-statement-error 'import defer * as ns from "y"' "$RT"
+r IMP6-import-source-call-error 'x=import.source("a")' "$RT"
+r IMP7-import-defer-call-error 'x=import.defer("a")' "$RT"
+# TypeScript syntax is a syntax error, and `parse.experimental_typescript` is not an option.
+r TS1-typescript-type-alias-error 'type X = number;let y = 1' "$RT"
+r TS2-typescript-interface-error 'interface A { b: string }' "$RT"
+r TS3-experimental-typescript-option 'let a = 1' '{"compress":false,"mangle":false,"parse":{"experimental_typescript":true}}'
 echo "$same same, $diff differ"
