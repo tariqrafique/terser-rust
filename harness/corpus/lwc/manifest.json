@@ -31,7 +31,7 @@
     "npm_git_head": "f07d63b2b1c71e689fabc614b228a2102d8e9914",
     "note": "packages/@lwc at b9e8007 differs from the published 9.5.3 gitHead (f07d63b) only in perf-benchmark files. Compiler sources match, so the registry tarball is the compiler from that commit. A full monorepo yarn build was not run."
   },
-  "terser": "5.51.4",
+  "terser": "5.46.2",
   "node": "v22.23.4",
   "files": [
     {

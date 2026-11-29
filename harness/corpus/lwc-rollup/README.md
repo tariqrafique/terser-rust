@@ -15,13 +15,13 @@ A second run on the same machine must reproduce every input sha256. Downloads st
 | rollup | 4.63.5 |
 | `@lwc/rollup-plugin` | 9.5.3 |
 | `@rollup/plugin-terser` | 1.0.2 |
-| terser | 5.51.4, the same `main.js` bytes as `oracle/node_modules/terser` |
+| terser | 5.46.2, the same `main.js` bytes as `oracle/node_modules/terser` |
 | `@lwc/engine-dom`, `@lwc/synthetic-shadow`, `@lwc/wire-service` | 9.5.3 |
 | `lightning-base-components` | 1.28.19-alpha, sha1 `7b045bfad4bf794341758e5573eb4b71f4a1e12f` |
 | base-components-recipes | `9c5f95d4e0cd5434a2b8373405e4f6c7657c88e8` |
 | LWC | `b9e8007f9810edb59596536b596f80ca6c0d3fab` |
 
-Node is v22.23.4. `npm ls terser` in `harness/lwc-rollup` must show 5.51.4 only. The worker calls `minify` from `oracle/node_modules/terser/main.js` through `terser-wrap.mjs`.
+Node is v22.23.5. `npm ls terser` in `harness/lwc-rollup` must show 5.46.2 only. The worker calls `minify` from `oracle/node_modules/terser/main.js` through `terser-wrap.mjs`.
 
 ## Rollup config
 
@@ -41,7 +41,7 @@ For an `es` bundle the plugin adds `module: true` before calling `minify`. The n
 
 ## Counts
 
-A second run reproduced every input sha256.
+A second run reproduced every input sha256. The corpus was first built with terser 5.51.4 and rebuilt with 5.46.2: all 779 input sha256 values are the same, so the inputs do not depend on the terser version. 444 file names changed, because rollup puts a hash of the minified output in the chunk name, and `plugin_sha256` changed for 74 inputs (the ones whose terser output differs between the two versions, all containing a dynamic `import()`).
 
 - 339 components attempted, 335 bundled, 4 failed
 - 779 chunk inputs, 779 unique sha256 values
