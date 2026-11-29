@@ -5,9 +5,9 @@
   "name": "condition_symbol_matches_consequent",
   "origin": {
     "file": "test/compress/conditionals.js",
-    "line": 1015,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 1001,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function foo(x, y) {\n            return x ? x : y;\n        }\n        function bar() {\n            return g ? g : h;\n        }\n        var g = 4;\n        var h = 5;\n        console.log(foo(3, null), foo(0, 7), foo(true, false), bar());\n    ",
   "input_kind": "block",

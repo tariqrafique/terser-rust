@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/numbers.js",
     "line": 174,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var v = [ 0, 1, NaN, Infinity, null, undefined, true, false, \"\", \"foo\", /foo/ ];\n        v.forEach(function(x) {\n            v.forEach(function(y) {\n                console.log(\n                    +(x*y),\n                    +(x/y),\n                    +(x%y),\n                    -(x*y),\n                    -(x/y),\n                    -(x%y)\n                );\n            });\n        });\n    ",
   "input_kind": "block",

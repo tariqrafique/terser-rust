@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 1623,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f1() {\n            var k = 9;\n            var rx = /[A-Z]+/;\n            return [rx, k];\n        }\n        function f2() {\n            var rx = /ab*/g;\n            return function(s) {\n                return rx.exec(s);\n            };\n        }\n        (function() {\n            var result;\n            var s = 'acdabcdeabbb';\n            var rx = /ab*/g;\n            while (result = rx.exec(s)) {\n                console.log(result[0]);\n            }\n        })();\n        (function() {\n            var result;\n            var s = 'acdabcdeabbb';\n            var rx = f2();\n            while (result = rx(s)) {\n                console.log(result[0]);\n            }\n        })();\n    ",
   "input_kind": "block",

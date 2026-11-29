@@ -5,9 +5,9 @@
   "name": "regression_for_of_const",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 480,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 388,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        for (const x of y) {}\n        for (const x in y) {}\n    ",
   "input_kind": "block",

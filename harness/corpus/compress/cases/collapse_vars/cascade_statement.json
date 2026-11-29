@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 4771,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f1(a, b) {\n            var c;\n            if (a)\n                return c = b, c || a;\n            else\n                c = a, c(b);\n        }\n        function f2(a, b) {\n            var c;\n            while (a)\n                c = b, a = c + b;\n            do\n                throw c = a + b, c;\n            while (c);\n        }\n        function f3(a, b) {\n            for (; a < b; a++)\n                if (c = a, c && b)\n                    var c = (c = b(a), c);\n        }\n    ",
   "input_kind": "block",

@@ -5,9 +5,9 @@
   "name": "issue_2535_3",
   "origin": {
     "file": "test/compress/evaluate.js",
-    "line": 1681,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 1680,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        console.log(Object(1) && 1 && 2);\n        console.log(Object(1) && true && 1 && 2 && Object(2));\n        console.log(Object(1) && true && 1 && null && 2 && Object(2));\n        console.log(2 == Object(1) || 0 || void 0 || null);\n        console.log(2 == Object(1) || 0 || void 0 || null || Object(2));\n        console.log(2 == Object(1) || 0 || void 0 || \"ok\" || null || Object(2));\n    ",
   "input_kind": "block",

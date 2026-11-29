@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/dead-code.js",
     "line": 281,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var unused_var;\n        /** @const */ var test = 'test';\n        // @const\n        var CONST_FOO_ANN = false;\n        var unused_var_2;\n        if (CONST_FOO_ANN) {\n            console.log(\"unreachable\");\n            var moo;\n            function bar() {}\n        }\n        if (test === 'test') {\n            var beef = 'good';\n            /** @const */ var meat = 'beef';\n            var pork = 'bad';\n            if (meat === 'pork') {\n                console.log('also unreachable');\n            } else if (pork === 'good') {\n                console.log('reached, not const');\n            }\n        }\n    ",
   "input_kind": "block",

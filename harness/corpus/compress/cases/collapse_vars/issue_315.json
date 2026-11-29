@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 2692,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        console.log(function(s) {\n            var w, _i, _len, _ref, _results;\n            _ref = s.trim().split(\" \");\n            _results = [];\n            for (_i = 0, _len = _ref.length; _i < _len; _i++) {\n                w = _ref[_i];\n                _results.push(w.toLowerCase());\n            }\n            return _results;\n        }(\"test\"));\n    ",
   "input_kind": "block",

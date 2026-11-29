@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/evaluate.js",
     "line": 78,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a;\n        // compress these\n\n        a = true     || condition;\n        a = 1        || console.log(\"a\");\n        a = 2 * 3    || 2 * condition;\n        a = 5 == 5   || condition + 3;\n        a = \"string\" || 4 - condition;\n        a = 5 + \"\"   || condition / 5;\n        a = -4.5     || 6 << condition;\n        a = 6        || 7;\n\n        a = false     || condition;\n        a = 0         || console.log(\"b\");\n        a = NaN       || console.log(\"c\");\n        a = undefined || 2 * condition;\n        a = null      || condition + 3;\n        a = 2 * 3 - 6 || 4 - condition;\n        a = 10 == 7   || condition / 5;\n        a = !\"string\" || 6 % condition;\n        a = null      || 7;\n\n        a = console.log(undefined && condition || null);\n        a = console.log(undefined || condition && null);\n\n        // don't compress these\n\n        a = condition        || true;\n        a = console.log(\"a\") || 2;\n        a = 4 - condition    || \"string\";\n        a = 6 << condition   || -4.5;\n\n        a = condition        || false;\n        a = console.log(\"b\") || NaN;\n        a = console.log(\"c\") || 0;\n        a = 2 * condition    || undefined;\n        a = condition + 3    || null;\n\n    ",
   "input_kind": "block",

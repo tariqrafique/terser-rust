@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/assignment.js",
     "line": 180,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        x = (x -= 2) ^ x;\n\n        x = 3 +   x;\n        x = 3 -   x;\n        x = 3 /   x;\n        x = 3 *   x;\n        x = 3 >>  x;\n        x = 3 <<  x;\n        x = 3 >>> x;\n        x = 3 |   x;\n        x = 3 ^   x;\n        x = 3 %   x;\n        x = 3 &   x;\n\n        x = g() +   x;\n        x = g() -   x;\n        x = g() /   x;\n        x = g() *   x;\n        x = g() >>  x;\n        x = g() <<  x;\n        x = g() >>> x;\n        x = g() |   x;\n        x = g() ^   x;\n        x = g() %   x;\n        x = g() &   x;\n    ",
   "input_kind": "block",

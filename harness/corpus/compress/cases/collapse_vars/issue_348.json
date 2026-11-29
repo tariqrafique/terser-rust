@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 6006,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        console.log(function x(EEE) {\n          return function (tee) {\n            if (tee) {\n              const EEE = tee;\n              if (EEE)\n                return EEE;\n            }\n          }(EEE);\n        }('PASS'))\n    ",
   "input_kind": "block",

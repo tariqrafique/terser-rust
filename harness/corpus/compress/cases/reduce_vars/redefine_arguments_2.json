@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 2261,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f() {\n            var arguments;\n            return typeof arguments;\n        }\n        function g() {\n            var arguments = 42;\n            return typeof arguments;\n        }\n        function h(x) {\n            var arguments = x;\n            return typeof arguments;\n        }\n        console.log(f(), g(), h());\n    ",
   "input_kind": "block",

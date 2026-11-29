@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 7167,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        (function(callback) {\n            callback();\n        })(function() {\n            window.used = function() {\n                var A = window.foo,\n                    B = window.bar,\n                    C = window.foobar;\n\n                return (function(A, c) {\n                    if (-1 === c) return A;\n                    return $(A, c);\n                })(B, C);\n            }.call(this);\n        });\n    ",
   "input_kind": "block",

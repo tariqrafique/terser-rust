@@ -5,9 +5,9 @@
   "name": "default_assign",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 539,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 437,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f(a, b = 3) {\n            console.log(a);\n        }\n\n        g = ([[] = 123]) => {};\n        h = ([[x, y, z] = [4, 5, 6]] = []) => {};\n\n        function i([[x, y, z] = [4, 5, 6]] = []) {\n            console.log(b);\n        };\n    ",
   "input_kind": "block",

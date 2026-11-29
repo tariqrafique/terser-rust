@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/classes.js",
     "line": 158,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        class A {\n            #accessorInternal = \"FAIL\"\n            get #accessor() {\n                return this.#accessorInternal\n            }\n            set #accessor(v) {\n                this.#accessorInternal = v;\n            }\n            static get #accessor2() {\n                return \"S\"\n            }\n            get [\"#accessor\"]() {\n                return \"S\"\n            }\n            async print() {\n                this.#accessor = \"PA\"\n                console.log(this.#accessor + A.#accessor2 + this[\"#accessor\"]);\n            }\n        }\n        new A().print();\n    ",
   "input_kind": "block",

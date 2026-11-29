@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/switch.js",
     "line": 198,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        OUT: switch (1) {\n          case 1:\n            x();\n            for (;;) break OUT;\n            y();\n            break;\n          case 1+1:\n            bar();\n          default:\n            def();\n        }\n    ",
   "input_kind": "block",

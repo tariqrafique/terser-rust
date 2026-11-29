@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/evaluate.js",
     "line": 456,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a = 5 ** NaN;\n        // NaN exponent results to NaN\n        var b = 42 ** +0;\n        // +0 exponent results to NaN\n        var c = 42 ** -0;\n        // -0 exponent results to NaN\n        var d = NaN ** 1;\n        // NaN with non-zero exponent is NaN\n        var e = 2 ** Infinity;\n        // abs(base) > 1 with Infinity as exponent is Infinity\n        var f = 2 ** -Infinity;\n        // abs(base) > 1 with -Infinity as exponent is +0\n        var g = (-7) ** (0.5);\n        var h = 2324334 ** 34343443;\n        var i = (-2324334) ** 34343443;\n        var j = 2 ** (-3);\n        var k = 2.0 ** -3;\n        var l = 2.0 ** (5 - 7);\n        var m = 3 ** -10;  // Result will be 0.000016935087808430286, which is too long\n    ",
   "input_kind": "block",

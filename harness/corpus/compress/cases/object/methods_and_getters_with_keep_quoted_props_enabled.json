@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/object.js",
     "line": 566,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var obj = {\n            a() {},\n            \"b\"() {},\n            get c() { return \"c\"},\n            get \"d\"() { return \"d\"},\n            set e(a) { doSomething(a); },\n            set f(a) { doSomething(b); }\n        }\n    ",
   "input_kind": "block",

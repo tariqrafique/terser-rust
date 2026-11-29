@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/dead-code.js",
     "line": 657,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f0(x) { var i = ++x; return x += i; }\n        function f1(x) { var a = (x -= 3); return x += a; }\n        function f2(x) { var z = x, a = ++z; return z += a; }\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/issue-1261.js",
     "line": 52,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        // pure top-level IIFE will be dropped\n        // @__PURE__ - comment\n        (function() {\n            console.log(\"iife0\");\n        })();\n\n        // pure top-level IIFE assigned to unreferenced var will be dropped\n        var iife1 = /*@__PURE__*/(function() {\n            console.log(\"iife1\");\n            function iife1() {}\n            return iife1;\n        })();\n\n        (function(){\n            // pure IIFE in function scope assigned to unreferenced var will be dropped\n            var iife2 = /*#__PURE__*/(function() {\n                console.log(\"iife2\");\n                function iife2() {}\n                return iife2;\n            })();\n        })();\n\n        // pure top-level calls will be dropped regardless of the leading comments position\n        var MyClass = /*#__PURE__*//*@class*/(function(){\n            function MyClass() {}\n            MyClass.prototype.method = function() {};\n            return MyClass;\n        })();\n\n        // comment #__PURE__ comment\n        bar(), baz(), quux();\n        a.b(), /* @__PURE__ */ c.d.e(), f.g();\n    ",
   "input_kind": "block",

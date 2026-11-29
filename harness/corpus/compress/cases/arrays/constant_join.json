@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/arrays.js",
     "line": 18,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a = [ \"foo\", \"bar\", \"baz\" ].join(\"\");\n        var a1 = [ \"foo\", \"bar\", \"baz\" ].join();\n        var a2 = [ \"foo\", \"bar\", \"baz\" ].join(null);\n        var a3 = [ \"foo\", \"bar\", \"baz\" ].join(void 0);\n        var a4 = [ \"foo\", , \"baz\" ].join();\n        var a5 = [ \"foo\", null, \"baz\" ].join();\n        var a6 = [ \"foo\", void 0, \"baz\" ].join();\n        var b = [ \"foo\", 1, 2, 3, \"bar\" ].join(\"\");\n        var c = [ boo(), \"foo\", 1, 2, 3, \"bar\", bar() ].join(\"\");\n        var c1 = [ boo(), bar(), \"foo\", 1, 2, 3, \"bar\", bar() ].join(\"\");\n        var c2 = [ 1, 2, \"foo\", \"bar\", baz() ].join(\"\");\n        var c3 = [ boo() + bar() + \"foo\", 1, 2, 3, \"bar\", bar() + \"foo\" ].join(\"\");\n        var c4 = [ 1, 2, null, undefined, \"foo\", \"bar\", baz() ].join(\"\");\n        var c5 = [ boo() + bar() + \"foo\", 1, 2, 3, \"bar\", bar() + \"foo\" ].join();\n        var c6 = [ 1, 2, null, undefined, \"foo\", \"bar\", baz() ].join();\n        var d = [ \"foo\", 1 + 2 + \"bar\", \"baz\" ].join(\"-\");\n        var e = [].join(foo + bar);\n        var f = [].join(\"\");\n        var g = [].join(\"foo\");\n    ",
   "input_kind": "block",

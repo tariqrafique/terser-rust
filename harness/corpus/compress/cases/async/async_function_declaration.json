@@ -5,9 +5,9 @@
   "name": "async_function_declaration",
   "origin": {
     "file": "test/compress/async.js",
-    "line": 33,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 25,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        async function f0() {}\n        async function f1() { await x + y; }\n        async function f2() { await (x + y); }\n        async function f3() { await x + await y; }\n        async function f4() { await (x + await y); }\n        async function f5() { await x; await y; }\n        async function f6() { await x, await y; }\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/object.js",
     "line": 838,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var obj = {\n            [\"x\" + \"\"]: 1,\n            [\"method\" + \"\"]() {\n                this.s = \"PASS\";\n            },\n            get [\"g\" + \"\"]() {\n                return this.x;\n            },\n            set [\"s\" + \"\"](value) {\n                this.x = value;\n            }\n        };\n        obj.method();\n        console.log(obj.g);\n    ",
   "input_kind": "block",

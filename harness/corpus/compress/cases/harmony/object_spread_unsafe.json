@@ -5,9 +5,9 @@
   "name": "object_spread_unsafe",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 902,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 800,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var o1 = { x: 1, y: 2 };\n        var o2 = { x: 3, z: 4 };\n        var cloned = { ...o1 };\n        var merged = { ...o1, ...o2 };\n        console.log(cloned, merged);\n    ",
   "input_kind": "block",

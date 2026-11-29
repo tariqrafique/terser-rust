@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/dead-code.js",
     "line": 691,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f1(a, b, c) {\n            return a = x(), b = y(), b = a && (c >>= 5);\n        }\n        function f2() {\n            return e = x();\n        }\n        function f3(e) {\n            return e = x();\n        }\n        function f4() {\n            var e;\n            return e = x();\n        }\n        function f5(a) {\n            try {\n                return a = x();\n            } catch (b) {\n                console.log(a);\n            }\n        }\n        function f6(a) {\n            try {\n                return a = x();\n            } finally {\n                console.log(a);\n            }\n        }\n        function y() {\n            console.log(\"y\");\n        }\n        function test(inc) {\n            var counter = 0;\n            x = function() {\n                counter += inc;\n                if (inc < 0) throw counter;\n                return counter;\n            };\n            [ f1, f2, f3, f4, f5, f6 ].forEach(function(f, i) {\n                e = null;\n                try {\n                    i += 1;\n                    console.log(\"result \" + f(10 * i, 100 * i, 1000 * i));\n                } catch (x) {\n                    console.log(\"caught \" + x);\n                }\n                if (null !== e) console.log(\"e: \" + e);\n            });\n        }\n        var x, e;\n        test(1);\n        test(-1);\n    ",
   "input_kind": "block",

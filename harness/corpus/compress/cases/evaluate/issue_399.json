@@ -5,9 +5,9 @@
   "name": "issue_399",
   "origin": {
     "file": "test/compress/evaluate.js",
-    "line": 1928,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 1927,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        console.log(RegExp(\"\\\\\\nfo\\n[\\n]o\\\\bbb\"));\n        console.log(RegExp(\"\\n\"));\n        console.log(RegExp(\"\\\\n\"));\n        console.log(RegExp(\"\\\\\\n\"));\n        console.log(RegExp(\"\\\\\\\\n\"));\n        console.log(RegExp(\"\\\\\\\\\\n\"));\n        console.log(RegExp(\"\\\\\\\\\\\\n\"));\n        console.log(RegExp(\"\\\\\\\\\\\\\\n\"));\n        console.log(RegExp(\"\\r\"));\n        console.log(RegExp(\"\\u2028\"));\n        console.log(RegExp(\"\\u2029\"));\n        console.log(RegExp(\"\\n\\r\\u2028\\u2029\"));\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/parameters.js",
     "line": 152,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function default_get({ get = \"PASS\" }) { return get }\n        function default_set({ set = \"PASS\" }) { return set }\n        const default_get_arrow = ({ get = \"PASS\" }) => { return get }\n        const default_set_arrow = ({ set = \"PASS\" }) => { return set }\n\n        console.log(default_get({}))\n        console.log(default_set({}))\n        console.log(default_get_arrow({}))\n        console.log(default_set_arrow({}))\n    ",
   "input_kind": "block",

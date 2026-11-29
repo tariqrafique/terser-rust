@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/template-string.js",
     "line": 221,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var foo = `${`${`${`foo`}`}`}`;\n        var bar = `before ${`innerBefore ${any} innerAfter`} after`;\n        var baz = `1 ${2 + `3 ${any} 4` + 5} 6`;\n    ",
   "input_kind": "block",

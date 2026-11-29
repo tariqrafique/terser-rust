@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/evaluate.js",
     "line": 1469,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        console.log(String.fromCharCode(65));\n        console.log(Math.max(3, 6, 2, 7, 3, 4));\n        console.log(Math.cos(1.2345));\n        console.log(Math.cos(1.2345) - Math.sin(4.321));\n        console.log(Math.pow(Math.PI, Math.E - Math.LN10).toFixed(15));\n    ",
   "input_kind": "block",

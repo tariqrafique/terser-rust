@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/conditionals.js",
     "line": 728,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        f('foo' in m ? true  : false);\n        f('foo' in m ? false : true);\n\n        f(g       ? true : false);\n        f(foo()   ? true : false);\n        f(\"bar\"   ? true : false);\n        f(5       ? true : false);\n        f(5.7     ? true : false);\n        f(x - y   ? true : false);\n\n        f(x == y  ? true : false);\n        f(x === y ?   !0 :    !1);\n        f(x < y   ?   !0 : false);\n        f(x <= y  ? true : false);\n        f(x > y   ? true :    !1);\n        f(x >= y  ?   !0 :    !1);\n\n        f(g       ? false : true);\n        f(foo()   ? false : true);\n        f(\"bar\"   ? false : true);\n        f(5       ? false : true);\n        f(5.7     ? false : true);\n        f(x - y   ? false : true);\n\n        f(x == y  ?    !1 :   !0);\n        f(x === y ? false : true);\n\n        f(x < y   ? false : true);\n        f(x <= y  ? false :   !0);\n        f(x > y   ?    !1 : true);\n        f(x >= y  ?    !1 :   !0);\n    ",
   "input_kind": "block",

@@ -5,9 +5,9 @@
   "name": "hoist_decl",
   "origin": {
     "file": "test/compress/conditionals.js",
-    "line": 1301,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 1287,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        if (x()) {\n            var a;\n            y();\n        } else {\n            z();\n            var b;\n        }\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/expansions.js",
     "line": 10,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        f(...a.b);\n        f(...a.b());\n        f(...(a));\n        f(...(a.b));\n        f(...a[i]);\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/issue-417.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function x() {\n            var getsInlined = function () {\n                var leakedVariable1 = 3;\n                var leakedVariable2 = 1 + 2 * leakedVariable1;\n\n                console.log(leakedVariable1);\n                console.log(leakedVariable2);\n            };\n            var getsDropped = getsInlined();\n        }\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/pure_funcs.js",
     "line": 256,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        typeof foo();\n        typeof bar();\n        typeof \"bar\";\n        void foo();\n        void bar();\n        void \"bar\";\n        delete a[foo()];\n        delete a[bar()];\n        delete a[\"bar\"];\n        a[foo()]++;\n        a[bar()]++;\n        a[\"bar\"]++;\n        --a[foo()];\n        --a[bar()];\n        --a[\"bar\"];\n        ~foo();\n        ~bar();\n        ~\"bar\";\n    ",
   "input_kind": "block",

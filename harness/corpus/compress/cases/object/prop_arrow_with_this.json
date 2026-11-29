@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/object.js",
     "line": 764,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function run(arg) {\n            console.log(arg === this ? \"global\" : arg === foo ? \"foo\" : arg);\n        }\n        var foo = {\n            func_no_this: function() { run(); },\n            func_with_this: function() { run(this); },\n            arrow_no_this: () => { run(); },\n            arrow_with_this: () => { run(this); },\n        };\n        for (var key in foo) foo[key]();\n    ",
   "input_kind": "block",

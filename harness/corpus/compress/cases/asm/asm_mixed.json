@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/asm.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        // adapted from http://asmjs.org/spec/latest/\n        function asm_GeometricMean(stdlib, foreign, buffer) {\n          \"use asm\";\n          var exp = stdlib.Math.exp;\n          var log = stdlib.Math.log;\n          var values = new stdlib.Float64Array(buffer);\n          function logSum(start, end) {\n            start = start|0;\n            end = end|0;\n            var sum = 0.0, p = 0, q = 0;\n            // asm.js forces byte addressing of the heap by requiring shifting by 3\n            for (p = start << 3, q = end << 3; (p|0) < (q|0); p = (p + 8)|0) {\n              sum = sum + +log(values[p>>3]);\n            }\n            return +sum;\n          }\n          function geometricMean(start, end) {\n            start = start|0;\n            end = end|0;\n            return +exp(+logSum(start, end) / +((end - start)|0));\n          }\n          return { geometricMean: geometricMean };\n        }\n        function no_asm_GeometricMean(stdlib, foreign, buffer) {\n          var exp = stdlib.Math.exp;\n          var log = stdlib.Math.log;\n          var values = new stdlib.Float64Array(buffer);\n          function logSum(start, end) {\n            start = start|0;\n            end = end|0;\n            var sum = 0.0, p = 0, q = 0;\n            // asm.js forces byte addressing of the heap by requiring shifting by 3\n            for (p = start << 3, q = end << 3; (p|0) < (q|0); p = (p + 8)|0) {\n              sum = sum + +log(values[p>>3]);\n            }\n            return +sum;\n          }\n          function geometricMean(start, end) {\n            start = start|0;\n            end = end|0;\n            return +exp(+logSum(start, end) / +((end - start)|0));\n          }\n          return { geometricMean: geometricMean };\n        }\n    ",
   "input_kind": "block",

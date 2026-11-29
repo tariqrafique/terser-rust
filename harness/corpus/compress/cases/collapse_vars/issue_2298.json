@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 3100,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        !function() {\n            function f() {\n                var a = undefined;\n                var undefined = a++;\n                try {\n                    !function g(b) {\n                        b[1] = \"foo\";\n                    }();\n                    console.log(\"FAIL\");\n                } catch (e) {\n                    console.log(\"PASS\");\n                }\n            }\n            f();\n        }();\n    ",
   "input_kind": "block",

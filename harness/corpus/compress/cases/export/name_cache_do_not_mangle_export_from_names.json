@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/export.js",
     "line": 635,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        // these symbols are unrelated to the `export {} from` statement\n        function add() { console.log(\"should be dropped\"); }\n        function div() { console.log(\"should be dropped\"); }\n        function mul() { console.log(\"should be dropped\"); }\n        function divide() { console.log(\"should be dropped\"); }\n        function minus() { console.log(\"should be dropped\"); }\n        function keep() { console.log(\"should be kept\"); }\n\n        export { add, div as divide, sub as minus, mul } from \"path\";\n        export { keep };\n    ",
   "input_kind": "block",

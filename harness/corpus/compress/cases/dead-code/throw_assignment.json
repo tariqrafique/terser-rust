@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/dead-code.js",
     "line": 822,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f1() {\n            throw a = x();\n        }\n        function f2(a) {\n            throw a = x();\n        }\n        function f3() {\n            var a;\n            throw a = x();\n        }\n        function f4() {\n            try {\n                throw a = x();\n            } catch (b) {\n                console.log(a);\n            }\n        }\n        function f5(a) {\n            try {\n                throw a = x();\n            } catch (b) {\n                console.log(a);\n            }\n        }\n        function f6() {\n            var a;\n            try {\n                throw a = x();\n            } catch (b) {\n                console.log(a);\n            }\n        }\n        function f7() {\n            try {\n                throw a = x();\n            } finally {\n                console.log(a);\n            }\n        }\n        function f8(a) {\n            try {\n                throw a = x();\n            } finally {\n                console.log(a);\n            }\n        }\n        function f9() {\n            var a;\n            try {\n                throw a = x();\n            } finally {\n                console.log(a);\n            }\n        }\n        function test(inc) {\n            var counter = 0;\n            x = function() {\n                counter += inc;\n                if (inc < 0) throw counter;\n                return counter;\n            };\n            [ f1, f2, f3, f4, f5, f6, f7, f8, f9 ].forEach(function(f, i) {\n                a = null;\n                try {\n                    f(10 * (1 + i));\n                } catch (x) {\n                    console.log(\"caught \" + x);\n                }\n                if (null !== a) console.log(\"a: \" + a);\n            });\n        }\n        var x, a;\n        test(1);\n        test(-1);\n    ",
   "input_kind": "block",

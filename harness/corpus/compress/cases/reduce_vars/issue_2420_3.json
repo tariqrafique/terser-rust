@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 4017,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f() {\n            var that = this;\n            if (that.bar)\n                that.foo();\n            else\n                ((that, self) => {\n                    console.log(this === that, self === this, that === self);\n                })(that, this);\n        }\n        f.call({\n            bar: 1,\n            foo: function() { console.log(\"foo\", this.bar); },\n        });\n        f.call({});\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/expansions.js",
     "line": 106,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        id({\n            ...null,\n            ...undefined,\n            ...true,\n            ...void 0,\n            ...!0,\n            ...~\"foo\",\n            .../baz/,\n            ...-/baz2/,\n\n            // Several unary prefixes\n            ...!!0,\n            ...~!-+0,\n            ...void !1,\n            ...!~\"foo\",\n            ...+!/foo/,\n            ...!!!!!!!null,\n            ...!~void +-42,\n\n            ...\"bar\",\n        });\n    ",
   "input_kind": "block",

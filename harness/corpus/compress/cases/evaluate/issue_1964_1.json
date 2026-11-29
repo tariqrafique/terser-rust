@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/evaluate.js",
     "line": 1382,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f() {\n            var long_variable_name = /\\s/;\n            console.log(long_variable_name.source);\n            return \"a b c\".split(long_variable_name)[1];\n        }\n        console.log(f());\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/properties.js",
     "line": 2287,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        (function() {\n            function f() {\n                console.log(this.p);\n            }\n            (function() {\n                var o = {\n                    p: \"PASS\",\n                    f: f\n                };\n                o.f();\n            })();\n        })();\n    ",
   "input_kind": "block",

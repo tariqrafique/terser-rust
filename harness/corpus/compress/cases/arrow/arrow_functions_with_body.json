@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/arrow.js",
     "line": 22,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a1 = () => {\n            var a = 42 * Math.random();\n            return a;\n        };\n        var a2 = (p) => {\n            var a = Math.random() * p;\n            return a;\n        };\n        var a3 = p => {\n            var a = Math.random() * p;\n            return a;\n        };\n        var a4 = (...p) => {\n            var a = Math.random() * p;\n            return a;\n        };\n        var a5 = (b, c) => {\n            var result = b * c + b / c;\n            return result\n        };\n        var a6 = (b, ...c) => {\n            var result = b;\n            for (var i = 0; i < c.length; i++)\n                result += c[i];\n            return result\n        };\n        var a7 = (...b) => {\n            b.join();\n        }\n    ",
   "input_kind": "block",

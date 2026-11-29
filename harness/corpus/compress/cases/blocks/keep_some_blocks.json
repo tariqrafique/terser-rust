@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/blocks.js",
     "line": 18,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        // 1.\n        if (foo) {\n            {{{}}}\n            if (bar) { baz(); }\n            {{}}\n        } else {\n            stuff();\n        }\n\n        // 2.\n        if (foo) {\n            for (var i = 0; i < 5; ++i)\n                if (bar) baz();\n        } else {\n            stuff();\n        }\n    ",
   "input_kind": "block",

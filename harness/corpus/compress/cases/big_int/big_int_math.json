@@ -6,10 +6,10 @@
   "origin": {
     "file": "test/compress/big_int.js",
     "line": 64,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
-  "input": "\n        console.log({\n            sum: 10n + 15n,\n            sub: 1n - 3n,\n            mul: 5n * 5n,\n            div: 15n / 5n,\n        });\n    ",
+  "input": "\n        console.log({\n            sum: 10n + 15n,\n            exp: 2n ** 3n,\n            sub: 1n - 3n,\n            mul: 5n * 5n,\n            div: 15n / 5n,\n        });\n    ",
   "input_kind": "block",
   "bad_input": false,
   "fixture": {
@@ -28,7 +28,7 @@
     "parse": null,
     "rename": null
   },
-  "expect": "console.log({sum:25n,sub:-2n,mul:25n,div:3n});",
+  "expect": "console.log({sum:25n,exp:8n,sub:-2n,mul:25n,div:3n});",
   "expect_kind": "exact",
   "expect_stdout": {
     "kind": "boolean",

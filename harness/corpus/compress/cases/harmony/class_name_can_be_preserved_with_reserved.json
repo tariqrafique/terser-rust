@@ -5,9 +5,9 @@
   "name": "class_name_can_be_preserved_with_reserved",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 978,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 876,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function x() {\n            class Foo {}\n            Foo.bar;\n            class Bar {}\n            Bar.foo;\n        }\n        function y() {\n            var Foo = class Foo {};\n            Foo.bar;\n            var Bar = class Bar {};\n            Bar.bar;\n        }\n    ",
   "input_kind": "block",

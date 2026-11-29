@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/class-properties.js",
     "line": 297,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        class A {\n            static foo\n            bar\n            static fil\n            = \"P\"\n            another =\n            \"A\";\n            #fil;\n            #another = \"SS\";\n            [\"#another\"] = \"XX\";\n            toString() {\n                if ('bar' in this && 'foo' in A && !(\"fil\" in this)) {\n                    return A.fil + this.another + this.#another;\n                }\n            }\n        }\n        console.log(new A().toString())\n    ",
   "input_kind": "block",

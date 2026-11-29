@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/issue-368.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f1() {\n            var a;\n            a = typeof b === 'function' ? b() : b;\n            return a !== undefined && c();\n        }\n        function f2(b) {\n            var a;\n            b = c();\n            a = typeof b === 'function' ? b() : b;\n            return 'stirng' == typeof a && d();\n        }\n        function f3(c) {\n            var a;\n            a = b(a / 2);\n            if (a < 0) {\n                a++;\n                ++c;\n                return c / 2;\n            }\n        }\n        function f4(c) {\n            var a;\n            a = b(a / 2);\n            if (a < 0) {\n                a++;\n                c++;\n                return c / 2;\n            }\n        }\n    ",
   "input_kind": "block",

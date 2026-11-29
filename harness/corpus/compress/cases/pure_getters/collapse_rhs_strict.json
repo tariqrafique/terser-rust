@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/pure_getters.js",
     "line": 1154,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        console.log((42..length = \"PASS\", \"PASS\"));\n        console.log((\"foo\".length = \"PASS\", \"PASS\"));\n        console.log((false.length = \"PASS\", \"PASS\"));\n        console.log((function() {}.length = \"PASS\", \"PASS\"));\n        console.log(({\n            get length() {\n                return \"FAIL\";\n            }\n        }.length = \"PASS\", \"PASS\"));\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/yield.js",
     "line": 36,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        const apiWithComments = () =>\n            /**! @preserve 1 */\n            http.get(\"1\");\n\n        const apiWithComments2 = () =>\n            /**! @preserve 2 */\n            http.get(\"2\");\n\n        const apiWithComments3 = () =>\n            /**! @preserve 3 */\n            http.get(\"3\");\n\n        export function* test() {\n            (yield apiWithComments()).data;\n        }\n        export async function test2() {\n            (await apiWithComments2(await apiWithComments3())).data;\n        }\n    ",
   "input_kind": "block",

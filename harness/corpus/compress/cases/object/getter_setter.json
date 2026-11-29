@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/object.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var get = \"bar\";\n        var a = {\n            get,\n            set: \"foo\",\n            get bar() {\n                return this.get;\n            },\n            get 5() {\n                return \"five\";\n            },\n            get 0xf55() {\n                return \"f five five\";\n            },\n            get \"five\"() {\n                return 5;\n            },\n            set one(value) {\n                this._one = value;\n            },\n            set 9(value) {\n                this._nine = value;\n            },\n            set 0b1010(value) {\n                this._ten = value;\n            },\n            set \"eleven\"(value) {\n                this._eleven = value;\n            }\n        };\n        var b = {\n            get() { return \"gift\"; },\n            set: function(code) { return \"Storing code \" + code; }\n        };\n        var c = {\n            [\"get\"]: \"foo\",\n            [\"set\"]: \"bar\"\n        };\n        var d = {\n            get: \"foo\",\n            set: \"bar\"\n        };\n    ",
   "input_kind": "block",

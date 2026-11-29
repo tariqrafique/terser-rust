@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/evaluate.js",
     "line": 1569,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        console.log(Object.keys({ foo: \"bar\" })[0]);\n    ",
   "input_kind": "block",
@@ -16,7 +16,6 @@
     "compress": {
       "evaluate": true,
       "unsafe": true,
-      "builtins_ecma": 2015,
       "defaults": false
     },
     "mangle": false,
@@ -25,7 +24,7 @@
     "rename": false
   },
   "exprs": {
-    "options": "{\n    evaluate: true,\n    unsafe: true,\n    builtins_ecma: 2015\n}",
+    "options": "{\n    evaluate: true,\n    unsafe: true\n}",
     "mangle": null,
     "format": null,
     "parse": null,

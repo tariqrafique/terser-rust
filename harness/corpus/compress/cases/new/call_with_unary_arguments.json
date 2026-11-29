@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/new.js",
     "line": 69,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        x();\n        x(-1);\n        x(-1, -2);\n        x(void 1, +2, -3, ~4, !5, --a, ++b, c--, d++, typeof e, delete f);\n        (-1)();   // should parse despite being invalid at runtime.\n        (-1)(-2); // should parse despite being invalid at runtime.\n    ",
   "input_kind": "block",

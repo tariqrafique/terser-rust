@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/functions.js",
     "line": 1488,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var c = 1;\n        !function() {\n            do {\n                c *= 10;\n            } while (f());\n            function f() {\n                return function() {\n                    return (c = 2 + c) < 100;\n                }(c = c + 3);\n            }\n        }();\n        console.log(c);\n    ",
   "input_kind": "block",

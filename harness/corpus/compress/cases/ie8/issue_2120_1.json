@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/ie8.js",
     "line": 260,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        \"aaaaaaaa\";\n        var a = 1, b = \"FAIL\";\n        try {\n            throw 1;\n        } catch (c) {\n            try {\n                throw 0;\n            } catch (a) {\n                if (c) b = \"PASS\";\n            }\n        }\n        console.log(b);\n    ",
   "input_kind": "block",

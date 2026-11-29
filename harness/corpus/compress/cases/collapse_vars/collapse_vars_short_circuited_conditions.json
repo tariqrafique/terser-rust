@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 1574,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function c1(x) { var a = foo(), b = bar(), c = baz(); return a ? b : c; }\n        function c2(x) { var a = foo(), b = bar(), c = baz(); return a ? c : b; }\n        function c3(x) { var a = foo(), b = bar(), c = baz(); return b ? a : c; }\n        function c4(x) { var a = foo(), b = bar(), c = baz(); return b ? c : a; }\n        function c5(x) { var a = foo(), b = bar(), c = baz(); return c ? a : b; }\n        function c6(x) { var a = foo(), b = bar(), c = baz(); return c ? b : a; }\n\n        function i1(x) { var a = foo(), b = bar(), c = baz(); if (a) return b; else return c; }\n        function i2(x) { var a = foo(), b = bar(), c = baz(); if (a) return c; else return b; }\n        function i3(x) { var a = foo(), b = bar(), c = baz(); if (b) return a; else return c; }\n        function i4(x) { var a = foo(), b = bar(), c = baz(); if (b) return c; else return a; }\n        function i5(x) { var a = foo(), b = bar(), c = baz(); if (c) return a; else return b; }\n        function i6(x) { var a = foo(), b = bar(), c = baz(); if (c) return b; else return a; }\n    ",
   "input_kind": "block",

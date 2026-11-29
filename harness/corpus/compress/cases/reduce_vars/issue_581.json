@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 7389,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        class Yellow {\n            method() {\n                const errorMessage = \"FAIL\";\n\n                return applyCb(errorMessage, () => console.log(this.message()));\n            }\n\n            message() {\n                return \"PASS\";\n            }\n        }\n\n        function applyCb(errorMessage, callback) {\n            return callback(errorMessage)\n        }\n\n        (new Yellow()).method()\n    ",
   "input_kind": "block",

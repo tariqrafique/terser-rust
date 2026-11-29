@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/destructuring.js",
     "line": 1504,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        let out = [],\n            foo = (out.push(0), 1),\n            {} = {k: 9},\n            bar = out.push(2),\n            {unused} = (out.push(3), {unused: 7}),\n            {a: b, prop, w, x: y, z} = {prop: 8},\n            baz = (out.push(4), 5);\n        console.log(`${foo} ${prop} ${baz} ${JSON.stringify(out)}`);\n    ",
   "input_kind": "block",

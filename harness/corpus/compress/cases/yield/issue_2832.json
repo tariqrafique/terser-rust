@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/yield.js",
     "line": 254,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function* gen(i) {\n            const result = yield (x = i, -x);\n            var x;\n            console.log(x);\n            console.log(result);\n            yield 2;\n        }\n        var x = gen(1);\n        console.log(x.next(\"first\").value);\n        console.log(x.next(\"second\").value);\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/conditionals.js",
     "line": 529,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a;\n        // compress these\n        a = condition ? true : false;\n        a = !condition ? true : false;\n        a = condition() ? true : false;\n\n        a = condition ? !0 : !1;\n        a = !condition ? !null : !2;\n        a = condition() ? !0 : !-3.5;\n\n        if (condition) {\n            a = true;\n        } else {\n            a = false;\n        }\n\n        if (condition) {\n            a = !0;\n        } else {\n            a = !1;\n        }\n\n        a = condition ? false : true;\n        a = !condition ? false : true;\n        a = condition() ? false : true;\n\n        a = condition ? !3 : !0;\n        a = !condition ? !2 : !0;\n        a = condition() ? !1 : !0;\n\n        if (condition) {\n            a = false;\n        } else {\n            a = true;\n        }\n\n        if (condition) {\n            a = !1;\n        } else {\n            a = !0;\n        }\n\n        a = condition ? 1 : false;\n        a = !condition ? true : 0;\n        a = condition ? 1 : 0;\n    ",
   "input_kind": "block",
