@@ -1471,6 +1471,10 @@ fn lambda_constant(n: &N) -> bool {
     if let Some(name) = name.as_ref().and_then(sym_str) {
         bound.insert(name.to_string());
     }
+    // Every function but an arrow defines `arguments`.
+    if !matches!(kind, FuncKind::Arrow) {
+        bound.insert("arguments".to_string());
+    }
     for arg in args {
         if let Some(name) = sym_str(arg) {
             bound.insert(name.to_string());
@@ -1495,10 +1499,13 @@ fn has_free(n: &N, bound: &HashSet<String>, arrow: bool) -> bool {
     match &n.data {
         Data::This if arrow => true,
         Data::Symbol { name, kind: SymKind::Ref, .. } => !bound.contains(name),
-        Data::Func { name, args, body, .. } => {
+        Data::Func { kind, name, args, body, .. } => {
             let mut inner = bound.clone();
             if let Some(name) = name.as_ref().and_then(sym_str) {
                 inner.insert(name.to_string());
+            }
+            if !matches!(kind, FuncKind::Arrow) {
+                inner.insert("arguments".to_string());
             }
             for arg in args {
                 if let Some(name) = sym_str(arg) {

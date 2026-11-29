@@ -169,8 +169,11 @@ fn note_params(params: &[N], table: &SymTable, in_use: &InUse) {
             if matches!(sym.data, Data::Destructuring { .. }) {
                 continue;
             }
+            // `set_flag(sym, UNUSED)` for a parameter not in use, whatever an earlier run saw.
             if def_id(table, sym).is_some_and(|id| in_use.contains(&id)) {
                 s.insert(sym.id());
+            } else {
+                s.remove(&sym.id());
             }
         }
     });
@@ -264,7 +267,10 @@ fn scope_node(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Op
             let settled = if is_root { QUIET.with(|q| q.get()) } else { syms::kept_without_named_class(n) };
             let dirty = BLOCK_DIRTY.with(|d| d.get());
             let mapped = if settled && !cfg!(debug_assertions) { None } else { map_same(original, |s| scope(s, table, true, true, cx)) };
-            debug_assert!(!(settled && mapped.is_some()), "drop_unused: the scope walk changed a function it was to leave alone");
+            // The parameters are children of the function too (`argnames = do_list(..)`): a
+            // default value can hold a named function or class expression.
+            let mapped_args = if settled && !cfg!(debug_assertions) { None } else { map_same(args, |p| scope(p, table, true, true, cx)) };
+            debug_assert!(!(settled && (mapped.is_some() || mapped_args.is_some())), "drop_unused: the scope walk changed a function it was to leave alone");
             debug_assert!(!(settled && is_root && BLOCK_DIRTY.with(|d| d.get()) != dirty), "drop_unused: a block pass in a quiet function");
             if !is_root {
                 NESTED.with(|d| d.set(d.get() - 1));
@@ -280,16 +286,17 @@ fn scope_node(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Op
                 _ => name.clone(),
             };
             let mut params: Option<Vec<N>> = None;
+            let args_now: &[N] = mapped_args.as_deref().unwrap_or(args);
             let body: Option<Vec<N>> = if is_root {
                 let stmts: &[N] = mapped.as_deref().unwrap_or(original);
-                let (out, rewritten) = passes(Some(n), stmts, original, args, table, table.scope_of(n).as_ref().copied(), true, true, true, cx);
+                let (out, rewritten) = passes(Some(n), stmts, original, args_now, table, table.scope_of(n).as_ref().copied(), true, true, true, cx);
                 params = rewritten;
                 (!same_list(&out, original)).then_some(out)
             } else {
                 mapped
             };
             if is_root {
-                LAST_IN_USE.with(|l| note_params(args, table, &l.borrow()));
+                LAST_IN_USE.with(|l| note_params(args_now, table, &l.borrow()));
             }
             // du 262: `!keep_fargs` trims the root lambda's own unused trailing
             // parameters too (not an accessor's: a method's function).
@@ -298,14 +305,14 @@ fn scope_node(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Op
                 let accessor = cx.is_some_and(|cx| cx.parent().is_some_and(|p| matches!(p.data, Data::Prop { method: Some(_), .. })));
                 if !accessor {
                     let in_use = LAST_IN_USE.with(|l| std::mem::take(&mut *l.borrow_mut()));
-                    let mut trimmed = params.clone().unwrap_or_else(|| args.clone());
+                    let mut trimmed = params.clone().unwrap_or_else(|| args_now.to_vec());
                     pop_unused_params(&mut trimmed, table, &in_use);
                     if trimmed.len() != args.len() {
                         args2 = Some(trimmed);
                     }
                 }
             }
-            let args2 = args2.or(params);
+            let args2 = args2.or(params).or(mapped_args);
             if body.is_none() && args2.is_none() && same_opt(&name2, name) {
                 return Rc::clone(n);
             }

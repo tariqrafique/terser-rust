@@ -674,7 +674,7 @@ fn inline_symbolref(n: &N, name: &str, cx: &Cx) -> Option<N> {
 }
 
 /// terser `.optimize(compressor)` of a value `inline_into_symbolref` moves, for the
-/// nodes whose optimizer reads the reference's scope: `AST_SymbolRef`, `AST_NaN`
+/// nodes whose optimizer reads the reference's scope or place: `AST_SymbolRef`, `AST_NaN`
 /// (the port's `NaN` number) and `AST_Infinity`.
 fn optimize_atom(value: &N, cx: &Cx) -> Option<N> {
     match &value.data {
@@ -684,6 +684,9 @@ fn optimize_atom(value: &N, cx: &Cx) -> Option<N> {
             (!matches!(out.data, Data::Number { .. })).then_some(out)
         }
         Data::Infinity => (!keep_infinity(value, cx)).then(|| infinity(value, false)),
+        // `literals_in_boolean_context` reads the reference's place: `if (a)` with `a` the
+        // array `[1]` is `if (1)`.
+        Data::Array { .. } | Data::Object { .. } | Data::RegExp { .. } => crate::object::optimize(value, cx),
         _ => None,
     }
 }

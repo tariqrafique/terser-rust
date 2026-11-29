@@ -200,4 +200,12 @@ r D3c-this-in-a-default-keeps-the-method 'var o = { m(a = this.k) { return a } }
 r D4a-iife-default-param-read-by-dropped-code '(function(x = 1) { return a + x })(1); (function(x = function() { return b }) { return [a, x] })(1); (function(...x) { g(); return function() { return x } })(1, 2, 3)'
 r D4b-iife-default-void-0-is-a-plain-parameter '(function(a = void 0) { return [a, x] })(5)'
 r D4c-iife-default-reads-body-var '(function(a = b) { var b; return [a, x] })(1, 2, 3)'
+# A declaration the parameters read stays; a value moved into a read keeps its place's rules (D5).
+r D5a-body-let-read-only-by-a-default-stays '(function(c = x) { c += g; c(); let x = 2 })([1]); (function({ p: c = x }) { c += g; c(); var x = 2 })([1])'
+r D5b-array-moved-into-an-if-is-truthy '((a) => { if (a) c = 1; return b })([1]); ((a) => { if (a) c = 1; return [b, b] })({}, 2)'
+r D5c-function-using-its-own-arguments-is-not-collapsed 'function f(c) { c = function() { return arguments[0] }; c() } f(1)'
+r D5c2-function-using-its-own-arguments-is-not-collapsed-into-a-call 'function f2(c) { c += g(function() { return arguments[0] }); c() } f2(1)'
+r D5d-arrow-returning-function-with-arguments-is-constant 'function f(c) { c = () => function() { return arguments[0] }; c() } f(1)'
+r D5e-default-holds-a-named-function-expression 'var f = ({ p: a = c }, { p: c = a }) => { function c() { return () => {} } }; f(1, 2)'
+r D5f-flattened-function-flag-is-reset-by-the-next-drop-unused 'function f(c) { c = function() { return arguments[0] }; c() } f(1); function f2(c) { c += g(function() { return arguments[0] }); c() } f2(1)'
 echo "$same same, $diff differ"

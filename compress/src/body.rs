@@ -232,8 +232,12 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
     if let Some(iife) = iife.filter(|i| i.changed) {
         cx.iife_args.borrow_mut().insert(iife.call, iife.args);
     }
-    if collapsed && cx.opts.unused && self_node(cx).is_some_and(|s| matches!(s.data, Data::Func { .. })) {
-        stmts = crate::tighten::drop_unmentioned_in(&stmts);
+    if collapsed && cx.opts.unused {
+        if let Some(me) = self_node(cx) {
+            if let Data::Func { args, .. } = &me.data {
+                stmts = crate::tighten::drop_unmentioned_in(&stmts, args);
+            }
+        }
     }
     stmts
 }
@@ -425,6 +429,12 @@ fn visible_names(cx: &Cx, skip_self: bool) -> Option<crate::names::Names> {
         if let Some(names) = injected.get(&crate::ScopeKey::Index(id)) {
             out.push_set(names.clone());
         }
+    }
+    // Every function but an arrow defines `arguments` (`AST_Lambda.init_scope_vars`), whether
+    // or not it reads it: `find_variable("arguments")` finds that one, not the `arguments` of
+    // a function in the value being moved.
+    if chain.iter().any(|p| matches!(p.data, Data::Func { kind, .. } if !matches!(kind, FuncKind::Arrow))) {
+        out.push_set(std::iter::once("arguments".to_string()).collect());
     }
     Some(out)
 }

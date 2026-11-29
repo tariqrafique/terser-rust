@@ -216,7 +216,7 @@ fn tighten_scope(stmts: &[N], env: &Env<'_>, params: &[N], in_fn: bool) -> Vec<N
     let stmts: Vec<N> = stmts.iter().map(|s| walk(s, &child)).collect();
     let stmts = collapse_list(stmts, &child);
     if env.unused && in_fn {
-        drop_unmentioned(&stmts)
+        drop_unmentioned(&stmts, params)
     } else {
         stmts
     }
@@ -731,8 +731,8 @@ pub(crate) fn block_lexicals(stmts: &[N]) -> HashSet<String> {
     out
 }
 
-pub(crate) fn drop_unmentioned_in(stmts: &[N]) -> Vec<N> {
-    drop_unmentioned(stmts)
+pub(crate) fn drop_unmentioned_in(stmts: &[N], params: &[N]) -> Vec<N> {
+    drop_unmentioned(stmts, params)
 }
 
 fn collapse_list(mut stmts: Vec<N>, env: &Env<'_>) -> Vec<N> {
@@ -747,8 +747,10 @@ fn collapse_list(mut stmts: Vec<N>, env: &Env<'_>) -> Vec<N> {
     stmts
 }
 
-fn drop_unmentioned(stmts: &[N]) -> Vec<N> {
-    let used = names_used(stmts);
+/// A declaration nothing in the body or in the parameters reads. A default value reads
+/// names the body declares (`(a = x) => { let x = 1 }`).
+fn drop_unmentioned(stmts: &[N], params: &[N]) -> Vec<N> {
+    let used = names_used(stmts, params);
     stmts
         .iter()
         .filter_map(|stmt| match &stmt.data {
@@ -784,7 +786,7 @@ fn drop_unmentioned(stmts: &[N]) -> Vec<N> {
         .collect()
 }
 
-fn names_used(stmts: &[N]) -> HashSet<String> {
+fn names_used(stmts: &[N], params: &[N]) -> HashSet<String> {
     // Every reference anywhere below, nested functions included (`ast::walk_children`
     // reaches every node kind, object literals and templates too).
     fn rec(n: &N, used: &mut HashSet<String>) {
@@ -794,7 +796,7 @@ fn names_used(stmts: &[N]) -> HashSet<String> {
         ast::walk_children(n, &mut |c| rec(c, used));
     }
     let mut used = HashSet::default();
-    for stmt in stmts {
+    for stmt in params.iter().chain(stmts) {
         rec(stmt, &mut used);
     }
     used
@@ -2822,9 +2824,13 @@ fn inner_lvalue_names(value: &N) -> HashSet<String> {
                 }
             }
         }
-        let pushed = if let Data::Func { args, body, name, .. } = &n.data {
+        let pushed = if let Data::Func { kind, args, body, name, .. } = &n.data {
             // Parameters with defaults and destructured ones bind too.
             let mut own = scope_bindings(args, &[]);
+            // Every function but an arrow defines `arguments` (`AST_Lambda.init_scope_vars`).
+            if !matches!(kind, ast::FuncKind::Arrow) {
+                own.insert("arguments".to_string());
+            }
             if let Some(nm) = name.as_ref().and_then(sym_name) {
                 own.insert(nm.to_string());
             }
