@@ -1212,10 +1212,11 @@ impl<'a> Out<'a> {
     fn print_arrow(&mut self, node: &'a N) {
         let Data::Func { name: _, args, body, async_, .. } = &node.data else { return };
         // terser: a parent that is an `AST_Binary` but not an `AST_Assign` or `AST_DefaultAssign`
-        // (both are separate nodes here), an `AST_Unary`, or a call whose callee this is.
+        // (both are separate nodes here), an `AST_Unary`, or an `AST_Call` (a `new` too) whose
+        // callee this is.
         let needs = self.parent(0).is_some_and(|p| match &p.data {
             Data::Binary { .. } | Data::Unary { .. } => true,
-            Data::Call { expr, is_new: false, .. } => Rc::ptr_eq(expr, node),
+            Data::Call { expr, .. } => Rc::ptr_eq(expr, node),
             _ => false,
         });
         if needs {
