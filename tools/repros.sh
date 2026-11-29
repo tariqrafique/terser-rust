@@ -11,7 +11,7 @@ same=0; diff=0
 # TERSER_ERROR_FULL=1 makes `try` and tools/terser.mjs print an error's pos and filename too:
 # `ERROR SyntaxError: <message> @<line>:<col> pos=<pos> filename=<file>` on both sides.
 export TERSER_ERROR_FULL=1
-canon(){ sed -E -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: Some\(([0-9]+)\), col: Some\(([0-9]+)\) \} pos=Some\(([0-9]+)\) filename=Some\("([^"]*)"\)$/ERROR \1: \2 @\3:\4 pos=\5 filename=\6/' -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: None, col: None \} pos=None filename=None$/ERROR \1: \2/'; }
+canon(){ sed -E -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: Some\(([0-9]+)\), col: Some\(([0-9]+)\) \} pos=Some\(([0-9]+)\) filename=Some\("([^"]*)"\)$/ERROR \1: \2 @\3:\4 pos=\5 filename=\6/' -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: None, col: None \} pos=None filename=None$/ERROR \1: \2/' -e 's/\\"/"/g' -e 's/\\\\/\\/g'; }
 r(){
   echo "$1" | grep -qE "$PAT" || return 0
   local o="${3:-$O}"
@@ -308,4 +308,126 @@ async function u(){(
 await a).y}' "$S"
 # `yield` before a template continuation has no operand: `${yield}` is valid (the port rejected it).
 r P2-yield-before-a-template-continuation 'function*g(){return `a${yield}b${yield}`}' "$S"
+# Invalid input (GAPS.md "Parser"): what terser's parser, scope pass and printer say of programs that are not valid, the message,
+# line, column, pos and filename of the error. `$RT` parses and prints, `$MOD` is the same with `module`, `$RM` runs the mangler (the
+# scope pass, `figure_out_scope`), `$S0` the compressor and the mangler with terser's defaults.
+MOD='{"compress":false,"mangle":false,"module":true}'
+RM='{"compress":false,"mangle":true}'
+S0='{}'
+# The 12 cases of terser's own tests that differed (README "Parser errors").
+r ERR3-export-without-a-declaration 'export;' "$RT"
+r ERR4-import-as-a-parameter 'function f(import){}' "$RT"
+r ERR5-super-as-a-function-name 'function super(){}' "$RT"
+r ERR6-this-as-a-function-name '(function this(){})' "$RT"
+r ERR7-spread-before-the-last-array-element '[...a, ...b] = c' "$RT"
+r ERR8-rest-before-the-last-pattern-property 'let {...x, a} = o' "$RT"
+r ERR9-two-rest-properties 'let {a, ...x, ...y} = o' "$RT"
+r ERR10-template-expression-not-closed-number '`${123 456}`' "$RT"
+r ERR11-template-expression-not-closed-semicolon '`${123;}`' "$RT"
+r ERR12-template-expression-not-closed-name '`${a b}`' "$RT"
+r ERR13-for-await-in 'async function f(){ for await (a in b); }' "$RT"
+r ERR14-for-await-column 'for await (;;);' "$MOD"
+r ERR15-array-pattern-member-in-arrow-parameters '([a.b]) => 1' "$RT"
+r ERR16-new-arrow 'new ()=>1' "$RT"
+r ERR17-new-parenthesized-list 'new (a b)' "$RT"
+r ERR18-new-empty-parentheses 'new ()' "$RT"
+r ERR19-await-in-a-template 'function f(){ `${await a, 1}` }' "$RT"
+# Parameters, patterns and the catch clause.
+r BND1-array-pattern-after-rest 'var [...a, b] = c' "$RT"
+r BND2-rest-with-a-default 'var [a, ...b = 1] = c' "$RT"
+r BND3-method-in-a-pattern 'var {a() {}} = 1' "$RT"
+r BND4-rest-in-an-array-pattern-without-name 'var [..., a] = 1;function f([...]){}var {a, ...} = 1' "$RT"
+r BND5-catch-parameter-with-a-default 'try {} catch (a = 1) {}' "$RT"
+r BND6-catch-rest-parameter 'try {} catch (...a) {}' "$RT"
+r BND7-catch-without-parameter-list 'try {} catch' "$RT"
+r BND8-catch-pattern-twice-in-strict-code '"use strict"; try {} catch ([a, a]) {}' "$RT"
+r BND9-duplicate-names-in-a-let-pattern '"use strict"; let [a, a] = 1' "$RT"
+r BND10-duplicate-parameter-with-default 'function f(a, a = 1){}' "$RT"
+r BND11-duplicate-parameter-in-strict-code '"use strict"; function f(a, a){}' "$RT"
+r BND12-eval-parameter-and-a-strict-body 'function f(eval){ "use strict" }' "$RT"
+r BND13-yield-function-name-and-a-strict-body 'function yield(){ "use strict" }' "$RT"
+r BND14-generator-named-yield '(function* yield(){})' "$RT"
+r BND15-reserved-word-parameter 'function f(enum){}' "$RT"
+r BND16-shorthand-this-in-a-pattern 'var {this} = 1' "$RT"
+r BND17-private-name-as-a-variable 'var a = 1, #p, b' "$RT"
+# Arrow parameters.
+r ARW1-member-in-a-nested-pattern '(a, [b, [c.d]]) => 1' "$RT"
+r ARW2-property-value-member '({a: b.c}) => 1' "$RT"
+r ARW3-compound-assignment-is-a-default '(a += 1) => a' "$RT"
+r ARW4-yield-as-an-arrow-parameter 'function* g(){ (yield) => 1 }' "$RT"
+r ARW5-arrow-not-allowed-after-typeof 'typeof async a => 1' "$RT"
+r ARW6-assignment-to-a-sequence '(a, b) = 1' "$RT"
+# Statements.
+r STM1-continue-label-of-a-block 'a: if (1) continue a' "$RT"
+r STM2-continue-label-of-a-block-in-a-loop 'a: while (1) { b: { continue b } }' "$RT"
+r STM3-for-in-sequence-left-hand-side 'for (a, b of c);' "$RT"
+r STM4-for-of-after-async-name 'for (async a of b);' "$RT"
+r STM5-switch-not-closed 'switch (a) {' "$RT"
+r STM6-class-body-not-closed 'class A {' "$RT"
+r STM7-label-this-in-a-block '{ this: 1 }' "$RT"
+r STM8-continue-this 'continue this' "$RT"
+r STM9-function-in-a-with-body-export 'with (a) export var b' "$RT"
+r STM10-await-using-at-the-end 'async function f(){ await using }' "$RT"
+# Classes and objects.
+r CLS1-getter-generator 'class A { get *a(){} }' "$RT"
+r CLS2-getter-named-by-two-words 'class A { get async a(){} }' "$RT"
+r CLS3-arrow-as-the-heritage 'class A extends () => 1 {}' "$RT"
+r CLS4-async-arrow-as-the-heritage 'class A extends async () => 1 {}' "$RT"
+r CLS5-shorthand-after-a-modifier '({ async in })' "$RT"
+r CLS6-object-key-after-a-star '({ *a~({} })' "$RT"
+r CLS7-private-optional-chain 'class A { #a; m(){ this?.#a } }' "$RT"
+r CLS8-field-without-semicolon-then-method 'class A { a = 1 b(){} }' "$RT"
+# import and export.
+r EXP1-export-comma-list 'export {,}' "$RT"
+r EXP2-export-a-keyword-name 'export {null};export {a as if}' "$RT"
+r EXP3-export-star-as-a-keyword 'export * as if from "b"' "$RT"
+r EXP4-export-import 'export import "b"' "$RT"
+r EXP5-export-using 'export using x = 1' "$RT"
+r EXP6-export-eval-in-a-module 'export {eval, arguments, yield}' "$MOD"
+r EXP7-export-default-regexp 'export default /x/' "$RT"
+r EXP8-import-quoted-name 'import {"s"} from "b"' "$RT"
+r EXP9-import-this 'import {this} from "b"' "$RT"
+r EXP10-export-star-as-this 'export * as this from "b"' "$RT"
+r EXP11-import-list-eof 'import {' "$RT"
+r EXP12-export-null-local-name 'export {*}' "$RT"
+r EXP13-export-null-foreign-name 'export {a as *}' "$RT"
+r EXP14-nested-export 'if (a) export var b' "$RM"
+# Tokens.
+r TOK1-bigint-with-an-upper-case-exponent '1E5n' "$RT"
+r TOK2-repeated-regexp-flags '/a/gg' "$RT"
+r TOK3-regexp-flag-outside-w '/a/$' "$RT"
+r TOK4-template-tag-keeps-its-newline $'`A\nB``A\nB`' "$RT"
+r TOK5-template-segment-is-a-number '`${await 1 1}`' "$RT"
+# Statements the scope pass rejects, under the mangler (`$RM`) and the compressor (`$S0`).
+r SCP1-let-then-var 'function f(){ let a; var a }' "$RM"
+r SCP2-let-twice 'let x; let x;' "$RM"
+r SCP3-let-twice-compressor 'function f(){ let a; let a }' "$S0"
+r SCP4-function-then-let 'function f(){ function a(){} let a }' "$RM"
+r SCP5-let-then-function-is-valid 'function f(){ let x; function x(){} g(x) }' "$RM"
+r SCP6-let-then-function-compressed 'function f(){ let x = 1; function x(){} return x }' "$S0"
+r SCP7-class-then-let 'function f(){ class a {} let a }' "$S0"
+r SCP8-let-then-class-is-accepted 'function f(){ let a; class a {} g(a) }' "$RM"
+r SCP9-catch-parameter-and-let 'try {} catch (a) { let a }' "$S0"
+r SCP10-catch-pattern-and-const 'try {} catch ({a}) { const a = 1 }' "$RM"
+r SCP11-arguments-as-a-let 'function f(){ const arguments = 1 }' "$S0"
+r SCP12-arguments-as-an-arrow-let 'f = () => { const arguments = 1; return arguments }' "$S0"
+r SCP13-var-in-a-block-and-let 'function f(){ { let a; var a } return a }' "$RM"
+r SCP14-using-and-var 'using x = 1; var x = 2' "$S0"
+r SCP15-strict-block-function-and-let '"use strict"; function f(){ { function a(){} let a } }' "$S0"
+r SCP16-export-in-a-function 'function f(){ export var a }' "$RM"
+r SCP17-export-in-a-block 'while (a) export var b' "$RM"
+r SCP18-import-in-a-function 'function f(){ import a from "b" }' "$S0"
+r SCP19-export-in-an-if-is-valid 'if (a) export var b' "$RM"
+r SCP20-label-out-of-a-static-block 'a: class A { static { break a } }' "$S0"
+r SCP21-export-error-comes-first 'function f(){ export var a; let a }' "$S0"
+r SCP22-module-top-level-redeclaration 'let a; var a' "$MOD"
+r SCP23-no-scope-pass-without-compress-and-mangle 'let a; let a' "$RT"
+# Printer, valid input.
+r PRT1-yield-in-a-compound-assignment 'function* g(){ a += yield; a = yield; a ||= yield b }' "$RT"
+# parse.strict: no automatic semicolon, no trailing comma.
+ST='{"compress":false,"mangle":false,"parse":{"strict":true}}'
+r STR1-strict-no-asi $'a\nb' "$ST"
+r STR2-strict-no-trailing-comma-in-an-array '[1,2,]' "$ST"
+r STR3-strict-no-trailing-comma-in-an-object '({a:1,})' "$ST"
+r STR4-strict-still-parses-valid-code 'function f(){return 1}if(a){b()}else{c();}' "$ST"
 echo "$same same, $diff differ"

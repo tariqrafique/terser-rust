@@ -82,6 +82,9 @@ pub fn parse(src: &str) -> Result<N, ParseError> {
 pub fn parse_with(src: &str, opts: &ParseOptions) -> Result<N, ParseError> {
     let mut p = Parser::new(src, opts);
     let top = p.parse_toplevel()?;
+    if p.deferred.is_none() && !p.num_templates.is_empty() {
+        p.deferred = Some(thrown("TypeError", "str.replace is not a function"));
+    }
     if let Some(err) = p.deferred.take() {
         return Err(err);
     }
@@ -120,6 +123,9 @@ struct Parser<'a> {
     /// An error terser throws after the parse, when it prints (or reads) what the parse made:
     /// it is the result of the parse unless the parse fails.
     deferred: Option<ParseError>,
+    /// Templates with a segment that is a number (`${a 1 2}`): the print of one that is no tag
+    /// or tagged template throws. The address of each node, until it is tagged.
+    num_templates: PtrSet,
     /// The next `statement` is the body of `do`, `while` or `with`: terser calls the function
     /// without its token wrapper there (the name `statement` inside its own body is the inner
     /// function), so an `export` there keeps the start `export_statement` gave it.
@@ -203,6 +209,7 @@ impl<'a> Parser<'a> {
             in_class: false,
             top_stmt: usize::MAX,
             deferred: None,
+            num_templates: PtrSet::default(),
             body_unwrapped: false,
             static_labels: usize::MAX,
             arrows_ok: true,
@@ -2083,6 +2090,10 @@ impl<'a> Parser<'a> {
                     let expr_start = expr.start.clone();
                     let template = self.template_string()?;
                     let start = self.prev.unwrap_or(self.token);
+                    if !self.num_templates.is_empty() {
+                        self.num_templates.remove(&(Rc::as_ptr(&expr) as usize));
+                        self.num_templates.remove(&(Rc::as_ptr(&template) as usize));
+                    }
                     let node = self.mk(Data::TaggedTemplate { tag: expr, template }, start, self.prev.unwrap_or(start));
                     expr = self.with_start(node, expr_start);
                     continue;
@@ -2727,14 +2738,15 @@ impl<'a> Parser<'a> {
     fn template_string(&mut self) -> Result<N, ParseError> {
         let start = self.token;
         let mut segments = Vec::new();
+        let mut num_segment = false;
         loop {
-            let raw = self.tz.template_raws.remove(&self.token).unwrap_or_default();
+            // A token that is no template part has no raw text: a tagged template prints `undefined`.
+            let raw = self.tz.template_raws.remove(&self.token).unwrap_or_else(|| "undefined".to_string());
             let value = self.sval();
             let end = self.tz.template_end(self.token);
             let units = self.tz.units_of(self.token);
-            if !end && self.kind() == TT::Num && self.deferred.is_none() {
-                // The segment's value is a number, which the printer calls `replace` on.
-                self.deferred = Some(thrown("TypeError", "str.replace is not a function"));
+            if !end && self.kind() == TT::Num {
+                num_segment = true;
             }
             segments.push(ast::Seg::Cooked { value, raw, units });
             if end {
@@ -2745,7 +2757,11 @@ impl<'a> Parser<'a> {
             self.handle_regexp()?;
             segments.push(ast::Seg::Expr(self.expression(true, false)?));
         }
-        Ok(self.mk(Data::Template { segments }, start, self.prev.unwrap_or(start)))
+        let node = self.mk(Data::Template { segments }, start, self.prev.unwrap_or(start));
+        if num_segment {
+            self.num_templates.insert(Rc::as_ptr(&node) as usize);
+        }
+        Ok(node)
     }
 
     /// `is_token(peek(), "punc", ".")`.

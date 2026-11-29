@@ -193,6 +193,11 @@ fn optimize_sequence(n: &N, cx: &Cx, active: &mut HashSet<usize>) -> N {
     }
     if kept.len() == 1 {
         let only = maintain_this_binding(kept.pop().unwrap(), cx);
+        // `if (!(self instanceof AST_Sequence)) self = self.optimize(compressor)`: the `(0, x)` that keeps
+        // the binding of `delete (0, x)` is left as it is (optimizing it made the same sequence again).
+        if matches!(only.data, Data::Seq { .. }) {
+            return only;
+        }
         return optimize_produced(only, cx, active);
     }
     polish_tail(kept, n, cx, active)
