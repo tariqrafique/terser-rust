@@ -163,4 +163,7 @@ r VAR1-destructuring-without-initializer 'const {a};const [b];let {c};for(const 
 r VAR2-var-import-error-after-value 'var import = 1' "$RT"
 r VAR3-const-import-missing-initializer 'const import' "$RT"
 r VAR4-named-imports-without-commas 'import {a b} from "x";import {c as d e} from "y";export {a b};export {f as g h}' "$RT"
+# A template tag that is `await` or `yield` is not parenthesized, and `new (a()`b`)` loses its parentheses.
+r TPL1-await-yield-template-tag 'async function f(){(await x)`a`}function*g(){(yield x)`a`}' "$RT"
+r TPL2-new-callee-tagged-template 'new (a()`b`);new (a`b`);new (a.b()`c`.d);new a`b`' "$RT"
 echo "$same same, $diff differ"

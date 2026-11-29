@@ -2420,9 +2420,7 @@ fn tag_needs_paren(tag: &N) -> bool {
         | Data::DefaultAssign { .. }
         | Data::Cond { .. }
         | Data::Seq { .. }
-        | Data::Unary { .. }
-        | Data::Await { .. }
-        | Data::Yield { .. } => true,
+        | Data::Unary { .. } => true,
         Data::Dot { expr, .. } => matches!(expr.data, Data::Object { .. }),
         _ => false,
     }
@@ -2562,7 +2560,6 @@ fn needs_parens(out: &Out<'_>, node: &N) -> bool {
             }
             false
         }
-        Data::TaggedTemplate { .. } => matches!(&p.data, Data::Call { expr, is_new: true, .. } if Rc::ptr_eq(expr, node)),
         Data::Call { expr, args, is_new, .. } => {
             if !*is_new {
                 if let Data::Func { .. } = &expr.data {
