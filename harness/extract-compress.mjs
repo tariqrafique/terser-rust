@@ -1,6 +1,6 @@
-// Extract terser 5.51.4 test/compress/*.js into harness/corpus/compress.
+// Extract terser 5.46.2 test/compress/*.js into harness/corpus/compress.
 // The clone is gitignored. Parsing and printing use the pinned npm package,
-// which matches the v5.51.4 tree (lib/ and main.js are byte-identical).
+// which matches the v5.46.2 tree (lib/ and main.js are byte-identical).
 
 import { execFileSync } from "child_process";
 import fs from "fs";
@@ -18,7 +18,7 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
 const cache = path.join(root, "oracle/.cache/terser");
-const commit = "bd270d079070403e398df8a3b6652de0ed4dcc20";
+const commit = "b9290807ec0590629da03aa190641effbd98210d";
 const outDir = path.join(here, "corpus/compress");
 
 function ensureClone() {
@@ -33,7 +33,7 @@ function ensureClone() {
     const head = execFileSync("git", ["-C", cache, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
     if (head !== commit) throw new Error("terser checkout is " + head);
     const version = JSON.parse(fs.readFileSync(path.join(cache, "package.json"), "utf8")).version;
-    if (version !== "5.51.4") throw new Error("terser version is " + version);
+    if (version !== "5.46.2") throw new Error("terser version is " + version);
 }
 
 function readBoolean(stat) {
@@ -362,7 +362,7 @@ for (const file of files) {
                 origin: {
                     file: "test/compress/" + file,
                     line: test.line,
-                    terser: "5.51.4",
+                    terser: "5.46.2",
                     commit,
                 },
                 input: source.code,
@@ -426,7 +426,7 @@ for (const file of files) {
 
 const mocha = mochaInventory(path.join(cache, "test/mocha"));
 writeJson(path.join(outDir, "mocha-inventory.json"), {
-    terser: "5.51.4",
+    terser: "5.46.2",
     commit,
     note: "Inventory only. These mocha files are not executed and are not part of the byte board.",
     files: mocha,
@@ -434,7 +434,7 @@ writeJson(path.join(outDir, "mocha-inventory.json"), {
 writeJson(path.join(outDir, "skipped.json"), skipped);
 writeJson(path.join(outDir, "reparse-mismatches.json"), mismatches);
 writeJson(path.join(outDir, "manifest.json"), {
-    terser: "5.51.4",
+    terser: "5.46.2",
     commit,
     files: files.length,
     extracted,

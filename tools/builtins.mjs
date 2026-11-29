@@ -1,9 +1,10 @@
 // node tools/builtins.mjs > scope/src/builtins.txt
 //
-// terser 5.51.4 lib/propmangle.js `find_builtins`: the property names
+// terser 5.46.2 lib/propmangle.js `find_builtins`: the property names
 // `mangle.properties` never mangles unless `builtins: true`. `tools/domprops.js`
 // plus the own property names of the standard constructors and their
 // prototypes in this Node (the oracle's), sorted, one per line.
+import "./oracle-check.mjs";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 

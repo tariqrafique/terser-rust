@@ -11,9 +11,9 @@
     "@lwc/wire-service": "9.5.3",
     "@rollup/plugin-terser": "1.0.2",
     "rollup": "4.63.5",
-    "terser": "5.51.4"
+    "terser": "5.46.2"
   },
   "overrides": {
-    "terser": "5.51.4"
+    "terser": "5.46.2"
   }
 }
