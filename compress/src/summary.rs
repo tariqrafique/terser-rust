@@ -438,6 +438,24 @@ pub(crate) fn receivers(s: &N, mut f: impl FnMut(&N)) {
     }
 }
 
+/// The names in `names` that `collect_locals(stmts, ..)` has, added to `out`.
+pub(crate) fn locals_among<'a>(stmts: impl Iterator<Item = &'a N>, names: &HashSet<String>, out: &mut HashSet<String>) {
+    let wanted: HashSet<u32> = names.iter().map(|n| atom(n)).collect();
+    for s in stmts {
+        let sum = sum_of(s);
+        for &id in &sum.locals {
+            if wanted.contains(&id) {
+                ATOMS.with(|a| {
+                    let name: &str = &a.borrow().names[id as usize];
+                    if !out.contains(name) {
+                        out.insert(name.to_string());
+                    }
+                });
+            }
+        }
+    }
+}
+
 /// The root symbol of a target (`o.p.q = v`: `o`).
 pub(crate) fn target_root(mut n: &N) -> Option<u32> {
     while let Data::Dot { expr, .. } | Data::Sub { expr, .. } = &n.data {

@@ -614,12 +614,23 @@ pub(crate) fn defun_names(params: &[N], body: &[N], summed: bool) -> (HashSet<St
     if defuns.is_empty() {
         return (defuns, others);
     }
-    let bound = if summed {
-        scope_bindings_summed(params, body.iter().filter(|s| defun(s).is_none()))
-    } else {
-        let without: Vec<N> = body.iter().filter(|s| defun(s).is_none()).cloned().collect();
-        scope_bindings(params, &without)
-    };
+    if summed {
+        // The same answer without the set of every binding: the parameters' names, then
+        // each other statement's declared names, looked up among the functions' names.
+        let mut bound = HashSet::default();
+        for param in params {
+            binding_pattern(param, &mut bound);
+        }
+        for n in &defuns {
+            if bound.contains(n) {
+                others.insert(n.clone());
+            }
+        }
+        crate::summary::locals_among(body.iter().filter(|s| defun(s).is_none()), &defuns, &mut others);
+        return (defuns, others);
+    }
+    let without: Vec<N> = body.iter().filter(|s| defun(s).is_none()).cloned().collect();
+    let bound = scope_bindings(params, &without);
     for n in &defuns {
         if bound.contains(n) {
             others.insert(n.clone());
