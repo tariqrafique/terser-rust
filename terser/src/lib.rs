@@ -79,7 +79,7 @@ pub struct Output {
 /// single string input). The board matches the oracle's canonical error text on `name`,
 /// `message`, `line` and `col`. Other failures use name `error`, or the JavaScript error's
 /// name, and have no position.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MinifyError {
     name: String,
     message: String,
@@ -161,6 +161,20 @@ impl MinifyError {
 
     pub fn message(&self) -> &str {
         &self.message
+    }
+}
+
+/// `name`, `message`, `line` and `col` only: tools read the text (`tools/rollup-check.py`,
+/// `tools/repros.sh`). `pos` and `filename` are read with [`MinifyError::pos`] and
+/// [`MinifyError::filename`].
+impl std::fmt::Debug for MinifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MinifyError")
+            .field("name", &self.name)
+            .field("message", &self.message)
+            .field("line", &self.line)
+            .field("col", &self.col)
+            .finish()
     }
 }
 

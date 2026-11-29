@@ -11,5 +11,7 @@ try {
     console.log((await minify(src, opts)).code);
 } catch (e) {
     // One line, the form repros.sh makes of the `ERROR MinifyError { .. }` that `try` prints.
-    console.log("ERROR " + e.name + ": " + e.message + (Number.isInteger(e.line) ? " @" + e.line + ":" + e.col : ""));
+    // TERSER_ERROR_FULL=1 (repros.sh): also the error's pos and filename, as `try` prints them.
+    const full = process.env.TERSER_ERROR_FULL && Number.isInteger(e.line) ? " pos=" + e.pos + " filename=" + e.filename : "";
+    console.log("ERROR " + e.name + ": " + e.message + (Number.isInteger(e.line) ? " @" + e.line + ":" + e.col : "") + full);
 }

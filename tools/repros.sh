@@ -8,7 +8,10 @@ echo "oracle: terser $(node -p "require('./oracle/node_modules/terser/package.js
 same=0; diff=0
 # `try` prints an error as `ERROR MinifyError { name: "..", message: "..", line: Some(1), col: Some(4) }`; tools/terser.mjs
 # prints `ERROR <name>: <message> @<line>:<col>` (without ` @..` when there is no position). Compare in the second form.
-canon(){ sed -E -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: Some\(([0-9]+)\), col: Some\(([0-9]+)\) \}$/ERROR \1: \2 @\3:\4/' -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: None, col: None \}$/ERROR \1: \2/'; }
+# TERSER_ERROR_FULL=1 makes `try` and tools/terser.mjs print an error's pos and filename too:
+# `ERROR SyntaxError: <message> @<line>:<col> pos=<pos> filename=<file>` on both sides.
+export TERSER_ERROR_FULL=1
+canon(){ sed -E -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: Some\(([0-9]+)\), col: Some\(([0-9]+)\) \} pos=Some\(([0-9]+)\) filename=Some\("([^"]*)"\)$/ERROR \1: \2 @\3:\4 pos=\5 filename=\6/' -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: None, col: None \} pos=None filename=None$/ERROR \1: \2/'; }
 r(){
   echo "$1" | grep -qE "$PAT" || return 0
   local o="${3:-$O}"

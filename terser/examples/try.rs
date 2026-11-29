@@ -17,6 +17,10 @@ fn main() {
     };
     match terser::minify(&src, &opts) {
         Ok(out) => println!("{}", out.code),
+        // `TERSER_ERROR_FULL=1`: the error with `pos` and `filename` too (`tools/repros.sh`).
+        Err(e) if std::env::var_os("TERSER_ERROR_FULL").is_some() => {
+            println!("ERROR {e:?} pos={:?} filename={:?}", e.pos(), e.filename())
+        }
         Err(e) => println!("ERROR {e:?}"),
     }
     // `TERSER_PROF=1`: the phase times (`ast::prof`) on stderr.
