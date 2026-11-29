@@ -2575,12 +2575,11 @@ fn needs_parens(out: &Out<'_>, node: &N) -> bool {
             }
             if *is_new {
                 if args.is_empty() {
+                    // `p instanceof AST_PropAccess` holds whichever side of it `this` is on:
+                    // `a[(new b)]`.
                     return match &p.data {
-                        Data::Dot { expr: pexpr, .. }
-                        | Data::Sub { expr: pexpr, .. }
-                        | Data::Call { expr: pexpr, .. }
-                        | Data::TaggedTemplate { tag: pexpr, .. }
-                            if Rc::ptr_eq(pexpr, node) => true,
+                        Data::Dot { .. } | Data::Sub { .. } => true,
+                        Data::Call { expr: pexpr, .. } | Data::TaggedTemplate { tag: pexpr, .. } if Rc::ptr_eq(pexpr, node) => true,
                         _ => false,
                     };
                 }
@@ -2780,26 +2779,26 @@ fn precedence(op: &str) -> Option<i32> {
     })
 }
 
+/// `walk(this, node => { if (node instanceof AST_Scope) return true; if (node instanceof
+/// AST_Call) return walk_abort })` of the `PARENS(AST_PropAccess)` rule: whether a call (a `new`
+/// is an `AST_Call` too) is among the descendants, outside the functions, classes and static
+/// blocks, which are scopes.
 fn contains_call(node: &N) -> bool {
-    match &node.data {
-        Data::Func { .. } | Data::Class { .. } => false,
-        Data::Call { is_new: false, .. } => true,
-        Data::Call { expr, args, is_new: true, .. } => contains_call(expr) || args.iter().any(contains_call),
-        Data::Binary { left, right, .. }
-        | Data::Assign { left, right, .. }
-        | Data::DefaultAssign { left, right } => contains_call(left) || contains_call(right),
-        Data::Unary { expr, .. }
-        | Data::Await { expr }
-        | Data::Dot { expr, .. }
-        | Data::Chain { expr }
-        | Data::Spread { expr } => contains_call(expr),
-        Data::Sub { expr, prop, .. } => contains_call(expr) || contains_call(prop),
-        Data::Cond { cond, cons, alt } => contains_call(cond) || contains_call(cons) || contains_call(alt),
-        Data::Seq { exprs } | Data::Array { elements: exprs } => exprs.iter().any(contains_call),
-        Data::Object { props } => props.iter().any(contains_call),
-        Data::Template { segments } => segments.iter().any(|s| matches!(s, ast::Seg::Expr(e) if contains_call(e))),
-        _ => false,
-    }
+    let mut found = false;
+    ast::walk(node, &mut |n| {
+        if found {
+            return true;
+        }
+        match &n.data {
+            Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. } | Data::Toplevel { .. } => true,
+            Data::Call { .. } => {
+                found = true;
+                true
+            }
+            _ => false,
+        }
+    });
+    found
 }
 
 fn numeric_key(key: &str) -> Option<f64> {
