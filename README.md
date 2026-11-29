@@ -48,16 +48,38 @@ Compress and mangle with `{"compress":true,"mangle":true,"sourceMap":false,"form
 
 `tools/bench.sh` reproduces the table. `tools/pgo.sh` makes an optional profile-guided build that is a few percent faster again.
 
-## Not ported
+## Options not implemented
 
-`GAPS.md` has the full list against terser. The main items:
+Every `compress`, `mangle`, `mangle.properties`, `parse` and `format` option of terser 5.51.4 is implemented except those below. An option the port does not implement is ignored silently; terser itself throws on an unknown key, and the port does not do that either.
 
-- Source maps.
-- The command-line tool, multi-file input, `enclose`, `wrap`, and writing `nameCache` back.
-- Rejecting unknown option keys, and a dozen parser error cases where an invalid program is accepted or the message differs.
-- Function-valued options beyond a few recognised ones; regular-expression options that need look-around or back-references.
-- One known output difference: with `compress.ie8`, unused variables are kept where terser drops them (`function f(){var a=g();return 2}` keeps `var n=g()`; terser gives `g()`). No test corpus exercises it.
-- The `acorn` / ESTree path (`from_mozilla_ast`, `to_mozilla_ast`) is out of scope.
+### Will not be supported
+
+| Option | Notes |
+| --- | --- |
+| `ie8` (top level, `compress.ie8`, `mangle.ie8`, `format.ie8`) | Do not set it. The code paths exist and terser's own `ie8` test cases pass, but there is a known wrong output (unused variables are kept: `function f(){var a=g();return 2}` keeps `var n=g()` where terser gives `g()`), and it will not be fixed. |
+| `parse.spidermonkey`, `format.spidermonkey`, the `acorn` / ESTree path | `from_mozilla_ast` and `to_mozilla_ast` are out of scope. |
+| Command-line tool and its flags (`--config-file`, `--define`, globs, ...) | The port is a Rust crate only. |
+| `TERSER_DEBUG_DIR` | Debug logging of inputs. |
+
+### Open for consideration
+
+| Option | terser's behaviour | Port today |
+| --- | --- | --- |
+| `sourceMap` (`content`, `includeSources`, `filename`, `root`, `url`, `asObject`), `format.source_map`, `decoded_map` | Generates a source map, optionally composed with an input map | No source maps at all |
+| Multi-file input, `parse.toplevel`, `parse.filename` | `minify` takes an array or object of files | One source string |
+| `parse.strict` | Rejects ASI and trailing commas | Ignored |
+| `enclose` | Wraps the output in a function with given arguments | Ignored |
+| `wrap` | Wraps the output as a CommonJS-style module | Ignored |
+| `nameCache` written back | Returns the updated mangle cache | The cache is read but not returned |
+| `format.ast`, `format.code: false` | Returns the tree, or skips printing | Always prints, never returns the tree |
+| `timings` | Returns per-phase times | Not returned |
+| Function-valued options: `compress.pure_funcs`, `compress.top_retain`, `format.comments`, `nth_identifier` | Calls the JS function | Needs a Rust callback API; only three functions from terser's tests are recognised |
+| Regular-expression options (`keep_fnames`, `keep_classnames`, `top_retain`, `unsafe_methods`, `mangle.properties.regex`, `format.comments`) | Any JS RegExp | Work, except patterns with look-around or back-references, which are dropped silently |
+| `compress.global_defs` `"@key"` with an unparseable value | Throws | Ignored silently |
+| Unknown option keys; `output` and `format` given together | Throws | Accepted |
+| Parser errors | | 12 cases from terser's tests differ: 7 invalid programs are accepted, 3 have a different message, 2 a different column. The error has no `filename` or `pos`. |
+
+`GAPS.md` has the detail behind each row.
 
 ## Layout
 
