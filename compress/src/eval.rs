@@ -4628,8 +4628,9 @@ pub(crate) fn prefix_constant(n: &N, skip_expr: &N, cx: &Cx) -> Option<N> {
     if op == "-" && matches!(skip_expr.data, Data::Number { .. } | Data::Infinity | Data::BigInt { .. }) {
         return None;
     }
-    // `UnaryPrefix._eval` applies the operator to the operand's value, an object or a function (`unsafe`) too.
-    let lit = if op == "typeof" { eval_typeof(expr, cx)? } else { apply_unary(op, eval_any(expr, cx)?)? };
+    // `UnaryPrefix._eval` of the whole node: the operand may be an object or a function (`unsafe`),
+    // read at the depth the operator gives it (`+a` one deeper than `!a`, so an `escaped` array is no value).
+    let lit = if op == "typeof" { eval_typeof(expr, cx)? } else { eval_raw(n, cx)? };
     finish_constant(n, lit, cx)
 }
 
@@ -4657,30 +4658,6 @@ fn finish_constant(orig: &N, lit: Lit, cx: &Cx) -> Option<N> {
     // `best_of(compressor, ev, self)`.
     let best = crate::size::best_of(crate::unary::first_in_statement(cx), &folded, orig);
     if Rc::ptr_eq(&best, orig) { None } else { Some(folded) }
-}
-
-fn apply_unary(op: &str, inner: Lit) -> Option<Lit> {
-    if let Lit::BigInt(v) = inner {
-        return Some(match op {
-            "!" => Lit::Bool(v == 0),
-            "void" => Lit::Undef,
-            "~" => Lit::BigInt(!v),
-            "-" => Lit::BigInt(v.checked_neg()?),
-            "+" => {
-                crate::throws("TypeError", "Cannot convert a BigInt value to a number");
-                return None;
-            }
-            _ => return None,
-        });
-    }
-    Some(match op {
-        "!" => Lit::Bool(!inner.truthy()),
-        "void" => Lit::Undef,
-        "~" => Lit::Num((!to_int32(inner.num()?)) as f64),
-        "-" => neg(inner.num()?),
-        "+" => Lit::Num(inner.num()?),
-        _ => return None,
-    })
 }
 
 fn eval_typeof(expr: &N, cx: &Cx) -> Option<Lit> {

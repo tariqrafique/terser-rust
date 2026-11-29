@@ -282,6 +282,15 @@ r E3-regexp-variable-escapes 'function f() { var o = /\s/; g(o); return o.source
 r U4-unsafe-to-string-then-evaluate 'console.log(Infinity.toString(), (-Infinity).toString(), NaN.toString(), (123).toString())' '{"compress":{"unsafe":true}}'
 # `unsafe`: a unary operator is applied to an array, object or function value (`!function(){}`, `+[]`, `-{}`).
 r U5-unsafe-unary-of-an-object 'console.log(!function(){}, +[], -[], ~[], +{}, +[1], +function(){})' '{"compress":{"unsafe":true}}'
+# the unary is evaluated as a whole, so `+a` reads `a` one level deeper than `!a`: an array that escaped into a call, or one a
+# write changed (`single_use == "m"` makes the next read unsafe), is no value.
+r U6-unsafe-unary-reads-an-escaped-array 'function f() { var a = [1]; g(a); return [+a, !a, a + 1] } var c = "FAIL"; (function(a) { a[0] = 1; +a && (c = "PASS") })([]); console.log(f(), c)' '{"compress":{"unsafe":true,"passes":2}}'
+# `def.orig[0] instanceof AST_SymbolLambda` stays true for a name a parameter or `var` redeclares, also once the IIFE is
+# flattened into the toplevel: `is_lhs_read_only` skips the candidate.
+r D10-function-name-redeclared-stays-read-only '(function f(f) { f = x; f[1] = 0 })(); (function g() { var g = y; g[1] = 0 })(); console.log("PASS")' '{"compress":true,"mangle":false,"sourceMap":false,"format":{"wrap_func_args":false},"module":true}'
+# the declaration of a variable whose reads were all replaced is only dropped when the tree reads none: a flattened IIFE's
+# `var quux` is read by a closure that the copy holds (the port left `quux = ...` assigning a global).
+r D11-injected-var-read-by-a-closure-is-kept '((factory) => { factory() })(() => ((fn) => { fn()().prop() })(() => { let bar = () => { var quux = () => { console.log("PASS") }, foo = () => { console.log; quux() }; return { prop: foo } }; return bar }))' '{"compress":true,"mangle":false,"sourceMap":false,"format":{"wrap_func_args":false},"module":true}'
 # `x = x` is only dropped for a declared binding: an undeclared `console`/`Number` is not, with or without `unsafe`.
 r U3-self-assignment-of-an-undeclared-global 'function f(a) { Number = Number; console = console; Math = Math; return a }' '{"compress":{"unsafe":true}}'
 echo "$same same, $diff differ"
