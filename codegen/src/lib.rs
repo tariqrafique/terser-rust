@@ -134,6 +134,7 @@ fn print_names(root: &N, opts: &OutputOptions, readonly: bool, names: Option<&Na
     let run = |with_lists: bool| {
         let mut out = Out::new(opts.clone(), readonly);
         out.no_comments &= !with_lists;
+        out.buf.reserve(source_len(root));
         out.names = names.filter(|n| !n.is_empty());
         out.privates = privates.filter(|p| !p.is_empty());
         out.print_node(root, false);
@@ -237,6 +238,16 @@ fn name_map_text(out: &mut String, import: bool, foreign: &str, local: &str) {
     out.push_str(second);
 }
 
+/// Room for the print of `root` when it is a whole program: about the length of its source
+/// (the position of its last token), so that the output does not grow by copies. Minified
+/// output is shorter; a longer one grows as before.
+fn source_len(root: &N) -> usize {
+    match (&root.data, &root.end) {
+        (Data::Toplevel { .. }, Some(end)) => end.pos as usize,
+        _ => 0,
+    }
+}
+
 /// See [`Template`]. `defs` is each symbol node's definition (by `Rc::as_ptr`), as
 /// [`Names::from_defs`] takes it.
 pub fn print_template(root: &N, opts: &OutputOptions, defs: &FxMap<usize, u32>) -> Option<Template> {
@@ -246,6 +257,9 @@ pub fn print_template(root: &N, opts: &OutputOptions, defs: &FxMap<usize, u32>) 
     let run = |with_lists: bool| {
         let mut out = Out::new(opts.clone(), false);
         out.no_comments &= !with_lists;
+        out.buf.reserve(source_len(root));
+        // At most one event per symbol node.
+        out.events.reserve(defs.len());
         out.tmpl = Some(defs);
         out.print_node(root, false);
         out
@@ -3101,13 +3115,18 @@ fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut Stri
         t[b'>' as usize] = 8;
         t
     };
-    let (mut dq, mut sq) = (0usize, 0usize);
+    // Which classes the string holds; the quotes are only counted when it has any.
     let mut seen = 0u8;
     for &b in bytes {
-        let c = CLASS[b as usize];
-        dq += (c & 1) as usize;
-        sq += ((c >> 1) & 1) as usize;
-        seen |= c;
+        seen |= CLASS[b as usize];
+    }
+    let (mut dq, mut sq) = (0usize, 0usize);
+    if seen & 3 != 0 {
+        for &b in bytes {
+            let c = CLASS[b as usize];
+            dq += (c & 1) as usize;
+            sq += ((c >> 1) & 1) as usize;
+        }
     }
     // Whether a byte other than a quote may need an escape.
     let special = seen & 4 != 0;
