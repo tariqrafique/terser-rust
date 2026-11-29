@@ -1,6 +1,6 @@
 # Full-port gap analysis
 
-What terser has that the Rust port does not. The target is terser **5.46.2** (the version `@lwc/sfdc-lwc-compiler` 15.0.11 pins); the port was built against 5.51.4 and is being retargeted, so the probes below, recorded against 5.51.4 as of `bf6d406` (every compress board set green, lwc-rollup byte-identical), have not been redone and their counts can differ by the 48 commits between the tags (see [Retarget to 5.46.2](#retarget-to-5462)). The acorn / ESTree path (`mozilla-ast.js`, `parse.spidermonkey`, `format.spidermonkey`, `-p acorn`, `-o spidermonkey`) is out of scope throughout.
+What terser has that the Rust port does not. The target is terser **5.46.2** (the version `@lwc/sfdc-lwc-compiler` 15.0.11 pins); the port was built against 5.51.4 and now matches 5.46.2 on every corpus, but the probes below, recorded against 5.51.4 as of `bf6d406` (every compress board set green, lwc-rollup byte-identical), have not been redone and their counts can differ by the 48 commits between the tags (see [Retarget to 5.46.2](#retarget-to-5462)). The acorn / ESTree path (`mozilla-ast.js`, `parse.spidermonkey`, `format.spidermonkey`, `-p acorn`, `-o spidermonkey`) is out of scope throughout.
 
 Sources of the probes: terser cloned at tag `v5.51.4` (`bd270d0`) into `oracle/.cache/terser` (the clone worked; no fallback to the npm package was needed), `npm ci` and `rollup` run there so `test/mocha` executes (266 tests: 265 pass, 1 pending). The numbers below come from two probes, described in [Method](#method).
 

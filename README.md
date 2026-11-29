@@ -1,6 +1,6 @@
 # terser-rust
 
-A pure Rust port of the [terser](https://github.com/terser/terser) JavaScript minifier. It targets terser 5.46.2 byte for byte (the version Salesforce's `@lwc/sfdc-lwc-compiler` 15.0.11 pins), and it runs 7 to 15 times faster. The port was first finished against 5.51.4 and is being retargeted; see Parity for where it stands. There is no Node, JS engine or terser binding on the minify path.
+A pure Rust port of the [terser](https://github.com/terser/terser) JavaScript minifier. It matches terser 5.46.2 byte for byte (the version Salesforce's `@lwc/sfdc-lwc-compiler` 15.0.11 pins), and it runs 5 to 15 times faster depending on the input and the machine. There is no Node, JS engine or terser binding on the minify path.
 
 ## Use
 
@@ -22,25 +22,35 @@ Notes for a host application:
 
 ## Parity
 
-"Parity" means the same bytes as terser 5.46.2 for the same input and options. The port was finished against 5.51.4, where every check below was at 100%, and is being retargeted to 5.46.2. Where it stands:
+"Parity" means the same bytes as terser 5.46.2 for the same input and options.
 
 | Check | Cases | Passing |
 | --- | --- | --- |
-| terser's own `test/compress` cases, with each case's options | 2617 | 2615 |
-| The same cases with terser's default options | 2617 | 2616 |
+| terser's own `test/compress` cases, with each case's options | 2617 | 2617 |
+| The same cases with terser's default options | 2617 | 2617 |
 | The same cases with mangling, and as a parse/print roundtrip | 2617 each | 2617 each |
 | LWC component modules, three option sets | 339 each | 339 each |
 | Three large application bundles, three option sets | 3 each | 3 each |
-| Rollup chunks from an LWC application build (319 MB of input) | 779 | 705 |
-| Regression repros for bugs found outside the corpora | 77 | 77 |
+| Rollup chunks from an LWC application build (319 MB of input) | 779 | 779 |
+| Regression repros for bugs found outside the corpora | 161 | 161 |
+| `@lwc/sfdc-lwc-compiler` with the port in place of its terser: lightning-base-components, the dreamhouse and e-bikes sample apps, and 19 components written to hit the differences between 5.46.2 and later versions | 250 | 250 (244 identical, 6 rejected by the compiler with the same error) |
 
-What differs from 5.46.2 today: `compress/big_int/big_int_math` (5.46.2 folds BigInt `**`, 5.51.4 does not), `compress/evaluate/issue_2231_3` (the port gates evaluation of built-ins on `builtins_ecma`, which 5.46.2 does not have), and the 74 rollup chunks that contain a dynamic `import()` (5.46.2 parses `import(x)` as a call of a global named `import`, 5.51.4 as its own node; the mangler's names differ). `harness/sfdc` compares the port with the terser inside `@lwc/sfdc-lwc-compiler` on LWC components and lists more differences; `GAPS.md` has the commits between the two versions.
+Where terser 5.46.2 has a bug that changes the output, the port has it too, so the bytes match. Three examples: ``(await x)`a` `` prints as ``await x`a` ``; a default parameter that reads a name the function body declares (`function (e = easeOut) { const easeOut = e(.5) }`) is compressed into code that throws at run time; `𐊀 in x` loses the space before `in`. The one terser bug not copied is a crash: 5.46.2 throws on `keep_fnames` with a destructuring pattern, and the port minifies it.
+
+Known differences from 5.46.2, none of them in the checks above:
+
+- `let x; function x() {}` in a function body: the port reports a redeclaration under `mangle`, where terser mangles it.
+- With `compress.unsafe`: collapsing a value that holds a pure native call (2 of the 779 rollup chunks with `unsafe` and `passes: 2`), `localeCompare` folding (the port has no ICU collation), and three smaller cases listed in `GAPS.md`.
+- 40 of terser's `test/compress` cases differ when run with the rollup options (`module`, `toplevel`) instead of their own: class static fields, top-level collapse, and a function declaration in a strict-mode `if`.
+- Invalid input: `([a.b]) => 1` is accepted, and a few error messages differ.
+
+`harness/sfdc` runs the Salesforce compiler comparison; `GAPS.md` has the commits between 5.46.2 and 5.51.4 and what the port does about each.
 
 `tools/board.sh` runs the default board against the terser oracle in `oracle/`; `tools/README.md` describes the other checks.
 
 ## Speed
 
-Compress and mangle with `{"compress":true,"mangle":true,"sourceMap":false,"format":{"wrap_func_args":false},"module":true}`, median of 9 runs on one core, against terser 5.51.4 on Node on the same machine (measured before the retarget to 5.46.2):
+Compress and mangle with `{"compress":true,"mangle":true,"sourceMap":false,"format":{"wrap_func_args":false},"module":true}`, median of 9 runs on one core, against terser 5.51.4 on Node on the same machine:
 
 | Input | terser-rust | terser | Speed-up |
 | --- | --- | --- | --- |
@@ -49,11 +59,13 @@ Compress and mangle with `{"compress":true,"mangle":true,"sourceMap":false,"form
 | 803 KB | 80.6 ms | 553.9 ms | 6.9x |
 | 2.5 MB | 233.7 ms | 1723.7 ms | 7.4x |
 
+On a second, noisier machine, against terser 5.46.2 (median of 15), the four inputs measured 12.4x, 5.7x, 5.8x and 5.3x; the build from before the move to 5.46.2 measured the same there within noise, and runs 3 to 5% more instructions than the current one.
+
 `tools/bench.sh` reproduces the table. `tools/pgo.sh` makes an optional profile-guided build that is a few percent faster again.
 
 ## Options not implemented
 
-Every `compress`, `mangle`, `mangle.properties`, `parse` and `format` option of terser 5.46.2 is implemented except those below. The port also still has options that came after 5.46.2 (`builtins`, `builtins_pure`, `parse.experimental_typescript`), which 5.46.2 rejects. An option the port does not implement is ignored silently; terser itself throws on an unknown key, and the port does not do that either.
+Every `compress`, `mangle`, `mangle.properties`, `parse` and `format` option of terser 5.46.2 is implemented except those below. Options added after 5.46.2 (`compress.builtins_pure`, `compress.builtins_ecma`, `parse.experimental_typescript`) are rejected, as 5.46.2 rejects them. Any other option the port does not implement is ignored silently, where terser throws on an unknown key.
 
 ### Will not be supported
 
