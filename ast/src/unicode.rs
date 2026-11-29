@@ -1,5 +1,9 @@
-//! terser 5.51.4 `lib/unicode.js` `UNICODE_NARROW` (Unicode 8.0) as code point ranges.
-//! Generated from the oracle's regexps; do not edit.
+//! The identifier tables of terser 5.46.2 (`lib/parse.js` `UNICODE`, Unicode 8.0), as sorted
+//! inclusive code point ranges. `ID_START` includes `$` and `_`; `ID_CONTINUE` also the digits,
+//! ZWNJ and ZWJ. They are the whole of terser's identifier test: the tokenizer, the printer's
+//! spacing between two names and `is_identifier_string` all use them, so a character from a
+//! later Unicode version is a parse error and is printed as it is.
+//! Generated from terser's regexps; do not edit.
 
 pub const ID_START: &[(u32, u32)] = &[
     (0x24, 0x24),
@@ -1216,3 +1220,44 @@ pub const ID_CONTINUE: &[(u32, u32)] = &[
     (0x2f800, 0x2fa1d),
     (0xe0100, 0xe01ef),
 ];
+
+fn in_ranges(table: &[(u32, u32)], cp: u32) -> bool {
+    let i = table.partition_point(|&(_, hi)| hi < cp);
+    i < table.len() && table[i].0 <= cp
+}
+
+/// `is_identifier_start` of the code point `c` (terser's `UNICODE.ID_Start`).
+pub fn is_identifier_start(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphabetic() || c == '$' || c == '_';
+    }
+    in_ranges(ID_START, c as u32)
+}
+
+/// `is_identifier_char` of the code point `c` (terser's `UNICODE.ID_Continue`).
+pub fn is_identifier_char(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || c == '$' || c == '_';
+    }
+    in_ranges(ID_CONTINUE, c as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tables_are_terser_5_46_2() {
+        // Not in Unicode 8.0: ID_Start U+1C80, U+0860 and U+1E900; ID_Continue U+0897.
+        assert!(!is_identifier_start('\u{1c80}') && !is_identifier_start('\u{860}') && !is_identifier_start('\u{1e900}'));
+        assert!(!is_identifier_char('\u{1c80}') && !is_identifier_char('\u{897}'));
+        // In it.
+        assert!(is_identifier_start('\u{1c4d}') && is_identifier_start('\u{20000}') && is_identifier_start('\u{1d49c}'));
+        assert!(is_identifier_char('\u{200c}') && is_identifier_char('\u{200d}') && is_identifier_char('\u{b7}'));
+        assert!(is_identifier_start('$') && is_identifier_start('_') && !is_identifier_start('0') && is_identifier_char('0'));
+        for (lo, hi) in ID_START.iter().chain(ID_CONTINUE) {
+            assert!(lo <= hi);
+        }
+        assert!(ID_START.windows(2).all(|w| w[0].1 < w[1].0) && ID_CONTINUE.windows(2).all(|w| w[0].1 < w[1].0));
+    }
+}

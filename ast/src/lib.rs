@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 pub mod fx;
 pub mod prof;
+pub mod unicode;
 mod walk;
 pub use walk::{
     check_ids, children_backwards, data_children, deep_clone, deep_clone_with, map_children, map_children_same, terser_type, transform_children,

@@ -49,7 +49,6 @@ dependencies = [
  "regex",
  "ryu",
  "serde_json",
- "unicode-ident",
 ]
 
 [[package]]

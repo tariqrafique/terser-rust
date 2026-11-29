@@ -151,4 +151,9 @@ r ARW1-arrow-default-value-parens 'function f(a=()=>1,{b=(c,d)=>c-d}={}){}var[l=
 # `a[new c]`: a `new` without arguments is parenthesized as a property too, and a call anywhere under the callee of a `new`
 # (a `new`, a call in a template tag) needs parentheses around it.
 r NEW1-new-in-computed-property 'x=a[new c];y=a?.[new d];new (a[new c].d);new (a.b()`c`.d);new (a[`${b()}`].d)' "$RT"
+# Identifiers are the Unicode 8.0 tables: a later character (U+1C80) is a parse error, and a character outside the BMP
+# (U+10280) is a surrogate pair to the printer's spacing: it takes a space before it but none after it (`𐊀in`).
+r UNI1-id-start-from-newer-unicode 'var ᲀ=1' "$RT"
+r UNI2-id-continue-escape-from-newer-unicode 'var a\u1c80=1' "$RT"
+r UNI3-astral-id-no-space-before-keyword 'var 𐊀=1;if(𐊀 in x)y;z=𐊀 instanceof w' "$RT"
 echo "$same same, $diff differ"

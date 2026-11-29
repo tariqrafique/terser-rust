@@ -4,7 +4,6 @@
 //! [`OutputOptions`] holds the `format` options; [`print`] uses `OutputStream`'s defaults.
 
 mod options;
-mod unicode_narrow;
 
 pub use options::{Comments, OutputOptions};
 
@@ -232,7 +231,7 @@ fn name_map_text(out: &mut String, import: bool, foreign: &str, local: &str) {
         out.push(' ');
     }
     out.push_str("as");
-    if second.chars().next().is_some_and(|c| ident_unit(c) || c == '\\') {
+    if second.chars().next().is_some_and(|c| ident_char(c) || c == '\\') {
         out.push(' ');
     }
     out.push_str(second);
@@ -1797,7 +1796,7 @@ impl<'a> Out<'a> {
         }
         if self.might_need_space {
             if let (Some(p), Some(c)) = (prev, ch) {
-                if (ident_unit(p) && (ident_unit(c) || c == '\\'))
+                if (ident_unit(p) && (ident_char(c) || c == '\\'))
                     || (c == '/' && c == p)
                     || ((c == '+' || c == '-') && self.last.1 - self.last.0 == 1 && p == c)
                 {
@@ -1965,8 +1964,8 @@ impl<'a> Out<'a> {
     }
 
     fn print_name(&mut self, name: &str) {
-        if name.is_ascii() && !self.opts.ascii_only {
-            // `make_name` changes nothing in an ASCII name.
+        if !self.opts.ascii_only {
+            // `make_name` is `to_utf8`, which only escapes lone surrogates (never in a `str`).
             self.print(name);
             return;
         }
@@ -2390,12 +2389,15 @@ fn last_unit(s: &str) -> Option<char> {
     s.chars().last()
 }
 
+/// `is_identifier_char(prev)`, `prev` being the last UTF-16 unit of the text printed before:
+/// the low surrogate of a character outside the BMP is not one.
 fn ident_unit(c: char) -> bool {
-    unicode_ident_start_or_cont(c) || c == '$' || c == '_' || c == '\u{200C}' || c == '\u{200D}'
+    (c as u32) <= 0xffff && ast::unicode::is_identifier_char(c)
 }
 
-fn unicode_ident_start_or_cont(c: char) -> bool {
-    c.is_ascii_alphanumeric() || (!c.is_ascii() && (unicode_ident::is_xid_continue(c) || c == '\u{200C}' || c == '\u{200D}'))
+/// `is_identifier_char(ch)`, `ch` being `get_full_char(str, 0)` of the text to print.
+fn ident_char(c: char) -> bool {
+    ast::unicode::is_identifier_char(c)
 }
 
 fn is_reserved(w: &str) -> bool {
@@ -3216,68 +3218,10 @@ fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut Stri
     }
 }
 
-/// `make_name(name)`: `ident_to_utf8(name, true)`.
+/// `make_name(name)`: `to_utf8(name, true)`. A name is printed as it is, with the identifier
+/// characters of later Unicode versions too.
 fn make_name(opts: &OutputOptions, name: &str) -> String {
-    if opts.ascii_only {
-        return to_utf8(opts, name, true, false);
-    }
-    // `re_high_identifier`: not only Latin-1, and ID_Start ID_Continue*.
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else { return name.to_string() };
-    if name.chars().all(|c| (c as u32) <= 0xff)
-        || !unicode_ident::is_xid_start(first)
-        || !chars.all(unicode_ident::is_xid_continue)
-    {
-        return name.to_string();
-    }
-    // Escape identifier characters from Unicode versions after terser's tables.
-    let escape = |c: char| {
-        let cp = c as u32;
-        if cp <= 0xffff {
-            format!("\\u{cp:04x}")
-        } else {
-            format!("\\u{{{cp:x}}}")
-        }
-    };
-    let mut out = String::new();
-    for (i, c) in name.chars().enumerate() {
-        let newer = if i == 0 {
-            (unicode_ident::is_xid_start(c) || c == '_' || c == '$') && !narrow_start(c)
-        } else {
-            ident_unit(c) && !narrow_continue(c)
-        };
-        if newer {
-            out.push_str(&escape(c));
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn in_ranges(table: &[(u32, u32)], c: char) -> bool {
-    let cp = c as u32;
-    table
-        .binary_search_by(|&(lo, hi)| {
-            if hi < cp {
-                std::cmp::Ordering::Less
-            } else if lo > cp {
-                std::cmp::Ordering::Greater
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_ok()
-}
-
-/// `is_identifier_start`: terser's Unicode 8.0 `ID_Start` (with `$` and `_`).
-fn narrow_start(c: char) -> bool {
-    in_ranges(unicode_narrow::ID_START, c)
-}
-
-/// `is_identifier_char`: terser's Unicode 8.0 `ID_Continue` (with `$`, `_`, ZWNJ, ZWJ).
-fn narrow_continue(c: char) -> bool {
-    in_ranges(unicode_narrow::ID_CONTINUE, c)
+    to_utf8(opts, name, true, false)
 }
 
 /// `is_identifier_string(str, allow_surrogates)`.
@@ -3290,7 +3234,7 @@ fn is_identifier_string(s: &str, allow_surrogates: bool) -> bool {
     }
     let mut chars = s.chars();
     let Some(first) = chars.next() else { return false };
-    narrow_start(first) && chars.all(narrow_continue)
+    ast::unicode::is_identifier_start(first) && chars.all(ast::unicode::is_identifier_char)
 }
 
 fn regexp_source_fix(source: &str) -> String {
