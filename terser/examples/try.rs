@@ -17,7 +17,12 @@ fn main() {
     };
     match terser::minify(&src, &opts) {
         Ok(out) => println!("{}", out.code),
-        Err(e) => println!("ERROR {e:?}"),
+        // The form `tools/terser.mjs` prints for a thrown error, so that `tools/repros.sh` can
+        // compare them: `ERROR SyntaxError: <message> @<line>:<col>`.
+        Err(e) => match (e.line(), e.col()) {
+            (Some(line), Some(col)) => println!("ERROR {}: {e} @{line}:{col}", e.name()),
+            _ => println!("ERROR {}: {e}", e.name()),
+        },
     }
     // `TERSER_PROF=1`: the phase times (`ast::prof`) on stderr.
     if ast::prof::enabled() {
