@@ -164,6 +164,7 @@ re V2b-bigint-mod-zero-throws 'console.log(1n % 0n)'
 re V2c-bigint-negative-exponent-throws 'console.log(2n ** -1n)'
 re V2d-bigint-unary-plus-throws 'console.log(+1n)'
 re V2e-bigint-shift-too-large-throws 'x = 1n << 100000000000n'
+r V2g-bigint-constant-is-inlined-into-its-reads 'const KIB = 2n ** 10n; const K = -5n; const H = 0x10n; export function f(x){ return [x / KIB, x / K, K, H, H] }'
 r V2f-bigint-div-zero-and-unsigned-shift-kept 'console.log(1n / 0n, 1n >>> 0n)'
 # The pure natives of `unsafe` are the 5.46.2 lists (`at`, `flat`, `includes`, `padStart`, ... without `builtins_ecma`, `Date.now` and `new Map` not pure).
 # `builtins_pure` and `builtins_ecma` are rejected options there.

@@ -326,6 +326,12 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
             Lit::Bool(b) => (span_node(&fixed, if b { Data::True } else { Data::False }), if b { 4 } else { 5 }),
             Lit::Null => (span_node(&fixed, Data::Null), 4),
             Lit::Undef => (void0(&fixed), 6),
+            // `make_node_from_constant`: `AST_BigInt` of `val.toString()`.
+            Lit::BigInt(v) => {
+                let node = span_node(&fixed, Data::BigInt { value: v.to_string() });
+                let len = size(&node);
+                (node, len)
+            }
             // `compressor.option("unsafe_regexp") || !(ev instanceof RegExp)`.
             Lit::RegExp(source, flags) if crate::eval::unsafe_regexp() => {
                 let node = span_node(&fixed, Data::RegExp { source, flags });
