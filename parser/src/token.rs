@@ -2118,7 +2118,7 @@ impl<'a> Tokenizer<'a> {
             }
             if u >= 0x80 {
                 let ch = self.peek_ch();
-                if is_identifier_start_broad(&ch) {
+                if is_identifier_start(&ch) {
                     return self.read_word();
                 }
                 return Err(self.parse_error(format!("Unexpected character '{}'", ch.as_string())));
@@ -2382,20 +2382,14 @@ mod tests {
     use super::*;
     use regex::Regex;
 
-    /// The identifier tables against the regexps they were generated from.
+    /// The identifier tests on a full character: terser's Unicode 8.0 tables, not the
+    /// runtime's.
     #[test]
     fn unicode_id() {
-        let start = Regex::new(r"\A(?:[$_]|\p{ID_Start})\z").unwrap();
-        let cont = Regex::new(r"\A(?:[$]|[\u{200C}\u{200D}]|\p{ID_Continue})\z").unwrap();
-        let mut buf = [0u8; 4];
-        for cp in 0..=0x10ffffu32 {
-            let Some(c) = char::from_u32(cp) else { continue };
-            let s = c.encode_utf8(&mut buf);
-            assert_eq!(is_id_start(c), start.is_match(s), "ID_Start U+{cp:04X}");
-            assert_eq!(is_id_continue(c), cont.is_match(s), "ID_Continue U+{cp:04X}");
-        }
-        assert!(is_identifier_start_broad(&string_to_jsch("\u{1d49c}")) && !is_identifier_start_broad(&JsCh::one(0xd835)));
-        assert!(!is_identifier_start_broad(&JsCh::two(0x61, 0x62)) && !is_identifier_start_broad(&JsCh::empty()));
+        assert!(is_identifier_start(&string_to_jsch("\u{1d49c}")) && !is_identifier_start(&JsCh::one(0xd835)));
+        assert!(!is_identifier_start(&JsCh::two(0x61, 0x62)) && !is_identifier_start(&JsCh::empty()));
+        assert!(!is_identifier_start(&JsCh::one(0x1c80)) && !is_identifier_start(&JsCh::one(0x860)));
+        assert!(is_identifier_char(&JsCh::one(0x200c)) && !is_identifier_char(&JsCh::one(0x1c80)));
     }
 
     /// The number matchers against terser's regexps, on every string of up to five of the

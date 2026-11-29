@@ -175,4 +175,8 @@ r IMP4-import-source-statement-error 'import source x from "y"' "$RT"
 r IMP5-import-defer-statement-error 'import defer * as ns from "y"' "$RT"
 r IMP6-import-source-call-error 'x=import.source("a")' "$RT"
 r IMP7-import-defer-call-error 'x=import.defer("a")' "$RT"
+# TypeScript syntax is a syntax error, and `parse.experimental_typescript` is not an option.
+r TS1-typescript-type-alias-error 'type X = number;let y = 1' "$RT"
+r TS2-typescript-interface-error 'interface A { b: string }' "$RT"
+r TS3-experimental-typescript-option 'let a = 1' '{"compress":false,"mangle":false,"parse":{"experimental_typescript":true}}'
 echo "$same same, $diff differ"
