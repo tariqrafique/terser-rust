@@ -51,7 +51,11 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
         let idle_again = idle.as_ref().is_some_and(|(list, phantom): &(Vec<N>, _)| {
             list.len() == stmts.len() && list.iter().zip(&stmts).all(|(a, b)| Rc::ptr_eq(a, b)) && *phantom == st.phantom
         });
-        if cx.opts.collapse_vars && !idle_again && !defun_scope_pinned(cx) {
+        // No statement has anything `extract_candidates` could take and there is no IIFE
+        // parameter for `extract_args`: collapse would do nothing, so none of what it asks
+        // about the scope is made.
+        let candidates = || iife.as_ref().is_some_and(|i| !i.params.is_empty()) || stmts.iter().any(|s| crate::tighten::may_have_candidates(s, cx.syms.as_ref()));
+        if cx.opts.collapse_vars && !idle_again && !defun_scope_pinned(cx) && candidates() {
             let _x = ast::prof::excl("x.collapse.setup");
             let _xx = ast::prof::excl("x.su.scope");
             // `scope_bindings` of this body, when `collapse_scope` took it: asked again below.
@@ -74,7 +78,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                         };
                         let bound = cx.cached_names(p, 0, |_| crate::tighten::scope_bindings(args, body));
                         let own = cx.cached_names(p, 2, |_| {
-                            let (d, shadow) = crate::tighten::defun_names(args, body);
+                            let (d, shadow) = crate::tighten::defun_names(args, body, false);
                             d.into_iter().filter(|n| !shadow.contains(n)).collect()
                         });
                         defuns.push(bound, own);
@@ -84,11 +88,11 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                         Some(Data::Func { args, .. }) => args,
                         _ => &[],
                     };
-                    let (d, shadow) = crate::tighten::defun_names(own_args, &stmts);
+                    let (d, shadow) = crate::tighten::defun_names(own_args, &stmts, true);
                     // The same set `collapse_scope` took for a function, the toplevel or a static block.
                     let bound = match own_bound.take() {
                         Some(set) => set,
-                        None => Rc::new(crate::tighten::scope_bindings(own_args, &stmts)),
+                        None => Rc::new(crate::tighten::scope_bindings_summed(own_args, stmts.iter())),
                     };
                     defuns.push(Rc::clone(&bound), Rc::new(d.into_iter().filter(|n| !shadow.contains(n)).collect()));
                     crate::tighten::set_defuns(defuns);
@@ -106,7 +110,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                             if me.as_ref().is_some_and(|m| Rc::ptr_eq(p, m)) {
                                 Rc::clone(&bound)
                             } else {
-                                Rc::new(crate::tighten::scope_bindings(args, &stmts))
+                                Rc::new(crate::tighten::scope_bindings_summed(args, stmts.iter()))
                             }
                         } else {
                             cx.cached_names(p, 0, |_| crate::tighten::scope_bindings(args, body))
@@ -142,8 +146,15 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                     crate::tighten::set_table_escaped(None);
                     let mut safe = ast::fx::FxHashSet::default();
                     let _xx = ast::prof::excl("x.su.collect_safe_receivers");
+                    // The receivers are listed in the statements' summaries, which the step's
+                    // counts need as well: no walk of every statement (and of each nested
+                    // block once per enclosing block) to find them.
                     for st in &stmts {
-                        collect_safe_receivers(st, cx, &mut safe);
+                        crate::summary::receivers(st, |expr| {
+                            if !eval::may_throw_on_access(expr, cx) {
+                                safe.insert(crate::syms::ptr(expr));
+                            }
+                        });
                     }
                     // An IIFE argument is a candidate value too (`extract_args`).
                     for arg in iife.iter().flat_map(|i| i.args.iter()) {
@@ -246,7 +257,7 @@ fn defun_scope_pinned(cx: &Cx) -> bool {
 
 fn collapse_scope(stmts: &[N], cx: &Cx, own_bound: &mut Option<Rc<ast::fx::FxHashSet<String>>>) -> Option<(Names, Names, bool, Option<(bool, bool)>)> {
     let mut bindings = |args: &[N]| {
-        let set = Rc::new(crate::tighten::scope_bindings(args, stmts));
+        let set = Rc::new(crate::tighten::scope_bindings_summed(args, stmts.iter()));
         *own_bound = Some(Rc::clone(&set));
         let mut names = Names::new();
         names.push(set);
@@ -314,7 +325,7 @@ fn collapse_scope(stmts: &[N], cx: &Cx, own_bound: &mut Option<Rc<ast::fx::FxHas
     // its names keep the definitions of the function it was copied from, whose
     // `scope` is that other node, so none of them is local (`is_lhs_local`,
     // `may_modify`). The `variables` map is shared, so they do not shadow.
-    let copied = matches!(me.data, Data::Func { .. }) && cx.syms.as_ref().is_some_and(|t| copied_lambda(&me, t));
+    let copied = matches!(me.data, Data::Func { .. }) && cx.syms.as_ref().is_some_and(|t| copied_lambda_cached(&me, t, cx));
     let (locals, own) = if foreign || copied { (Default::default(), locals) } else { (locals, Default::default()) };
     let mut declared = locals.clone();
     let mut outer = Names::new();
@@ -334,17 +345,38 @@ fn collapse_scope(stmts: &[N], cx: &Cx, own_bound: &mut Option<Rc<ast::fx::FxHas
         declared.push(names);
     }
     let shadowed = if foreign {
-        let mut bound = Default::default();
-        crate::tighten::bindings_deep(&me, &mut bound);
+        // Asked again for each round on the same lambda.
+        let bound = cx.cached_names(&me, 5, |me| {
+            let mut bound = Default::default();
+            crate::tighten::bindings_deep(me, &mut bound);
+            bound
+        });
         let outer = visible_names(cx, true).unwrap_or(outer);
-        bound.retain(|n: &String| outer.contains(n));
         declared.extend(&own);
-        bound
+        bound.iter().filter(|n| outer.contains(n)).cloned().collect()
     } else {
         Default::default()
     };
     crate::tighten::set_foreign_shadow(shadowed);
     Some((locals, declared, in_fn, block))
+}
+
+/// `copied_lambda`, remembered per function node until a copy is made: each collapse round
+/// on a body asks, and the answer walks the whole body.
+fn copied_lambda_cached(me: &N, table: &crate::syms::SymTable, cx: &Cx) -> bool {
+    let len = table.copied_decls.borrow().len();
+    if len == 0 {
+        return false;
+    }
+    let key = Rc::as_ptr(me) as usize;
+    if let Some((_, at, hit)) = cx.copied_lambdas.borrow().get(&key) {
+        if *at == len {
+            return *hit;
+        }
+    }
+    let hit = copied_lambda(me, table);
+    cx.copied_lambdas.borrow_mut().insert(key, (Rc::clone(me), len, hit));
+    hit
 }
 
 /// A lambda whose parameters or own `var` names are a plain `clone(true)` copy's

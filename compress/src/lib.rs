@@ -621,6 +621,7 @@ fn bind_short_consts(defs: &[N], cx: &mut Cx) {
         );
         if primitive && codegen::print(value).len() < name.len() {
             frame.insert(name.clone(), Rc::clone(value));
+            cx.consts_bound = true;
         }
     }
 }
@@ -805,6 +806,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdBi
         in_lhs: false,
         locals: vec![HashSet::default()],
         consts: vec![HashMap::default()],
+        consts_bound: false,
         syms: None,
         squeezed: RefCell::new(squeezed),
         optimized: RefCell::new(ast::IdBits::default()),
@@ -818,6 +820,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdBi
         retransform: std::cell::Cell::new(false),
         scope_cache: RefCell::new(HashMap::default()),
         scope_def_names: RefCell::new(HashMap::default()),
+        copied_lambdas: RefCell::new(HashMap::default()),
         scope_all_names: RefCell::new(HashMap::default()),
         pre_tighten: RefCell::new(ast::IdBits::default()),
         transform_body: RefCell::new(ast::IdSet::default()),
@@ -914,6 +917,8 @@ struct Cx {
     in_lhs: bool,
     locals: Vec<HashSet<String>>,
     consts: Vec<HashMap<String, N>>,
+    /// `bind_short_consts` put a value in some frame of `consts`.
+    consts_bound: bool,
     syms: Option<syms::SymTable>,
     /// terser `SQUEEZED` (`index.js` `Compressor.before`): `before` returns the node.
     /// Flags are keyed by node id, so a rebuild that keeps the id (terser's in-place
@@ -954,6 +959,9 @@ struct Cx {
     /// The declared names of each symbol-table scope (`body.rs` `visible_names`), with the
     /// length of its `scope_defs` when they were collected (`define_hoisted` appends).
     scope_def_names: RefCell<HashMap<usize, (usize, std::rc::Rc<HashSet<String>>)>>,
+    /// `body.rs` `copied_lambda` of a function node (kept, so its address is its own), with
+    /// the size of `SymTable.copied_decls` when it was asked: the set only grows.
+    pub(crate) copied_lambdas: RefCell<HashMap<usize, (N, usize, bool)>>,
     /// The names of every definition of each symbol-table scope, undeclared globals
     /// included (`call.rs` `can_inject_symbols`), cached like `scope_def_names`.
     scope_all_names: RefCell<HashMap<usize, (usize, std::rc::Rc<HashSet<String>>)>>,
@@ -1030,6 +1038,11 @@ impl Cx {
     }
 
     fn const_value(&self, name: &str) -> Option<&N> {
+        // Every frame is empty unless `bind_short_consts` ran (a pass without a symbol
+        // table): no walk up the name stack for each reference then.
+        if !self.consts_bound {
+            return None;
+        }
         for (locals, consts) in self.locals.iter().rev().zip(self.consts.iter().rev()) {
             if let Some(value) = consts.get(name) {
                 return Some(value);
@@ -1041,7 +1054,20 @@ impl Cx {
         None
     }
 
+    /// Most nodes open nothing: answered without the call.
+    #[inline]
     fn enter(&mut self, n: &N) -> Enter {
+        if !matches!(
+            n.data,
+            Data::Func { .. } | Data::StaticBlock { .. } | Data::Block { .. } | Data::Catch { .. } | Data::Class { .. } | Data::Directive { .. } | Data::Toplevel { .. }
+        ) {
+            return Enter::None;
+        }
+        self.enter_scope(n)
+    }
+
+    #[inline(never)]
+    fn enter_scope(&mut self, n: &N) -> Enter {
         let ptr = Rc::as_ptr(n) as usize;
         match &n.data {
             Data::Func { args, body, .. } => {
@@ -1112,6 +1138,7 @@ impl Cx {
         }
     }
 
+    #[inline]
     fn leave(&mut self, entered: Enter) {
         match entered {
             Enter::Scope => {
@@ -1141,8 +1168,9 @@ impl Cx {
 
     /// terser `has_directive("use asm")`: a directive seen on the way down, or one at the
     /// head of the scope that is `self()` (its body is not walked yet when it is optimized).
+    #[inline]
     fn in_asm(&self) -> bool {
-        self.asm_frame.is_some() || self.parents.last().is_some_and(|n| scope_has_directive(n, "use asm"))
+        self.asm_frame.is_some() || self.parents.last().is_some_and(|n| was_scope(&n.data) && scope_has_directive(n, "use asm"))
     }
 
     fn drop_directive(&self, value: &str, ptr: usize) -> bool {
@@ -1162,6 +1190,7 @@ impl Cx {
         }
     }
 
+    #[inline]
     pub(crate) fn set_optimized(&self, n: &N) {
         self.optimized.borrow_mut().insert(n.id());
     }
@@ -1412,13 +1441,13 @@ fn scan_lexical(body: &[N], names: &mut HashSet<String>) {
 /// walks its children but does not run its optimizer again. That is why a
 /// switch that became `if (c) { stmt; }` is not then rewritten to `c && stmt`.
 fn transform(n: &N, cx: &mut Cx) -> N {
-    let _x = ast::prof::excl("x.transform");
-    let ptr = Rc::as_ptr(n) as usize;
-    let orig = Rc::clone(n);
-    let entry = cx.is_squeezed(n);
-    if entry {
+    // The second descend meets every child again: answered before anything is set up.
+    if cx.is_squeezed(n) {
         return Rc::clone(n);
     }
+    let _x = ast::prof::excl("x.transform");
+    let ptr = Rc::as_ptr(n) as usize;
+    let orig = n;
     if ast::prof::enabled() {
         // Counters for per-node and per-scope normalisation (`TERSER_PROF`).
         ast::prof::add("n.visit", std::time::Duration::ZERO);
@@ -1471,7 +1500,7 @@ fn transform(n: &N, cx: &mut Cx) -> N {
         mark_squeezed(cx, &out);
         cx.leave(entered);
         cx.parents.pop();
-        retarget(cx, &orig, &out);
+        retarget(cx, orig, &out);
         return out;
     }
     // terser `def_optimize` skips an `OPTIMIZED` node, and `tighten_body` is
@@ -1498,10 +1527,22 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     // descend replaced (a new id) is only in `once`, which is why the top is swapped.
     cx.stack.push(Rc::clone(n));
     let once = map_children(n, cx);
-    *cx.stack.last_mut().unwrap() = Rc::clone(&once);
+    // Most nodes come back as they were, and the stack top is already that node.
+    set_top(&mut cx.stack, &once);
     set_parent(cx, &once);
-    let twice = map_children(&once, cx);
-    *cx.stack.last_mut().unwrap() = Rc::clone(n);
+    let twice = if settled(&once, cx) {
+        debug_assert!(
+            {
+                let again = map_children(&once, cx);
+                Rc::ptr_eq(&again, &once)
+            },
+            "a settled node changed in the second descend"
+        );
+        Rc::clone(&once)
+    } else {
+        map_children(&once, cx)
+    };
+    set_top(&mut cx.stack, n);
     // Fold sees the original node on the parent stack. Terser mutates in place, so
     // `parent.expression === self` still holds. The rebuilt `twice` is only the data.
     set_parent(cx, n);
@@ -1611,12 +1652,13 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     // terser `before`: a class is an `AST_Scope`, so its `drop_unused` runs
     // after its optimize and drops an unread class-expression name then, not
     // at the enclosing scope's `drop_unused`.
-    if cx.opts.unused && !cx.in_asm() && matches!(out.data, Data::Class { stmt: false, name: Some(_), .. }) {
+    if matches!(out.data, Data::Class { stmt: false, name: Some(_), .. }) && cx.opts.unused && !cx.in_asm() {
         if let Some(dropped) = cx.syms.as_ref().and_then(|t| drop_unused::drop_class_name(&out, t)) {
             out = dropped;
         }
     }
-    if cx.opts.unused && !cx.in_asm() {
+    // `trim_class_iifes` is for a class only.
+    if matches!(out.data, Data::Class { .. }) && cx.opts.unused && !cx.in_asm() {
         if let Some(trimmed) = drop_unused::trim_class_iifes(&out) {
             out = trimmed;
         }
@@ -1638,8 +1680,22 @@ fn transform(n: &N, cx: &mut Cx) -> N {
             }
         }
     }
-    retarget(cx, &orig, &out);
+    retarget(cx, orig, &out);
     out
+}
+
+/// The second descend of `n` would change nothing: every child is `SQUEEZED`, so each
+/// `transform` returns its node at once, and `map_children` does nothing else for this
+/// kind. A call takes its edited arguments and a function its added parameters there, a
+/// statement list takes pending `var`s, and without a symbol table a `const` binds by name.
+fn settled(n: &N, cx: &Cx) -> bool {
+    if matches!(n.data, Data::Call { .. } | Data::Func { .. }) || cx.syms.is_none() || !cx.pending_vars.borrow().is_empty() {
+        return false;
+    }
+    let squeezed = cx.squeezed.borrow();
+    let mut all = true;
+    ast::transform_children(n, &mut |c| all = all && squeezed.contains(&c.id()));
+    all
 }
 
 /// The rebuild notification for `fixed` (terser's `fixed` reads the slot, so it sees an
@@ -1661,6 +1717,7 @@ fn follow_rebuilt(cx: &mut Cx, old: &N, new: &N) {
     }
 }
 
+#[inline]
 fn retarget(cx: &mut Cx, orig: &N, out: &N) {
     if Rc::ptr_eq(orig, out) {
         return;
@@ -1685,6 +1742,16 @@ fn scope_has_directive(n: &N, value: &str) -> bool {
         .any(|v| v == value)
 }
 
+/// Make `n` the top of `stack` (it is not empty).
+#[inline]
+fn set_top(stack: &mut [N], n: &N) {
+    let top = stack.last_mut().unwrap();
+    if !Rc::ptr_eq(top, n) {
+        *top = Rc::clone(n);
+    }
+}
+
+#[inline]
 fn set_parent(cx: &mut Cx, n: &N) {
     if cx.parents.last().is_some_and(|top| Rc::ptr_eq(top, n)) {
         return;
@@ -1693,6 +1760,7 @@ fn set_parent(cx: &mut Cx, n: &N) {
     cx.parents.push(Rc::clone(n));
 }
 
+#[inline]
 fn was_scope(data: &Data) -> bool {
     matches!(data, Data::Toplevel { .. } | Data::Func { .. } | Data::StaticBlock { .. })
 }
@@ -1788,6 +1856,7 @@ fn child_refs(data: &Data) -> Vec<&N> {
     out
 }
 
+#[inline]
 fn mark_squeezed(cx: &mut Cx, n: &N) {
     cx.squeezed.borrow_mut().insert(n.id());
 }

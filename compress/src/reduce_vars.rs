@@ -1451,16 +1451,21 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         // outside it (in `parent`'s function scope, after the filter below).
         let mut enclosed: Vec<usize> = Vec::new();
         let mut seen: FxSet<usize> = FxSet::default();
-        ast::walk(defun, &mut |c| {
-            if let Data::Symbol { kind: SymKind::Ref, .. } = &c.data {
-                if let Some(id) = tw.table.def_of(c) {
-                    if seen.insert(id) {
-                        enclosed.push(id);
+        // Every reference in the function, in `ast::walk` order.
+        fn refs(c: &N, table: &SymTable, seen: &mut FxSet<usize>, enclosed: &mut Vec<usize>) {
+            if let Data::Symbol { kind, .. } = &c.data {
+                if matches!(kind, SymKind::Ref) {
+                    if let Some(id) = table.def_of(c) {
+                        if seen.insert(id) {
+                            enclosed.push(id);
+                        }
                     }
                 }
+                return;
             }
-            false
-        });
+            ast::walk_children(c, &mut |k| refs(k, table, seen, enclosed));
+        }
+        refs(defun, tw.table, &mut seen, &mut enclosed);
         let mut enclosing_defs = Vec::new();
         for id in enclosed {
             let d = &tw.table.defs[id];
@@ -1505,9 +1510,11 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         /// Position of each function in `first_read`.
         read_at: HashMap<usize, usize>,
         last_write: HashMap<usize, usize>,
-        stack: Vec<N>,
+        /// The named functions and classes around the node: the only ancestors
+        /// `name_defines` can be true for.
+        named: Vec<N>,
     }
-    fn visit(n: &N, o: &mut Order) {
+    fn visit(n: &N, parent: Option<&N>, o: &mut Order) {
         if let Data::Symbol { kind, .. } = &n.data {
             if let Some(id) = o.table.def_of(n) {
                 o.index += 1;
@@ -1526,22 +1533,29 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
                             | SymKind::Catch
                             | SymKind::Import
                     );
-                    if decl || o.stack.last().is_some_and(|p| is_lhs(n, p)) {
+                    if decl || parent.is_some_and(|p| is_lhs(n, p)) {
                         o.last_write.insert(id, o.index);
                     }
                 }
                 if o.defuns.contains(&id)
                     && !o.read_at.contains_key(&id)
-                    && !o.stack.iter().any(|p| name_defines(o.table, p, id, &o.table.defs[id].name))
+                    && !o.named.iter().any(|p| name_defines(o.table, p, id, &o.table.defs[id].name))
                 {
                     o.read_at.insert(id, o.first_read.len());
                     o.first_read.push((id, o.index));
                 }
             }
+            // A symbol has no children.
+            return;
         }
-        o.stack.push(Rc::clone(n));
-        ast::transform_children(n, &mut |c| visit(c, o));
-        o.stack.pop();
+        let named = matches!(&n.data, Data::Func { name: Some(_), .. } | Data::Class { name: Some(_), .. });
+        if named {
+            o.named.push(Rc::clone(n));
+        }
+        ast::transform_children(n, &mut |c| visit(c, Some(n), o));
+        if named {
+            o.named.pop();
+        }
     }
     let mut order = Order {
         table: tw.table,
@@ -1551,9 +1565,9 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         first_read: Vec::new(),
         read_at: HashMap::default(),
         last_write: HashMap::default(),
-        stack: Vec::new(),
+        named: Vec::new(),
     };
-    visit(parent, &mut order);
+    visit(parent, None, &mut order);
     let Order { mut first_read, mut read_at, last_write, .. } = order;
     // Move each function's first read as early as the reads of the functions
     // that call it (a `Map` iterated while it grows).

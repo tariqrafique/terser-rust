@@ -1494,15 +1494,13 @@ fn has_free(n: &N, bound: &HashSet<String>, arrow: bool) -> bool {
 }
 
 /// `None` means this node may hide a reference. Callers then assume the name is used.
-fn kids_any(data: &Data, mut f: impl FnMut(&N) -> bool, unknown_is_hit: bool) -> bool {
-    match kid_list(data) {
-        None => unknown_is_hit,
-        Some(kids) => kids.iter().any(|n| f(n)),
-    }
+fn kids_any(data: &Data, f: impl FnMut(&N) -> bool, unknown_is_hit: bool) -> bool {
+    kid_visit(data, f).unwrap_or(unknown_is_hit)
 }
 
-fn kid_list(data: &Data) -> Option<Vec<&N>> {
-    let mut out = Vec::new();
+/// `f` on each child of `data` in order, until it says true: `Some(whether it did)`, or
+/// `None` for a kind whose children are not listed here.
+fn kid_visit(data: &Data, mut f: impl FnMut(&N) -> bool) -> Option<bool> {
     let handled = match data {
         Data::Number { .. }
         | Data::String { .. }
@@ -1530,159 +1528,159 @@ fn kid_list(data: &Data) -> Option<Vec<&N>> {
         | Data::Dot { expr: body, .. }
         | Data::Chain { expr: body }
         | Data::Finally { body } => {
-            out.push(body);
+            if f(body) { return Some(true); }
             true
         }
         Data::Return { value: None } | Data::Break { label: None } | Data::Continue { label: None } | Data::Yield { expr: None, .. } => true,
         Data::Yield { expr: Some(body), .. } | Data::Break { label: Some(body) } | Data::Continue { label: Some(body) } => {
-            out.push(body);
+            if f(body) { return Some(true); }
             true
         }
         Data::Binary { left, right, .. }
         | Data::Assign { left, right, .. }
         | Data::DefaultAssign { left, right }
         | Data::PrivateIn { key: left, value: right } => {
-            out.push(left);
-            out.push(right);
+            if f(left) { return Some(true); }
+            if f(right) { return Some(true); }
             true
         }
         Data::Sub { expr, prop, .. } => {
-            out.push(expr);
-            out.push(prop);
+            if f(expr) { return Some(true); }
+            if f(prop) { return Some(true); }
             true
         }
         Data::Cond { cond, cons, alt } => {
-            out.push(cond);
-            out.push(cons);
-            out.push(alt);
+            if f(cond) { return Some(true); }
+            if f(cons) { return Some(true); }
+            if f(alt) { return Some(true); }
             true
         }
         Data::Call { expr, args, .. } => {
-            out.push(expr);
-            out.extend(args.iter());
+            if f(expr) { return Some(true); }
+            for k in args.iter() { if f(k) { return Some(true); } }
             true
         }
         Data::DynImport { args, .. } => {
-            out.extend(args.iter());
+            for k in args.iter() { if f(k) { return Some(true); } }
             true
         }
         Data::Array { elements } | Data::Seq { exprs: elements } | Data::Block { body: elements } | Data::Default { body: elements } | Data::StaticBlock { body: elements } | Data::Toplevel { body: elements } => {
-            out.extend(elements.iter());
+            for k in elements.iter() { if f(k) { return Some(true); } }
             true
         }
         Data::Object { props } => {
-            out.extend(props.iter());
+            for k in props.iter() { if f(k) { return Some(true); } }
             true
         }
         Data::Prop { key, value, .. } => {
             if let Key::Computed(expr) = key {
-                out.push(expr);
+                if f(expr) { return Some(true); }
             }
-            out.push(value);
+            if f(value) { return Some(true); }
             true
         }
         Data::Field { key, value, .. } => {
             if let Key::Computed(expr) = key {
-                out.push(expr);
+                if f(expr) { return Some(true); }
             }
             if let Some(value) = value {
-                out.push(value);
+                if f(value) { return Some(true); }
             }
             true
         }
         Data::If { cond, body, alt } => {
-            out.push(cond);
-            out.push(body);
+            if f(cond) { return Some(true); }
+            if f(body) { return Some(true); }
             if let Some(alt) = alt {
-                out.push(alt);
+                if f(alt) { return Some(true); }
             }
             true
         }
         Data::For { init, cond, step, body } => {
-            if let Some(v) = init { out.push(v); }
-            if let Some(v) = cond { out.push(v); }
-            if let Some(v) = step { out.push(v); }
-            out.push(body);
+            if let Some(v) = init { if f(v) { return Some(true); } }
+            if let Some(v) = cond { if f(v) { return Some(true); } }
+            if let Some(v) = step { if f(v) { return Some(true); } }
+            if f(body) { return Some(true); }
             true
         }
         Data::While { cond, body } | Data::Do { body, cond } => {
-            out.push(cond);
-            out.push(body);
+            if f(cond) { return Some(true); }
+            if f(body) { return Some(true); }
             true
         }
         Data::ForIn { init, object, body } | Data::ForOf { init, object, body, .. } => {
-            out.push(init);
-            out.push(object);
-            out.push(body);
+            if f(init) { return Some(true); }
+            if f(object) { return Some(true); }
+            if f(body) { return Some(true); }
             true
         }
         Data::Switch { expr, body } => {
-            out.push(expr);
-            out.extend(body.iter());
+            if f(expr) { return Some(true); }
+            for k in body.iter() { if f(k) { return Some(true); } }
             true
         }
         Data::Case { expr, body } => {
-            out.push(expr);
-            out.extend(body.iter());
+            if f(expr) { return Some(true); }
+            for k in body.iter() { if f(k) { return Some(true); } }
             true
         }
         Data::Try { body, catch, finally } => {
-            out.push(body);
-            if let Some(v) = catch { out.push(v); }
-            if let Some(v) = finally { out.push(v); }
+            if f(body) { return Some(true); }
+            if let Some(v) = catch { if f(v) { return Some(true); } }
+            if let Some(v) = finally { if f(v) { return Some(true); } }
             true
         }
         Data::Catch { arg, body } => {
-            if let Some(arg) = arg { out.push(arg); }
-            out.push(body);
+            if let Some(arg) = arg { if f(arg) { return Some(true); } }
+            if f(body) { return Some(true); }
             true
         }
         Data::Labeled { label, body } | Data::With { expr: label, body } => {
-            out.push(label);
-            out.push(body);
+            if f(label) { return Some(true); }
+            if f(body) { return Some(true); }
             true
         }
         Data::Class { name, extends, props, .. } => {
-            if let Some(name) = name { out.push(name); }
-            if let Some(extends) = extends { out.push(extends); }
-            out.extend(props.iter());
+            if let Some(name) = name { if f(name) { return Some(true); } }
+            if let Some(extends) = extends { if f(extends) { return Some(true); } }
+            for k in props.iter() { if f(k) { return Some(true); } }
             true
         }
         Data::Defs { defs, .. } => {
-            out.extend(defs.iter());
+            for k in defs.iter() { if f(k) { return Some(true); } }
             true
         }
         Data::VarDef { name, value } => {
-            out.push(name);
-            if let Some(value) = value { out.push(value); }
+            if f(name) { return Some(true); }
+            if let Some(value) = value { if f(value) { return Some(true); } }
             true
         }
         Data::Destructuring { names, .. } => {
-            out.extend(names.iter());
+            for k in names.iter() { if f(k) { return Some(true); } }
             true
         }
         Data::Func { name, args, body, .. } => {
-            if let Some(name) = name { out.push(name); }
-            out.extend(args.iter());
-            out.extend(body.iter());
+            if let Some(name) = name { if f(name) { return Some(true); } }
+            for k in args.iter() { if f(k) { return Some(true); } }
+            for k in body.iter() { if f(k) { return Some(true); } }
             true
         }
         Data::Template { segments } => {
             for seg in segments {
                 if let ast::Seg::Expr(expr) = seg {
-                    out.push(expr);
+                    if f(expr) { return Some(true); }
                 }
             }
             true
         }
         Data::TaggedTemplate { tag, template } => {
-            out.push(tag);
-            out.push(template);
+            if f(tag) { return Some(true); }
+            if f(template) { return Some(true); }
             true
         }
         _ => false,
     };
-    if handled { Some(out) } else { None }
+    if handled { Some(false) } else { None }
 }
 
 fn sym_str(n: &N) -> Option<&str> {

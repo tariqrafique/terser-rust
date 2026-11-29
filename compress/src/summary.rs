@@ -25,6 +25,7 @@ use crate::tighten::{block_lexicals, collect_locals, is_write, ref_name, scope_b
 #[derive(Default)]
 struct Interner {
     ids: HashMap<Rc<str>, u32>,
+    names: Vec<Rc<str>>,
 }
 
 thread_local! {
@@ -37,7 +38,11 @@ thread_local! {
 
 /// Drop the summaries and the names (`compress` calls it when a pass ends).
 pub(crate) fn clear() {
-    ATOMS.with(|a| a.borrow_mut().ids.clear());
+    ATOMS.with(|a| {
+        let mut a = a.borrow_mut();
+        a.ids.clear();
+        a.names.clear();
+    });
     SUMS.with(|c| c.borrow_mut().clear());
     FUNC_COUNTS.with(|c| c.borrow_mut().clear());
     FUNC_FREE.with(|c| c.borrow_mut().clear());
@@ -52,7 +57,9 @@ pub(crate) fn atom(name: &str) -> u32 {
             return id;
         }
         let id = a.ids.len() as u32;
-        a.ids.insert(Rc::from(name), id);
+        let name: Rc<str> = Rc::from(name);
+        a.names.push(Rc::clone(&name));
+        a.ids.insert(name, id);
         id
     })
 }
@@ -86,15 +93,70 @@ struct Sum {
     /// `collect_locals`: the names declared outside nested functions and classes, and the
     /// names of those functions and classes.
     locals: Vec<u32>,
+    /// The root names of assignment, `++` / `--` and definition targets outside nested
+    /// functions: every name a collapse candidate here can have (`target_names`).
+    targets: Vec<u32>,
+    /// The symbols read as the object of a property access (`x.p`, `x[k]`, not optional)
+    /// outside nested functions, in walk order (`receivers`).
+    receivers: Vec<N>,
 }
 
+/// A summary being built: every entry as it is met, a name as often as it comes up.
+/// `finish` sorts each list by name and joins a name's entries; a statement has few names,
+/// so that is cheaper than a hash table per list.
 #[derive(Default)]
 struct Acc {
-    refs: HashMap<u32, [u32; 3]>,
-    decls: HashMap<u32, u32>,
-    esc: HashSet<u32>,
-    direct: HashSet<u32>,
-    locals: HashSet<u32>,
+    refs: Vec<(u32, [u32; 3])>,
+    decls: Vec<(u32, u32)>,
+    esc: Vec<u32>,
+    direct: Vec<u32>,
+    locals: Vec<u32>,
+    targets: Vec<u32>,
+    receivers: Vec<N>,
+}
+
+fn set_of(mut v: Vec<u32>) -> Vec<u32> {
+    if v.len() > 1 {
+        v.sort_unstable();
+        v.dedup();
+    }
+    v
+}
+
+impl Acc {
+    fn finish(mut self) -> Sum {
+        if self.refs.len() > 1 {
+            self.refs.sort_unstable_by_key(|e| e.0);
+            self.refs.dedup_by(|next, kept| {
+                let same = next.0 == kept.0;
+                if same {
+                    for k in 0..3 {
+                        kept.1[k] += next.1[k];
+                    }
+                }
+                same
+            });
+        }
+        if self.decls.len() > 1 {
+            self.decls.sort_unstable_by_key(|e| e.0);
+            self.decls.dedup_by(|next, kept| {
+                let same = next.0 == kept.0;
+                if same {
+                    kept.1 += next.1;
+                }
+                same
+            });
+        }
+        Sum {
+            refs: self.refs,
+            decls: self.decls,
+            esc: set_of(self.esc),
+            direct: set_of(self.direct),
+            locals: set_of(self.locals),
+            targets: set_of(self.targets),
+            receivers: self.receivers,
+        }
+    }
 }
 
 /// One scope's names on a binding stack.
@@ -207,53 +269,51 @@ fn sum_of(s: &N) -> Rc<Sum> {
     memo(&SUMS, s, || {
         let mut acc = Acc::default();
         build(s, None, &mut Vec::new(), true, &mut acc);
-        Rc::new(Sum {
-            refs: acc.refs.into_iter().collect(),
-            decls: acc.decls.into_iter().collect(),
-            esc: acc.esc.into_iter().collect(),
-            direct: acc.direct.into_iter().collect(),
-            locals: acc.locals.into_iter().collect(),
-        })
+        Rc::new(acc.finish())
     })
 }
 
 /// Add a nested statement's summary under the bindings `own`. `decls`: not inside a class.
 fn merge(sum: &Sum, own: &[Layer], decls: bool, acc: &mut Acc) {
-    for &(a, [r, w, h]) in &sum.refs {
-        if !bound(own, a) {
-            let e = acc.refs.entry(a).or_insert([0; 3]);
-            e[0] += r;
-            e[1] += w;
-            e[2] += h;
-        }
+    if own.is_empty() {
+        acc.refs.extend_from_slice(&sum.refs);
+    } else {
+        acc.refs.extend(sum.refs.iter().filter(|e| !bound(own, e.0)));
     }
     if decls {
-        for &(a, k) in &sum.decls {
-            *acc.decls.entry(a).or_insert(0) += k;
-        }
+        acc.decls.extend_from_slice(&sum.decls);
+        acc.locals.extend_from_slice(&sum.locals);
     }
-    if decls {
-        acc.locals.extend(sum.locals.iter().copied());
-    }
-    acc.esc.extend(sum.esc.iter().copied());
-    acc.direct.extend(sum.direct.iter().copied());
+    acc.esc.extend_from_slice(&sum.esc);
+    acc.direct.extend_from_slice(&sum.direct);
+    acc.targets.extend_from_slice(&sum.targets);
+    acc.receivers.extend(sum.receivers.iter().cloned());
 }
 
 fn build(n: &N, parent: Option<&N>, own: &mut Vec<Layer>, decls: bool, acc: &mut Acc) {
+    // A reference, the most common node: none of the cases below but the last, and no children.
+    if let Data::Symbol { name, kind: ast::SymKind::Ref, .. } = &n.data {
+        let a = atom(name);
+        acc.direct.push(a);
+        if !bound(own, a) {
+            acc.refs.push((a, if is_write(n, parent) { [0, 1, 0] } else { [1, 0, 0] }));
+        }
+        return;
+    }
     match &n.data {
         Data::Func { .. } => {
             // Every reference in a nested function is hidden; a definition in one is the
             // function's.
             for &(a, k) in func_counts(n).iter() {
                 if !bound(own, a) {
-                    acc.refs.entry(a).or_insert([0; 3])[2] += k;
+                    acc.refs.push((a, [0, 0, k]));
                 }
             }
-            acc.esc.extend(func_free(n).iter().copied());
+            acc.esc.extend_from_slice(&func_free(n));
             if decls {
                 if let Data::Func { name: Some(name), .. } = &n.data {
                     if let Some(sym) = sym_name(name) {
-                        acc.locals.insert(atom(sym));
+                        acc.locals.push(atom(sym));
                     }
                 }
             }
@@ -261,13 +321,13 @@ fn build(n: &N, parent: Option<&N>, own: &mut Vec<Layer>, decls: bool, acc: &mut
         }
         Data::VarDef { name: sym, .. } if decls => {
             if let Some(name) = sym_name(sym) {
-                *acc.decls.entry(atom(name)).or_insert(0) += 1;
+                acc.decls.push((atom(name), 1));
             }
         }
         // `collect_locals`: a class gives its name and is not entered.
         Data::Class { name: Some(name), .. } if decls => {
             if let Some(sym) = sym_name(name) {
-                acc.locals.insert(atom(sym));
+                acc.locals.push(atom(sym));
             }
         }
         // `collect_locals`: every declaring symbol.
@@ -286,9 +346,23 @@ fn build(n: &N, parent: Option<&N>, own: &mut Vec<Layer>, decls: bool, acc: &mut
                         | ast::SymKind::Private
                 ) =>
         {
-            acc.locals.insert(atom(name));
+            acc.locals.push(atom(name));
         }
         _ => {}
+    }
+    let target = match &n.data {
+        Data::Assign { left, .. } => Some(left),
+        Data::Unary { op, expr, .. } if op == "++" || op == "--" => Some(expr),
+        Data::VarDef { name, .. } => Some(name),
+        _ => None,
+    };
+    if let Some(a) = target.and_then(target_root) {
+        acc.targets.push(a);
+    }
+    if let Data::Dot { expr, optional: false, .. } | Data::Sub { expr, optional: false, .. } = &n.data {
+        if matches!(expr.data, Data::Symbol { kind: ast::SymKind::Ref, .. }) {
+            acc.receivers.push(Rc::clone(expr));
+        }
     }
     let decls = decls && !matches!(n.data, Data::Class { .. });
     // A nested block scope's own `let` / `const` (and a catch parameter) is another
@@ -312,14 +386,9 @@ fn build(n: &N, parent: Option<&N>, own: &mut Vec<Layer>, decls: bool, acc: &mut
         own.push(Layer::Small(atoms_of(&lexical)));
     } else if let Some(name) = ref_name(n) {
         let a = atom(name);
-        acc.direct.insert(a);
+        acc.direct.push(a);
         if !bound(own, a) {
-            let e = acc.refs.entry(a).or_insert([0; 3]);
-            if is_write(n, parent) {
-                e[1] += 1;
-            } else {
-                e[0] += 1;
-            }
+            acc.refs.push((a, if is_write(n, parent) { [0, 1, 0] } else { [1, 0, 0] }));
         }
     }
     match &n.data {
@@ -340,6 +409,71 @@ fn build(n: &N, parent: Option<&N>, own: &mut Vec<Layer>, decls: bool, acc: &mut
     if pushed {
         own.pop();
     }
+}
+
+/// `collect_locals(stmts, out)` from the statements' summaries.
+pub(crate) fn locals_into<'a>(stmts: impl Iterator<Item = &'a N>, out: &mut HashSet<String>) {
+    for s in stmts {
+        let sum = sum_of(s);
+        if sum.locals.is_empty() {
+            continue;
+        }
+        ATOMS.with(|a| {
+            let a = a.borrow();
+            for &id in &sum.locals {
+                let name: &str = &a.names[id as usize];
+                if !out.contains(name) {
+                    out.insert(name.to_string());
+                }
+            }
+        });
+    }
+}
+
+/// `f` on each symbol of statement `s` that is the object of a property access outside
+/// nested functions.
+pub(crate) fn receivers(s: &N, mut f: impl FnMut(&N)) {
+    for r in &sum_of(s).receivers {
+        f(r);
+    }
+}
+
+/// The names in `names` that `collect_locals(stmts, ..)` has, added to `out`.
+pub(crate) fn locals_among<'a>(stmts: impl Iterator<Item = &'a N>, names: &HashSet<String>, out: &mut HashSet<String>) {
+    let wanted: HashSet<u32> = names.iter().map(|n| atom(n)).collect();
+    for s in stmts {
+        let sum = sum_of(s);
+        for &id in &sum.locals {
+            if wanted.contains(&id) {
+                ATOMS.with(|a| {
+                    let name: &str = &a.borrow().names[id as usize];
+                    if !out.contains(name) {
+                        out.insert(name.to_string());
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// The root symbol of a target (`o.p.q = v`: `o`).
+pub(crate) fn target_root(mut n: &N) -> Option<u32> {
+    while let Data::Dot { expr, .. } | Data::Sub { expr, .. } = &n.data {
+        n = expr;
+    }
+    match &n.data {
+        Data::Symbol { name, .. } => Some(atom(name)),
+        _ => None,
+    }
+}
+
+/// The names of the targets in `stmts` outside nested functions.
+pub(crate) fn target_names(stmts: &[N]) -> HashSet<u32> {
+    let mut out = HashSet::default();
+    for s in stmts {
+        out.extend(sum_of(s).targets.iter().copied());
+    }
+    out
 }
 
 /// The counts of a statement list.
@@ -393,9 +527,9 @@ pub(crate) struct CountsCache {
 
 impl CountsCache {
     /// `wanted`: the names a candidate can have. `phantom`: writes to add per name.
-    pub(crate) fn new(stmts: &[N], wanted: &HashSet<String>, phantom: &HashMap<String, usize>) -> Self {
+    pub(crate) fn new(stmts: &[N], wanted: HashSet<u32>, phantom: &HashMap<String, usize>) -> Self {
         let phantom = phantom.iter().map(|(name, k)| (atom(name), *k as u32)).collect();
-        Self::with(stmts, Some(wanted.iter().map(|n| atom(n)).collect()), phantom)
+        Self::with(stmts, Some(wanted), phantom)
     }
 
     fn with(stmts: &[N], wanted: Option<HashSet<u32>>, phantom: Vec<(u32, u32)>) -> Self {
