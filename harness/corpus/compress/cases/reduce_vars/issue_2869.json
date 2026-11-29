@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 6148,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var c = \"FAIL\";\n        (function f(a) {\n            var a;\n            if (!f) a = 0;\n            if (a) c = \"PASS\";\n        })(1);\n        console.log(c);\n    ",
   "input_kind": "block",

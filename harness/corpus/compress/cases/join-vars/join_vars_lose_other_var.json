@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/join-vars.js",
     "line": 42,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        global.exports = {\n            set a(a) {\n                console.log(a().get_b())\n                const incremented = a()\n                incremented.inc_b()\n                console.log(incremented.get_b())\n            }\n        };\n\n        (function (factory) {\n            factory(exports)\n        })((function (exports) {\n            exports.a = function () {\n                var b = \"PASS\",\n                    _this = {};\n                _this.get_b = function () {\n                    return b;\n                }\n                _this.inc_b = function () {\n                    b += \"PASS\";\n                }\n                return _this;\n            };\n        }));\n    ",
   "input_kind": "block",

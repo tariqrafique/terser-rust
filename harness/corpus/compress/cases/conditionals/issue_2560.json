@@ -5,9 +5,9 @@
   "name": "issue_2560",
   "origin": {
     "file": "test/compress/conditionals.js",
-    "line": 1197,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 1183,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function log(x) {\n            console.log(x);\n        }\n        function foo() {\n            return log;\n        }\n        function bar() {\n            if (x !== (x = foo())) {\n                x(1);\n            } else {\n                x(2);\n            }\n        }\n        var x = function() {\n            console.log(\"init\");\n        };\n        bar();\n        bar();\n    ",
   "input_kind": "block",

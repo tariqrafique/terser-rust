@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/destructuring.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        {const [aa, bb] = cc;}\n        {const [aa, [bb, cc]] = dd;}\n        {let [aa, bb] = cc;}\n        {let [aa, [bb, cc]] = dd;}\n        var [aa, bb] = cc;\n        var [aa, [bb, cc]] = dd;\n        var [,[,,,,,],,,zz,] = xx; // Trailing comma\n        var [,,zzz,,] = xxx; // Trailing comma after hole\n    ",
   "input_kind": "block",

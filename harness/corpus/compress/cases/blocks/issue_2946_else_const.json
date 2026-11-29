@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/blocks.js",
     "line": 241,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        if (1) {\n            const x = 6;\n        } else {\n            const y = 12;\n        }\n        if (2) {\n            let z = 24;\n        } else {\n            let w = 48;\n        }\n        if (3) {\n            class X {}\n        } else {\n            class Y {}\n        }\n    ",
   "input_kind": "block",

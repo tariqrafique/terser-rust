@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 4273,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function matrix() {}\n        function isCollection() {}\n        function _randomDataForMatrix() {}\n        function _randomInt() {}\n        function f(arg1, arg2) {\n            if (isCollection(arg1)) {\n                var size = arg1;\n                var max = arg2;\n                var min = 0;\n                var res = _randomDataForMatrix(size.valueOf(), min, max, _randomInt);\n                return size && true === size.isMatrix ? matrix(res) : res;\n            } else {\n                var min = arg1;\n                var max = arg2;\n                return _randomInt(min, max);\n            }\n        }\n    ",
   "input_kind": "block",

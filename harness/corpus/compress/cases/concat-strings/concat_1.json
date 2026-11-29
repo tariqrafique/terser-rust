@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/concat-strings.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a = \"foo\" + \"bar\" + x() + \"moo\" + \"foo\" + y() + \"x\" + \"y\" + \"z\" + q();\n        var b = \"foo\" + 1 + x() + 2 + \"boo\";\n        var c = 1 + x() + 2 + \"boo\";\n\n        // this CAN'T safely be shortened to 1 + x() + \"5boo\"\n        var d = 1 + x() + 2 + 3 + \"boo\";\n\n        var e = 1 + x() + 2 + \"X\" + 3 + \"boo\";\n\n        // be careful with concatenation with \"\\0\" with octal-looking strings.\n        var f = \"\\0\" + 360 + \"\\0\" + 8 + \"\\0\";\n    ",
   "input_kind": "block",

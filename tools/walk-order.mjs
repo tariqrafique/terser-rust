@@ -1,4 +1,4 @@
-// node tools/walk-order.mjs [out.json] : terser 5.51.4's child visit orders on a set of snippets.
+// node tools/walk-order.mjs [out.json] : terser 5.46.2's child visit orders on a set of snippets.
 //
 // For every snippet, three pre-order node lists, each node as `TYPE` or `TYPE:name` (symbols) or
 // `TYPE:value` (numbers, strings). A leading `~` marks a node the port's AST keeps as plain data
@@ -9,6 +9,7 @@
 //   backwards  the `walk(node, cb)` helper (ast.js), i.e. `_children_backwards` popped from a stack
 // `parser/tests/walk_order.rs` compares these with `ast::walk_children`, `ast::map_children` and
 // `ast::children_backwards`. Writes JSON to stdout, or to out.json.
+import "./oracle-check.mjs";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";

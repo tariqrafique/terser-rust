@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/block-scope.js",
     "line": 202,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a = {};\n\n        (function(global) {\n            function fail(o) {\n                var result = {};\n\n                function inner() {\n                    return outer({\n                        one: o.one,\n                        two: o.two\n                    });\n                }\n\n                result.inner = function() {\n                    return inner();\n                };\n\n                return result;\n            }\n\n            function outer(o) {\n                var ret;\n\n                if (o) {\n                    ret = o.one;\n                } else {\n                    ret = o.two;\n                }\n\n                return ret;\n            }\n\n            global.fail = fail;\n        })(a);\n\n        var b = a.fail({one:\"PASS\"});\n        console.log(b.inner());\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 895,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f0(o, a, h) {\n            var b = 3 - a;\n            var obj = o;\n            var seven = 7;\n            var prop = 'run';\n            var t = obj[prop](b)[seven] = h;\n            return t;\n        }\n        function f1(x) { var y = 5 - x; return y; }\n        function f2(x) { const z = foo(), y = z / (5 - x); return y; }\n        function f3(x) { var z = foo(), y = (5 - x) / z; return y; }\n        function f4(x) { var z = foo(), y = (5 - u) / z; return y; }\n        function f5(x) { const z = foo(), y = (5 - window.x) / z; return y; }\n        function f6() { var b = window.a * window.z; return b && zap(); }\n        function f7() { var b = window.a * window.z; return b + b; }\n        function f8() { var b = window.a * window.z; var c = b + 5; return b + c; }\n        function f9() { var b = window.a * window.z; return bar() || b; }\n        function f10(x) { var a = 5, b = 3; return a += b; }\n        function f11(x) { var a = 5, b = 3; return a += --b; }\n    ",
   "input_kind": "block",

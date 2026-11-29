@@ -1,0 +1,16 @@
+{
+  "name": "sfdc-lwc-compiler-harness",
+  "private": true,
+  "version": "0.0.0",
+  "description": "The Salesforce platform compiler that pins terser 5.46.x, installed so the port can be compared with the terser it ships.",
+  "dependencies": {
+    "@lwc/sfdc-lwc-compiler": "15.0.11",
+    "@lwc/compiler": "9.6.1",
+    "@lwc/errors": "9.6.1",
+    "@lwc/shared": "9.6.1",
+    "@lwc/template-compiler": "9.6.1"
+  },
+  "overrides": {
+    "terser": "5.46.2"
+  }
+}

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/if_return.js",
     "line": 386,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f() {\n            var a;\n            return;\n            var b;\n        }\n        function g() {\n            var a;\n            if (u()) {\n                var b;\n                return v();\n                var c;\n            }\n            var d;\n            if (w()) {\n                var e;\n                return x();\n                var f;\n            } else {\n                var g;\n                y();\n                var h;\n            }\n            var i;\n            z();\n            var j;\n        }\n    ",
   "input_kind": "block",

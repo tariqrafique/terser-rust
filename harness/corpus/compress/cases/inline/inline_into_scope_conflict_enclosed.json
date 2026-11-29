@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/inline.js",
     "line": 190,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        global.same_name = \"PASS\"\n\n        function $(same_name) {\n            if (same_name) indirection_1(same_name)\n        }\n        function indirection_2() {\n            console.log(same_name)\n        }\n        function indirection_1() {\n            indirection_2()\n        }\n        $(\"FAIL\")\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/drop-unused.js",
     "line": 3061,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function nullish() {\n            side_effect();\n            return null;\n        }\n        nullish()?.unused;\n        nullish()?.[side_effect()];\n        nullish()?.unused.i_will_throw;\n        nullish()?.call(1);\n        nullish()?.(2);\n        nullish()?.maybe_call?.(3);\n    ",
   "input_kind": "block",

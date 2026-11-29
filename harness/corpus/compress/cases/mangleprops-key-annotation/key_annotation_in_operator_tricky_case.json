@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/mangleprops-key-annotation.js",
     "line": 64,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        // By default someprop mangles to \"o\", add key \"o\" to try and trip up the mangler\n        const object = { someprop: \"bar\", o: true}\n        \"someprop\" in object;\n        /*@__KEY__*/ \"someprop\" in object;\n    ",
   "input_kind": "block",

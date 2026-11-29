@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 423,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var obj = {\n            get foo() {\n                return 1;\n            },\n            bar: 2,\n            square: function(x) {\n                return x * x;\n            },\n            cube: function(x) {\n                return x * x * x;\n            },\n        };\n        console.log(obj.foo, obj.bar, obj.square(2), obj.cube);\n    ",
   "input_kind": "block",

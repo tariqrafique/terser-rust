@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 672,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f1() {\n            var not_used = sideeffect(), x = g1 + g2;\n            var y = x / 4, z = 'Bar' + y;\n            switch (z) { case 0: return g9; }\n        }\n        function f2() {\n            var  x = g1 + g2, not_used = sideeffect();\n            var y = x / 4\n            var z = 'Bar' + y;\n            switch (z) { case 0: return g9; }\n        }\n        function f3(x) {\n            switch(x) { case 1: var a = 3 - x; return a; }\n        }\n    ",
   "input_kind": "block",

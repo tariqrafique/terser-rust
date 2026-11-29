@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/arrow.js",
     "line": 94,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var foo = ([]) => \"foo\";\n        var bar = ({}) => \"bar\";\n        var with_default = (foo = \"default\") => foo;\n        var object_with_default = ({foo = \"default\", bar: baz = \"default\"}) => foo;\n        var array_after_spread = (...[foo]) => foo;\n        var array_after_spread = (...{foo}) => foo;\n        var computed = ({ [compute()]: x }) => {};\n        var array_hole = ([, , ...x] = [1, 2]) => {};\n        var object_trailing_elision = ({foo,}) => {};\n        var spread_empty_array = (...[]) => \"foo\";\n        var spread_empty_object = (...{}) => \"foo\";\n    ",
   "input_kind": "block",

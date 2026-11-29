@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/functions.js",
     "line": 1309,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var c = \"FAIL\";\n        (function() {\n            function f(a, NaN) {\n                function g() {\n                    switch (a) {\n                      case a:\n                        break;\n                      case c = \"PASS\", NaN:\n                        break;\n                    }\n                }\n                g();\n            }\n            f(0/0);\n        })();\n        console.log(c);\n    ",
   "input_kind": "block",

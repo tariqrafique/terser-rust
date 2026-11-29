@@ -1,4 +1,4 @@
-// Mirrors terser 5.51.4 test/compress.js for one extracted case.
+// Mirrors terser 5.46.2 test/compress.js for one extracted case.
 // Node is the oracle. The Rust minify path does not import this file.
 
 import { pathToFileURL } from "url";

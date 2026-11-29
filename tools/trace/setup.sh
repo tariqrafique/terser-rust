@@ -11,6 +11,8 @@ if [ ! -d "$NM/terser" ]; then
     NM="$(dirname "$COMMON")/oracle/node_modules"
 fi
 [ -d "$NM/terser" ] || { echo "no oracle/node_modules/terser (cd oracle && npm ci)" >&2; exit 1; }
+VER="$(node -p "require('$NM/terser/package.json').version")"
+[ "$VER" = "5.46.2" ] || { echo "$NM/terser is $VER, expected 5.46.2 (cd oracle && npm ci)" >&2; exit 1; }
 DEST="$ROOT/tools/.cache/terser-trace/node_modules"
 STAMP="$DEST/.stamp"
 WANT="$(cat "$ROOT/tools/trace/patch.mjs" "$NM/terser/package.json" | sha1sum | cut -c1-40)"

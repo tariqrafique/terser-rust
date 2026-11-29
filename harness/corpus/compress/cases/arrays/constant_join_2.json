@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/arrays.js",
     "line": 67,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a = [ \"foo\", \"bar\", boo(), \"baz\", \"x\", \"y\" ].join(\"\");\n        var b = [ \"foo\", \"bar\", boo(), \"baz\", \"x\", \"y\" ].join(\"-\");\n        var c = [ \"foo\", \"bar\", boo(), \"baz\", \"x\", \"y\" ].join(\"really-long-separator\");\n        var d = [ \"foo\", \"bar\", boo(),\n                  [ \"foo\", 1, 2, 3, \"bar\" ].join(\"+\"),\n                  \"baz\", \"x\", \"y\" ].join(\"-\");\n        var e = [ \"foo\", \"bar\", boo(),\n                  [ \"foo\", 1, 2, 3, \"bar\" ].join(\"+\"),\n                  \"baz\", \"x\", \"y\" ].join(\"really-long-separator\");\n        var f = [ \"str\", \"str\" + variable, \"foo\", \"bar\", \"moo\" + foo ].join(\"\");\n    ",
   "input_kind": "block",

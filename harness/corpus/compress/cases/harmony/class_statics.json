@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/harmony.js",
     "line": 47,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        x = class {\n            static staticMethod() {}\n            static get foo() {}\n            static set bar() {}\n            static() { /* \"static\" can be a method name! */ }\n            get() { /* \"get\" can be a method name! */ }\n            set() { /* \"set\" can be a method name! */ }\n        }\n    ",
   "input_kind": "block",

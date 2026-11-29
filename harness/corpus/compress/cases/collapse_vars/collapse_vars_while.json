@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 356,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f1(y) {\n            // Neither the non-constant while condition `c` will be\n            // replaced, nor the non-constant `x` in the body.\n            var x = y, c = 3 - y;\n            while (c) { return x; }\n            var z = y * y;\n            return z;\n        }\n        function f2(y) {\n            // The constant `x` will be replaced in the while body.\n            var x = 7;\n            while (y) { return x; }\n            var z = y * y;\n            return z;\n        }\n        function f3(y) {\n            // The non-constant `n` will not be replaced in the while body.\n            var n = 5 - y;\n            while (y) { return n; }\n            var z = y * y;\n            return z;\n        }\n    ",
   "input_kind": "block",

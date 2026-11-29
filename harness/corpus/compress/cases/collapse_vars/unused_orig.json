@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 2653,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a = 1;\n        console.log(function(b) {\n            var a;\n            var c = b;\n            for (var d in c) {\n                var a;\n                return --b + c[0];\n            }\n            try {\n            } catch (e) {\n                --b + a;\n            }\n            a && a.NaN;\n        }([2]), a);\n    ",
   "input_kind": "block",

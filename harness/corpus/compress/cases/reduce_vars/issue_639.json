@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 7442,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        const path = id({ extname: (name) => { console.log('PASS:' + name) } })\n\n        global.getExtFn = function getExtFn() {\n          return function(path) {\n            return getExt(path);\n          }\n        }\n\n        function getExt(name) {\n          let ext;\n          if (!ext) {\n            ext = getExtInner(name);\n          }\n          return ext;\n        }\n\n        function getExtInner(name) {\n          return path.extname(name);\n        }\n\n        getExtFn()('name')\n    ",
   "input_kind": "block",

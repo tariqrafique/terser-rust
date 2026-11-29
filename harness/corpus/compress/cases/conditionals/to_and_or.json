@@ -5,9 +5,9 @@
   "name": "to_and_or",
   "origin": {
     "file": "test/compress/conditionals.js",
-    "line": 1322,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 1308,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var values = [\n            0,\n            null,\n            true,\n            \"foo\",\n            false,\n            -1 / 0,\n            void 0,\n        ];\n        values.forEach(function(x) {\n            values.forEach(function(y) {\n                values.forEach(function(z) {\n                    console.log(x ? y || z : z);\n                });\n            });\n        });\n    ",
   "input_kind": "block",

@@ -5,9 +5,9 @@
   "name": "unsafe_deep_chain",
   "origin": {
     "file": "test/compress/evaluate.js",
-    "line": 2164,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 2163,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z;\n    ",
   "input_kind": "block",

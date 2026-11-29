@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 1093,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f0(o, p) {\n            var x = o[p];\n            return delete x;\n        }\n        function f1(n) {\n            var k = !!n;\n            return n > +k;\n        }\n        function f2(n) {\n            // test unary with constant\n            var k = 7;\n            return k--;\n        }\n        function f3(n) {\n            // test unary with constant\n            var k = 7;\n            return ++k;\n        }\n        function f4(n) {\n            // test unary with non-constant\n            var k = 8 - n;\n            return k--;\n        }\n        function f5(n) {\n            // test unary with non-constant\n            var k = 9 - n;\n            return ++k;\n        }\n    ",
   "input_kind": "block",

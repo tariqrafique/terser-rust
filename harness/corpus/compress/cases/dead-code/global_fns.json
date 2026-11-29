@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/dead-code.js",
     "line": 507,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        Boolean(1, 2);\n        decodeURI(1, 2);\n        decodeURIComponent(1, 2);\n        Date(1, 2);\n        encodeURI(1, 2);\n        encodeURIComponent(1, 2);\n        Error(1, 2);\n        escape(1, 2);\n        EvalError(1, 2);\n        isFinite(1, 2);\n        isNaN(1, 2);\n        Number(1, 2);\n        Object(1, 2);\n        parseFloat(1, 2);\n        parseInt(1, 2);\n        RangeError(1, 2);\n        ReferenceError(1, 2);\n        String(1, 2);\n        SyntaxError(1, 2);\n        TypeError(1, 2);\n        unescape(1, 2);\n        URIError(1, 2);\n        try {\n            Function(1, 2);\n        } catch (e) {\n            console.log(e.name);\n        }\n        try {\n            RegExp(1, 2);\n        } catch (e) {\n            console.log(e.name);\n        }\n        try {\n            Array(NaN);\n        } catch (e) {\n            console.log(e.name);\n        }\n    ",
   "input_kind": "block",

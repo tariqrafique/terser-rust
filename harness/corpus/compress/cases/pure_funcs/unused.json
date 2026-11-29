@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/pure_funcs.js",
     "line": 59,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function foo() {\n            var u = pure(1);\n            var x = pure(2);\n            var y = pure(x);\n            var z = pure(pure(side_effects()));\n            return pure(3);\n        }\n    ",
   "input_kind": "block",

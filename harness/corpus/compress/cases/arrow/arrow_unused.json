@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/arrow.js",
     "line": 139,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        top => dog;\n        let fn = a => { console.log(a * a); };\n        let u = (x, y) => x - y + g;\n        (() => { console.log(\"0\"); })();\n        !function(x) {\n            (() => { console.log(\"1\"); })();\n            let unused = x => { console.log(x); };\n            let baz = e => e + e;\n            console.log(baz(x));\n        }(1);\n        fn(3);\n    ",
   "input_kind": "block",

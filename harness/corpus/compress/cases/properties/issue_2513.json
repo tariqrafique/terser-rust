@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/properties.js",
     "line": 1423,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        !function(Infinity, NaN, undefined) {\n            console.log(\"a\"[1/0], \"b\"[\"Infinity\"]);\n            console.log(\"c\"[0/0], \"d\"[\"NaN\"]);\n            console.log(\"e\"[void 0], \"f\"[\"undefined\"]);\n        }(0, 0, 0);\n    ",
   "input_kind": "block",

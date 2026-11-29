@@ -5,9 +5,9 @@
   "name": "issue_t790_complex_expression_smaller",
   "origin": {
     "file": "test/compress/evaluate.js",
-    "line": 2129,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 2128,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        const $read$ = \"oooo\";\n        const $only$ = \"llll\";\n        const $readonly$ = $read$ + $only$;\n\n        console.log($read$);\n        console.log($read$);\n        console.log($only$);\n        console.log($only$);\n        console.log($readonly$);\n        console.log($readonly$);\n    ",
   "input_kind": "block",

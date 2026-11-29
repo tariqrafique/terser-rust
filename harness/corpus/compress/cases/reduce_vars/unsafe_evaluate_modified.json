@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 291,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        console.log(function(){ var o={p:1}; o.p++; console.log(o.p); return o.p; }());\n        console.log(function(){ var o={p:2}; --o.p; console.log(o.p); return o.p; }());\n        console.log(function(){ var o={p:3}; o.p += \"\"; console.log(o.p); return o.p; }());\n        console.log(function(){ var o={p:4}; o = {}; console.log(o.p); return o.p; }());\n        console.log(function(){ var o={p:5}; o.p = -9; console.log(o.p); return o.p; }());\n        function inc() { this.p++; }\n        console.log(function(){ var o={p:6}; inc.call(o); console.log(o.p); return o.p; }());\n        console.log(function(){ var o={p:7}; console.log([o][0].p++); return o.p; }());\n        console.log(function(){ var o={p:8}; console.log({q:o}.q.p++); return o.p; }());\n    ",
   "input_kind": "block",

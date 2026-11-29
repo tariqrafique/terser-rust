@@ -5,9 +5,9 @@
   "name": "async_arrow",
   "origin": {
     "file": "test/compress/async.js",
-    "line": 255,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 247,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        let a1 = async x => await foo(x);\n        let a2 = async () => await bar();\n        let a3 = async (x) => await baz(x);\n        let a4 = async (x, y) => { await far(x, y); }\n        let a5 = async ({x = [1], y: z = 2}) => { await wow(x, z); }\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 5976,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a = 100, b = 10;\n        (function(r, a) {\n            switch (~a) {\n            case (b += a):\n            case a++:\n            }\n        })(--b, a);\n        console.log(a, b);\n    ",
   "input_kind": "block",

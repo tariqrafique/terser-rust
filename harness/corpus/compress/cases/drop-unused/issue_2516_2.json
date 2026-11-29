@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/drop-unused.js",
     "line": 1678,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function foo() {\n            function qux(x) {\n                bar.call(null, x);\n            }\n            function bar(x) {\n                var FOUR = 4;\n                var trouble = x || never_called();\n                var value = (FOUR - 1) * trouble;\n                console.log(value == 6 ? \"PASS\" : value);\n            }\n            Baz = qux;\n        }\n        var Baz;\n        foo();\n        Baz(2);\n    ",
   "input_kind": "block",

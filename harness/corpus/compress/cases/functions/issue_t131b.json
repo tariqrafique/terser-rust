@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/functions.js",
     "line": 2680,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        (function() {\n            function thing() {\n                return {\n                    a: 1,\n                };\n            }\n            function one() {\n                return thing();\n            }\n            function two() {\n                var x = thing();\n                x.a = 2;\n                x.b = 3;\n                return x;\n            }\n            console.log(JSON.stringify(one()), JSON.stringify(two()));\n        })();\n    ",
   "input_kind": "block",

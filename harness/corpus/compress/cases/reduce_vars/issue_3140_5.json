@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 6984,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var n = 1, c = 0;\n        (function(a) {\n            var b = function() {\n                this;\n                n-- && h();\n            }();\n            function h() {\n                b && c++;\n            }\n            h(b = 1);\n        })();\n        console.log(c);\n    ",
   "input_kind": "block",

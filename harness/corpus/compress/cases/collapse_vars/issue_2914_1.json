@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 5331,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function read(input) {\n            var i = 0;\n            var e = 0;\n            var t = 0;\n            while (e < 32) {\n                var n = input[i++];\n                t |= (127 & n) << e;\n                if (0 === (128 & n))\n                    return t;\n                e += 7;\n            }\n        }\n        console.log(read([129]));\n    ",
   "input_kind": "block",

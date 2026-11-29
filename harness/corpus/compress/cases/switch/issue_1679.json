@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/switch.js",
     "line": 2015,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a = 100, b = 10;\n        function f() {\n            switch (--b) {\n              default:\n              case !function x() {}:\n                break;\n              case b--:\n                switch (0) {\n                  default:\n                  case a--:\n                }\n                break;\n              case (a++):\n                break;\n            }\n        }\n        f();\n        console.log(a, b);\n    ",
   "input_kind": "block",

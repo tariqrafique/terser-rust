@@ -5,9 +5,9 @@
   "name": "async_shorthand_property",
   "origin": {
     "file": "test/compress/async.js",
-    "line": 211,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 203,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function print(o) { console.log(o.async + \" \" + o.await); }\n        var async = \"Async\", await = \"Await\";\n\n        print({ async });\n        print({ await });\n        print({ async, await });\n        print({ await, async });\n\n        print({ async: async });\n        print({ await: await });\n        print({ async: async, await: await });\n        print({ await: await, async: async });\n    ",
   "input_kind": "block",

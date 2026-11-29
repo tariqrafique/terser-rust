@@ -5,9 +5,9 @@
   "name": "issue_3079",
   "origin": {
     "file": "test/compress/async.js",
-    "line": 331,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 323,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        async => 1;\n        var async = async => async;\n        console.log(async(1));\n        async = (async) => async;\n        console.log(async(2));\n        console.log({\n            m: async => async ? \"3\" : \"4\"\n        }.m(true));\n    ",
   "input_kind": "block",

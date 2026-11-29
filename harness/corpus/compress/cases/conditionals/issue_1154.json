@@ -5,9 +5,9 @@
   "name": "issue_1154",
   "origin": {
     "file": "test/compress/conditionals.js",
-    "line": 816,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 802,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f1(x) { return x ? -1 : -1; }\n        function f2(x) { return x ? +2 : +2; }\n        function f3(x) { return x ? ~3 : ~3; }\n        function f4(x) { return x ? !4 : !4; }\n        function f5(x) { return x ? void 5 : void 5; }\n        function f6(x) { return x ? typeof 6 : typeof 6; }\n\n        function g1() { return g() ? -1 : -1; }\n        function g2() { return g() ? +2 : +2; }\n        function g3() { return g() ? ~3 : ~3; }\n        function g4() { return g() ? !4 : !4; }\n        function g5() { return g() ? void 5 : void 5; }\n        function g6() { return g() ? typeof 6 : typeof 6; }\n    ",
   "input_kind": "block",

@@ -1,7 +1,8 @@
-// node tools/bench.mjs [--runs N] [--opts JSON] [--json] FILE... : terser 5.51.4 (the oracle)
+// node tools/bench.mjs [--runs N] [--opts JSON] [--json] FILE... : terser 5.46.2 (the oracle)
 // `minify` on each file N times in-process after one warm-up run; median wall time and the
 // median of each `timings` phase (parse, rename, compress, scope, mangle, properties, format).
 // The Rust side is `target/release/examples/bench`; `tools/bench.sh` prints both.
+import "./oracle-check.mjs";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";

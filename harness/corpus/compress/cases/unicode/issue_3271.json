@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/unicode.js",
     "line": 186,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function string2buf(str) {\n            var i=0,\n                buf = new Array(2),\n                c = str.charCodeAt(0);\n            if (c < 0x800) {\n                /* two byte char */\n                buf[i++] = 0xC0 | (c >>> 6);\n                buf[i++] = 0x80 | (c & 0x3f);\n            } else {\n                /* three byte char */\n                buf[i++] = 0xE0 | (c >>> 12);\n                buf[i++] = 0x80 | (c >>> 6 & 0x3f);\n                buf[i++] = 0x80 | (c & 0x3f);\n            }\n            return buf;\n        };\n        console.log(string2buf(\"é\"));\n    ",
   "input_kind": "block",

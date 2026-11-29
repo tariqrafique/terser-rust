@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/unicode.js",
     "line": 86,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a = \"\\x01\";\n        var \\ua0081 = \"\\x10\"; // \\u0081 only in ID_Continue\n        var \\u0100 = \"\\u0100\";\n        var \\u1000 = \"\\u1000\";\n        var \\u{10000} = \"\\u{10000}\";\n        var \\u{2f800} = \"\\u{100000}\";\n    ",
   "input_kind": "block",

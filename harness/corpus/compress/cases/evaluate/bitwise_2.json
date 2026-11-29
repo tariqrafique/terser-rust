@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/evaluate.js",
     "line": 256,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        const any = {}\n\n        const test1 = (bar | 0) & 1\n        const test1_rev = 1 & (bar | 0)\n        const test2 = (bar & ~0) & 1\n        const test2_rev = 1 & (bar & ~0)\n        const test3 = (bar ^ 0) ^ (baz | 0)\n        const test5 = ~(bar ^ ~baz)\n        const test5_2 = ~(~bar ^ baz)\n        const test5_3 = ~bar ^ ~baz\n\n        const same = globalThis.same\n        const test6 = same | same\n        const test6_2 = same ^ same\n\n        const test_7 = (same & same) | 0\n        const test_7_2 = (same | same) | 0\n    ",
   "input_kind": "block",

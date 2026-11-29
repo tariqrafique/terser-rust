@@ -1,6 +1,6 @@
 {
-  "terser": "5.51.4",
-  "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20",
+  "terser": "5.46.2",
+  "commit": "b9290807ec0590629da03aa190641effbd98210d",
   "note": "Inventory only. These mocha files are not executed and are not part of the byte board.",
   "files": [
     {
@@ -143,7 +143,7 @@
         "input sourcemaps"
       ],
       "it_calls": 4,
-      "lines": 119
+      "lines": 117
     },
     {
       "file": "test/mocha/issue-585.js",
@@ -192,7 +192,7 @@
         "for-await-of"
       ],
       "it_calls": 38,
-      "lines": 567
+      "lines": 565
     },
     {
       "file": "test/mocha/no-mutate-input.js",
@@ -249,29 +249,19 @@
       "describes": [
         "size"
       ],
-      "it_calls": 3,
-      "lines": 21
-    },
-    {
-      "file": "test/mocha/source-phase-imports.js",
-      "describes": [
-        "Source-phase imports (mozilla AST)",
-        "Source-phase imports (parse errors)"
-      ],
-      "it_calls": 12,
-      "lines": 112
+      "it_calls": 2,
+      "lines": 17
     },
     {
       "file": "test/mocha/sourcemaps.js",
       "describes": [
         "sourcemaps",
-        "includeSources: false",
         "inSourceMap",
         "sourceMapInline",
         "input sourcemaps"
       ],
-      "it_calls": 21,
-      "lines": 398
+      "it_calls": 19,
+      "lines": 369
     },
     {
       "file": "test/mocha/spidermonkey.js",
@@ -308,12 +298,10 @@
     {
       "file": "test/mocha/unicode.js",
       "describes": [
-        "Unicode",
-        "narrower ID_Start and ID_Continue (older unicode versions)",
-        "broader ID_Start and ID_Continue (newer unicode versions)"
+        "Unicode"
       ],
-      "it_calls": 11,
-      "lines": 169
+      "it_calls": 7,
+      "lines": 116
     },
     {
       "file": "test/mocha/utils.js",

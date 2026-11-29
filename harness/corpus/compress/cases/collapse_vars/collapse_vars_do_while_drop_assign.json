@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 505,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f1(y) {\n            // The constant do-while condition `c` will be not replaced.\n            var c = 9;\n            do {} while (c === 77);\n        }\n        function f2(y) {\n            // The non-constant do-while condition `c` will not be replaced.\n            var c = 5 - y;\n            do { } while (c);\n        }\n        function f3(y) {\n            // The constant `x` will be replaced in the do loop body.\n            function fn(n) { console.log(n); }\n            var a = 2, x = 7;\n            do {\n                fn(a = x);\n                break;\n            } while (y);\n        }\n        function f4(y) {\n            // The non-constant `a` will not be replaced in the do loop body.\n            var a = y / 4;\n            do {\n                return a;\n            } while (y);\n        }\n        function f5(y) {\n            function p(x) { console.log(x); }\n            do {\n                // The non-constant `a` will be replaced in p(a)\n                // because it is declared in same block.\n                var a = y - 3;\n                p(a);\n            } while (--y);\n        }\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/parameters.js",
     "line": 215,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function x({a=(4), b}) {}\n        function x([b, c=(12)]) {}\n        var { x = (6), y } = x;\n        var [ x, y = (6) ] = x;\n    ",
   "input_kind": "block",

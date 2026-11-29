@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/class-properties.js",
     "line": 36,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        class A {\n            start\n            bare\n            1\n            2n\n            [3]\n            \"str\"\n            #private\n            end\n        }\n        console.log(\n            \"start\" in new A()\n            && \"bare\" in new A()\n            && \"1\" in new A()\n            && \"2\" in new A()\n            && \"3\" in new A()\n            && \"str\" in new A()\n            && \"end\" in new A()\n        )\n    ",
   "input_kind": "block",

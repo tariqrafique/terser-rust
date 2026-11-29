@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/drop-unused.js",
     "line": 524,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a, b = 1, c = g;\n        function f(d) {\n            return function() {\n                c = 2;\n            };\n        }\n        a = 2;\n        function g() {}\n        function h() {}\n        console.log(b = 3);\n    ",
   "input_kind": "block",

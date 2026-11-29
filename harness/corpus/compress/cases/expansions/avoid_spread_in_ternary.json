@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/expansions.js",
     "line": 29,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function print(...x) {\n            console.log(...x);\n        }\n        var a = [1, 2], b = [3, 4], m = Math;\n\n        if (m)\n            print(a);\n        else\n            print(b);\n\n        if (m)\n            print(...a);\n        else\n            print(b);\n\n        if (m.no_such_property)\n            print(a);\n        else\n            print(...b);\n    ",
   "input_kind": "block",

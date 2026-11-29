@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/issue-126.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        foo(bar() + 123 + \"Hello\" + \"World\");\n        foo(bar() + (123 + \"Hello\") + \"World\");\n        foo((bar() + 123) + \"Hello\" + \"World\");\n        foo(bar() + 123 + \"Hello\" + \"World\" + (\"Foo\" + \"Bar\"));\n        foo(\"Foo\" + \"Bar\" + bar() + 123 + \"Hello\" + \"World\" + (\"Foo\" + \"Bar\"));\n        foo(\"Hello\" + bar() + 123 + \"World\");\n        foo(bar() + 'Foo' + (10 + parseInt('10')));\n    ",
   "input_kind": "block",

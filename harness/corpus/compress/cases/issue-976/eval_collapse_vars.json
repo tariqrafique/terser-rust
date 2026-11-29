@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/issue-976.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f1() {\n            var e = 7;\n            var s = \"abcdef\";\n            var i = 2;\n            var eval = console.log.bind(console);\n            var x = s.charAt(i++);\n            var y = s.charAt(i++);\n            var z = s.charAt(i++);\n            eval(x, y, z, e);\n        }\n        function p1() { var a = foo(), b = bar(), eval = baz(); return a + b + eval; }\n        function p2() { var a = foo(), b = bar(), eval = baz; return a + b + eval(); }\n        (function f2(eval) {\n            var a = 2;\n            console.log(a - 5);\n            eval(\"console.log(a);\");\n        })(eval);\n    ",
   "input_kind": "block",

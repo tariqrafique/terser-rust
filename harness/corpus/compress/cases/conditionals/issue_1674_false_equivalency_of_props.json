@@ -5,9 +5,9 @@
   "name": "issue_1674_false_equivalency_of_props",
   "origin": {
     "file": "test/compress/conditionals.js",
-    "line": 1405,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 1391,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        const foo = {\n            bar: () => console.log(\"PASS\")\n        }\n\n        id(false)\n            ? foo[\"bar\"]()\n            : foo.bar();\n    ",
   "input_kind": "block",

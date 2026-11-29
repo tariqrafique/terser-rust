@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/pure_funcs.js",
     "line": 460,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        /*@__PURE__*/ new a.x(1).y(2).z(3);\n        /*@__PURE__*/ new (b.x)(1).y(2).z(3);\n        /*@__PURE__*/ new (c.x(1)).y(2).z(3);\n        /*@__PURE__*/ new (d.x(1).y)(2).z(3);\n        /*@__PURE__*/ new (e.x(1).y(2)).z(3);\n        /*@__PURE__*/ new (f.x(1).y(2).z)(3);\n        /*@__PURE__*/ new (g.x(1).y(2).z(3));\n        new (/*@__PURE__*/ h).x(1).y(2).z(3);\n        /* */ new (/*@__PURE__*/ i.x)(1).y(2).z(3);\n        (/*@__PURE__*/ new j.x(1)).y(2).z(3);\n        (/*@__PURE__*/ new k.x(1).y)(2).z(3);\n        (/*@__PURE__*/ new l.x(1).y(2)).z(3);\n        (/*@__PURE__*/ new m.x(1).y(2).z)(3);\n        (/*@__PURE__*/ new n.x(1).y(2).z(3));\n    ",
   "input_kind": "block",

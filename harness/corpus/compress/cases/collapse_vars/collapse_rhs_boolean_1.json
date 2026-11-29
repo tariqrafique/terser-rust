@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 5701,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a, b;\n        function f() {\n            a = !0;\n            b = !0;\n            return !0;\n        }\n        var c = f();\n        console.log(a === b, b === c, c === a);\n    ",
   "input_kind": "block",

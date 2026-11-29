@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 3428,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function inc(obj) {\n            return obj.count++;\n        }\n        function foo(bar, baz) {\n            var result = inc(bar);\n            return foo.amount = baz.count, result;\n        }\n        var data = {\n            count: 0,\n        };\n        var answer = foo(data, data);\n        console.log(foo.amount, answer);\n    ",
   "input_kind": "block",
