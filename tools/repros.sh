@@ -210,4 +210,5 @@ r D5c2-function-using-its-own-arguments-is-not-collapsed-into-a-call 'function f
 r D5d-arrow-returning-function-with-arguments-is-constant 'function f(c) { c = () => function() { return arguments[0] }; c() } f(1)'
 r D5e-default-holds-a-named-function-expression 'var f = ({ p: a = c }, { p: c = a }) => { function c() { return () => {} } }; f(1, 2)'
 r D5f-flattened-function-flag-is-reset-by-the-next-drop-unused 'function f(c) { c = function() { return arguments[0] }; c() } f(1); function f2(c) { c += g(function() { return arguments[0] }); c() } f2(1)'
+r D5g-default-reads-the-collapsed-name 'var f = function(a, x = a) { a = x; b = [g(a), 2] }; f(1, 2, 3); var f2 = function({ a = null }, [x = a || 2]) { a = x; b = [g(a), 2] }; f2(1, 2, 3)'
 echo "$same same, $diff differ"

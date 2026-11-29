@@ -497,6 +497,20 @@ impl Counts {
         atom_lookup(name).and_then(|a| self.decls.get(&a)).copied().unwrap_or(0) as usize
     }
 
+    /// The references in a parameter's default value or pattern (`def.references` holds
+    /// them): not a statement, so no declarations.
+    fn add_param(&mut self, p: &N, wanted: Option<&HashSet<u32>>) {
+        let sum = sum_of(p);
+        for &(a, [r, w, h]) in &sum.refs {
+            if wanted.is_none_or(|x| x.contains(&a)) {
+                let e = self.refs.entry(a).or_insert([0; 3]);
+                e[0] += r;
+                e[1] += w;
+                e[2] += h;
+            }
+        }
+    }
+
     fn add_stmt(&mut self, s: &N, wanted: Option<&HashSet<u32>>) {
         let sum = sum_of(s);
         for &(a, [r, w, h]) in &sum.refs {
@@ -523,31 +537,36 @@ pub(crate) struct CountsCache {
     /// `None`: every name is counted (a candidate had a name `candidate_names` missed).
     wanted: Option<HashSet<u32>>,
     phantom: Vec<(u32, u32)>,
+    /// The function's parameters that read names (defaults, patterns): counted once.
+    params: Vec<N>,
 }
 
 impl CountsCache {
     /// `wanted`: the names a candidate can have. `phantom`: writes to add per name.
-    pub(crate) fn new(stmts: &[N], wanted: HashSet<u32>, phantom: &HashMap<String, usize>) -> Self {
+    pub(crate) fn new(stmts: &[N], wanted: HashSet<u32>, phantom: &HashMap<String, usize>, params: &[N]) -> Self {
         let phantom = phantom.iter().map(|(name, k)| (atom(name), *k as u32)).collect();
-        Self::with(stmts, Some(wanted), phantom)
+        Self::with(stmts, Some(wanted), phantom, params.to_vec())
     }
 
-    fn with(stmts: &[N], wanted: Option<HashSet<u32>>, phantom: Vec<(u32, u32)>) -> Self {
+    fn with(stmts: &[N], wanted: Option<HashSet<u32>>, phantom: Vec<(u32, u32)>, params: Vec<N>) -> Self {
         let mut total = Counts::default();
         for s in stmts {
             total.add_stmt(s, wanted.as_ref());
         }
+        for p in &params {
+            total.add_param(p, wanted.as_ref());
+        }
         for &(a, k) in &phantom {
             total.refs.entry(a).or_insert([0; 3])[1] += k;
         }
-        CountsCache { total, wanted, phantom }
+        CountsCache { total, wanted, phantom, params }
     }
 
     /// The counts of `name` are kept. When they are not, every name is counted from now on.
     pub(crate) fn ensure(&mut self, name: &str, stmts: &[N]) {
         let a = atom(name);
         if self.wanted.as_ref().is_some_and(|w| !w.contains(&a)) {
-            *self = Self::with(stmts, None, std::mem::take(&mut self.phantom));
+            *self = Self::with(stmts, None, std::mem::take(&mut self.phantom), std::mem::take(&mut self.params));
         }
     }
 

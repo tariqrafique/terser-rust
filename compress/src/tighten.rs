@@ -262,6 +262,9 @@ thread_local! {
     /// their definitions' `single_use` and counts the reads as `unreplaced`.
     static VALUE_DEFS: std::cell::RefCell<Vec<(N, usize)>> = Default::default();
     static PHANTOM: std::cell::RefCell<HashMap<String, usize>> = Default::default();
+    /// The parameters of the function being collapsed that read names: their references
+    /// are among the definition's (`def.references`), so they count (`replace_all_symbols`).
+    static PARAMS: std::cell::RefCell<Vec<N>> = Default::default();
     /// `let` / `const` names of the enclosing function: terser `get_lhs`
     /// never takes an assignment to one.
     static BLOCK_LETS: std::cell::RefCell<Rc<HashSet<String>>> = Default::default();
@@ -506,6 +509,10 @@ fn is_declared(n: &N, name: &str, declared: &Names) -> bool {
 /// Names `find_variable` reaches from the scope being collapsed (terser
 /// `shadows`' `nearest_scope` and its `parent_scope` chain), from the symbol
 /// table. `None` without one: the name sets stand in.
+pub(crate) fn set_param_reads(params: Vec<N>) {
+    PARAMS.with(|d| *d.borrow_mut() = params);
+}
+
 pub(crate) fn set_visible(set: Option<Names>) {
     VISIBLE.with(|d| *d.borrow_mut() = set);
 }
@@ -1001,7 +1008,7 @@ fn collapse_statements(mut stmts: Vec<N>, env: &Env<'_>) -> (Vec<N>, bool) {
         }
         if lazy.is_none() && !candidates.is_empty() {
             let _x = ast::prof::excl("x.cs.counts");
-            lazy = Some((crate::summary::escaped_names(&stmts), PHANTOM.with(|p| crate::summary::CountsCache::new(&stmts, candidate_names(&stmts), &p.borrow()))));
+            lazy = Some((crate::summary::escaped_names(&stmts), PHANTOM.with(|p| PARAMS.with(|q| crate::summary::CountsCache::new(&stmts, candidate_names(&stmts), &p.borrow(), &q.borrow())))));
         }
         let mut restarted = false;
         let names: Vec<u32> = if index != 0 && dist == failed.len() { candidates.iter().map(|c| crate::summary::atom(&c.name)).collect() } else { Vec::new() };

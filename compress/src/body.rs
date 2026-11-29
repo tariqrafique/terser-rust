@@ -129,6 +129,11 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                 }
                 let _xx = ast::prof::excl("x.su.visible");
                 crate::tighten::set_visible(visible_names(cx, foreign(cx)));
+                // A default value or a pattern in the parameters reads names too.
+                crate::tighten::set_param_reads(match self_node(cx).as_ref().map(|m| &m.data) {
+                    Some(Data::Func { args, .. }) => args.iter().filter(|a| !matches!(a.data, Data::Symbol { .. })).cloned().collect(),
+                    _ => Vec::new(),
+                });
                 // What collapse asks the symbol table (`tighten.rs` `Facts`) is answered per
                 // node while the statements are as they are here, so the table is lent to
                 // the step; `may_throw_on_access` needs the compressor, so its set is made now.
