@@ -308,7 +308,7 @@ impl<'a> Parser<'a> {
             let got_ty = self.ty();
             let got = self.sval();
             let ty = ty.name();
-            Err(self.croak(format!("Unexpected token {got_ty} «{got}», expected {ty} «{val}»")))
+            Err(self.at(format!("Unexpected token {got_ty} «{got}», expected {ty} «{val}»"), self.token))
         }
     }
     fn expect_punc(&mut self, p: &str) -> Result<(), ParseError> {
@@ -813,7 +813,7 @@ impl<'a> Parser<'a> {
         let frame = self.labels.pop().unwrap();
         if !is_iteration(&body) {
             if let Some(tok) = frame.continues.first().copied() {
-                return Err(self.at(
+                return Err(self.at_own(
                     format!("Continue label `{name}` refers to non-IterationStatement."),
                     tok,
                 ));
@@ -889,7 +889,10 @@ impl<'a> Parser<'a> {
         self.expect_punc("{")?;
         let mut body = Vec::new();
         self.in_loop += 1;
-        while !self.is(TT::Punc, Some("}")) && !self.is(TT::Eof, None) {
+        while !self.is(TT::Punc, Some("}")) {
+            if self.is(TT::Eof, None) {
+                return Err(self.unexpected(self.token));
+            }
             if self.is(TT::Keyword, Some("case")) {
                 let start = self.token;
                 self.bump()?;
@@ -917,7 +920,6 @@ impl<'a> Parser<'a> {
         while !self.is(TT::Punc, Some("}"))
             && !self.is(TT::Keyword, Some("case"))
             && !self.is(TT::Keyword, Some("default"))
-            && !self.is(TT::Eof, None)
         {
             let before = self.token;
             stmts.push(self.statement(false, false, false)?);
@@ -967,12 +969,12 @@ impl<'a> Parser<'a> {
     }
 
     fn for_stmt(&mut self) -> Result<N, ParseError> {
-        let mut await_tok = false;
+        let mut await_tok = None;
         if self.is(TT::Name, Some("await")) {
             if !self.can_await() {
-                return Err(self.croak("`for await` invalid in this context"));
+                return Err(self.at("`for await` invalid in this context", self.token));
             }
-            await_tok = true;
+            await_tok = Some(self.token);
             self.bump()?;
         }
         self.expect_punc("(")?;
@@ -1011,8 +1013,8 @@ impl<'a> Parser<'a> {
             }
             let is_in = self.is(TT::Operator, Some("in"));
             let is_of = self.is(TT::Name, Some("of"));
-            if await_tok && !is_of {
-                return Err(self.croak("`for await` invalid in this context"));
+            if let (Some(tok), false) = (await_tok, is_of) {
+                return Err(self.at("`for await` invalid in this context", tok));
             }
             if is_in || is_of {
                 if let Some(init_node) = &init {
@@ -1042,14 +1044,14 @@ impl<'a> Parser<'a> {
                     Ok(self.mk(Data::ForIn { init, object, body }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
                 } else {
                     Ok(self.mk(
-                        Data::ForOf { init, object, body, await_: await_tok },
+                        Data::ForOf { init, object, body, await_: await_tok.is_some() },
                         self.prev.unwrap_or(self.token),
                         self.prev.unwrap_or(self.token),
                     ))
                 };
             }
-        } else if await_tok {
-            return Err(self.croak("`for await` invalid in this context"));
+        } else if let Some(tok) = await_tok {
+            return Err(self.at("`for await` invalid in this context", tok));
         }
         self.expect_punc(";")?;
         let cond = if self.is(TT::Punc, Some(";")) { None } else { Some(self.expression(true, false)?) };
@@ -1151,7 +1153,7 @@ impl<'a> Parser<'a> {
             }
         }
         let start = self.token;
-        let (args, body) = self.function_body(true, generator, async_, true)?;
+        let (args, body) = self.function_body(true, generator, async_, true, name.as_ref())?;
         Ok(self.mk(
             Data::Func { kind, name, args, body, async_, generator },
             start,
@@ -1159,7 +1161,7 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    fn function_body(&mut self, block: bool, generator: bool, async_: bool, parse_params: bool) -> Result<(Vec<N>, Vec<N>), ParseError> {
+    fn function_body(&mut self, block: bool, generator: bool, async_: bool, parse_params: bool, name: Option<&N>) -> Result<(Vec<N>, Vec<N>), ParseError> {
         let loop_ = self.in_loop;
         let labels = self.labels.clone();
         let gen = self.in_generator;
@@ -1180,6 +1182,14 @@ impl<'a> Parser<'a> {
         let body = if block {
             self.tz.push_directives_stack();
             let b = self.block()?;
+            // The names are checked once the body is read, in its own context: a generator's
+            // `yield`, a `"use strict"` of its own directives.
+            if let Some(name) = name {
+                self.verify_node(name)?;
+            }
+            for arg in &args {
+                self.verify_node(arg)?;
+            }
             self.tz.pop_directives_stack();
             b
         } else {
@@ -1371,6 +1381,8 @@ impl<'a> Parser<'a> {
                     } else {
                         let key_name = match &value.data {
                             Data::Symbol { name, .. } => name.clone(),
+                            Data::This => "this".to_string(),
+                            Data::Super => "super".to_string(),
                             _ => String::new(),
                         };
                         names.push(self.mk(
@@ -1547,20 +1559,46 @@ impl<'a> Parser<'a> {
     }
 
     fn verify_symbol(&self, name: &str, kind: SymKind, tok: usize) -> Result<(), ParseError> {
+        let (line, col) = self.tz.line_col(tok);
+        self.verify_symbol_at(name, kind, line, col)
+    }
+
+    /// terser `_verify_symbol(sym)`; `line` and `col` are those of `sym.start`.
+    fn verify_symbol_at(&self, name: &str, kind: SymKind, line: u32, col: u32) -> Result<(), ParseError> {
+        let err = |msg: String| ParseError { name: SYNTAX, message: msg, line, col, pos: self.tz.tokpos() };
         if self.in_generator() && name == "yield" {
-            return Err(self.at("Yield cannot be used as identifier inside generators", tok));
+            return Err(err("Yield cannot be used as identifier inside generators".into()));
         }
         if self.tz.has_directive("use strict") {
             if name == "yield" {
-                return Err(self.at("Unexpected yield identifier inside strict mode", tok));
+                return Err(err("Unexpected yield identifier inside strict mode".into()));
             }
-            let decl = !matches!(kind, SymKind::Ref | SymKind::Label | SymKind::LabelRef);
+            // `sym instanceof AST_SymbolDeclaration`
+            let decl = matches!(
+                kind,
+                SymKind::Var
+                    | SymKind::Let
+                    | SymKind::Const
+                    | SymKind::Using
+                    | SymKind::Funarg
+                    | SymKind::Defun
+                    | SymKind::Lambda
+                    | SymKind::Class
+                    | SymKind::DefClass
+                    | SymKind::Catch
+                    | SymKind::Import
+            );
             if decl && (name == "arguments" || name == "eval") {
-                if matches!(kind, SymKind::Funarg | SymKind::Catch) {
-                    return Err(self.at(format!("Unexpected {name} identifier as parameter inside strict mode"), tok));
-                }
-                return Err(self.at(format!("Unexpected {name} in strict mode"), tok));
+                return Err(err(format!("Unexpected {name} in strict mode")));
             }
+        }
+        Ok(())
+    }
+
+    /// `_verify_symbol(node)` on a parameter or a function's name: only a plain symbol has a name.
+    fn verify_node(&self, node: &N) -> Result<(), ParseError> {
+        if let (Data::Symbol { name, kind, .. }, Some(t)) = (&node.data, &node.start) {
+            return self.verify_symbol_at(name, *kind, t.line, t.col);
         }
         Ok(())
     }
@@ -1576,6 +1614,8 @@ impl<'a> Parser<'a> {
                 self.bump()?;
                 exprs.push(self.maybe_assign(no_in)?);
             }
+            // `new AST_Sequence({ start, expressions, end: peek() })`: reads the next token.
+            self.peek_tok()?;
             self.mk(Data::Seq { exprs }, start, self.prev.unwrap_or(start))
         } else {
             first
@@ -1735,7 +1775,7 @@ impl<'a> Parser<'a> {
             return Ok(self.mk(Data::Unary { op, expr, prefix: true }, start, self.prev.unwrap_or(start)));
         }
         let start = self.token;
-        let mut val = self.expr_atom(self.arrows_ok)?;
+        let mut val = self.expr_atom(true)?;
         while self.is(TT::Operator, None) && is_unary_postfix(self.tv()) && !self.tz.has_newline_before(self.token) {
             if matches!(val.data, Data::Func { kind: FuncKind::Arrow, .. }) {
                 return Err(self.unexpected(self.token));
@@ -1751,12 +1791,12 @@ impl<'a> Parser<'a> {
         Ok(val)
     }
 
-    fn expr_atom(&mut self, allow_arrows: bool) -> Result<N, ParseError> {
+    fn expr_atom(&mut self, allow_calls: bool) -> Result<N, ParseError> {
         if self.is(TT::Operator, Some("new")) {
-            return self.new_expr(true);
+            return self.new_expr(allow_calls);
         }
         if self.is(TT::Name, Some("import")) && self.peek_is_dot()? {
-            return self.import_meta(true);
+            return self.import_meta(allow_calls);
         }
         let start = self.token;
         let mut async_node = None;
@@ -1769,7 +1809,7 @@ impl<'a> Parser<'a> {
         }
         if self.is(TT::Punc, None) {
             match self.tv() {
-                "(" => {
+                "(" if async_node.is_none() || allow_calls => {
                     let paren = self.token;
                     let exprs = self.params_or_seq(self.arrows_ok, async_node.is_none())?;
                     if self.arrows_ok && self.is(TT::Arrow, Some("=>")) {
@@ -1802,15 +1842,15 @@ impl<'a> Parser<'a> {
                         self.move_paren_comments(paren, Some(paren), end, Some(seq_end));
                         self.mk(Data::Seq { exprs }, start, end)
                     };
-                    return self.subscripts(ex, true);
+                    return self.subscripts(ex, allow_calls);
                 }
                 "[" => {
                     let arr = self.array_lit()?;
-                    return self.subscripts(arr, true);
+                    return self.subscripts(arr, allow_calls);
                 }
                 "{" => {
                     let obj = self.object_lit()?;
-                    return self.subscripts(obj, true);
+                    return self.subscripts(obj, allow_calls);
                 }
                 _ => {
                     if async_node.is_none() {
@@ -1819,9 +1859,9 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        if self.is(TT::Name, None) {
+        if self.arrows_ok && self.is(TT::Name, None) {
             let pk = self.peek_tok()?;
-            if self.arrows_ok && self.tz.kind(pk) == TT::Arrow {
+            if self.tz.kind(pk) == TT::Arrow {
                 let name = self.sval();
                 let param = self.mk(Data::Symbol { name, kind: SymKind::Funarg, quote: None }, start, start);
                 self.bump()?;
@@ -1835,23 +1875,23 @@ impl<'a> Parser<'a> {
             // token, whose `comments_before` a parenthesis around the function shares.
             let end = self.prev.unwrap_or(start);
             let func = self.restamp(func, start, end);
-            return self.subscripts(func, true);
+            return self.subscripts(func, allow_calls);
         }
         if let Some(node) = async_node {
-            return self.subscripts(node, true);
+            return self.subscripts(node, allow_calls);
         }
         if self.is(TT::Keyword, Some("class")) {
             self.bump()?;
             let cls = self.class_decl(false, false)?;
-            return self.subscripts(cls, true);
+            return self.subscripts(cls, allow_calls);
         }
         if self.is(TT::TemplateHead, None) {
             let t = self.template_string()?;
-            return self.subscripts(t, true);
+            return self.subscripts(t, allow_calls);
         }
         if matches!(self.kind(), TT::Name | TT::Num | TT::BigInt | TT::Str | TT::Regexp | TT::Atom) {
             let node = self.atom_node()?;
-            return self.subscripts(node, true);
+            return self.subscripts(node, allow_calls);
         }
         Err(self.unexpected(self.token))
     }
@@ -1927,7 +1967,11 @@ impl<'a> Parser<'a> {
             let node = self.mk(Data::NewTarget, start, self.prev.unwrap_or(start));
             return self.subscripts(node, allow_calls);
         }
-        let expr = self.expr_atom_no_call()?;
+        let saved = self.arrows_ok;
+        self.arrows_ok = false;
+        let expr = self.expr_atom(false);
+        self.arrows_ok = saved;
+        let expr = expr?;
         let args = if self.is(TT::Punc, Some("(")) {
             self.bump()?;
             self.expr_list(")", true, false)?
@@ -1937,59 +1981,6 @@ impl<'a> Parser<'a> {
         let node = self.mk(Data::Call { expr, args, optional: false, is_new: true }, start, self.prev.unwrap_or(start));
         self.annotate(&node, node.start.as_deref());
         self.subscripts(node, allow_calls)
-    }
-
-    fn expr_atom_no_call(&mut self) -> Result<N, ParseError> {
-        // expr_atom with allow_calls false is only used for `new`. Reuse expr_atom but stop calls
-        // by parsing a restricted atom. Fall back to expr_atom which allows calls; `new foo()` is
-        // `new` + member, and the call parens belong to new. expr_atom's subscripts would consume
-        // the call. So parse without subscripts' calls.
-        self.expr_atom_limited()
-    }
-
-    fn expr_atom_limited(&mut self) -> Result<N, ParseError> {
-        if self.is(TT::Operator, Some("new")) {
-            return self.new_expr(false);
-        }
-        if self.is(TT::Name, Some("import")) && self.peek_is_dot()? {
-            return self.import_meta(false);
-        }
-        let start = self.token;
-        if self.is(TT::Punc, Some("(")) {
-            self.bump()?;
-            let expr = self.expression(true, false)?;
-            self.expect_punc(")")?;
-            return self.subscripts_limited(expr);
-        }
-        if self.is(TT::Punc, Some("[")) {
-            let arr = self.array_lit()?;
-            return self.subscripts_limited(arr);
-        }
-        if self.is(TT::Punc, Some("{")) {
-            let obj = self.object_lit()?;
-            return self.subscripts_limited(obj);
-        }
-        if self.is(TT::Keyword, Some("function")) {
-            self.bump()?;
-            let func = self.function(FuncKind::Expr, false, false, false)?;
-            return self.subscripts_limited(func);
-        }
-        if self.is(TT::Keyword, Some("class")) {
-            self.bump()?;
-            let cls = self.class_decl(false, false)?;
-            return self.subscripts_limited(cls);
-        }
-        if matches!(self.kind(), TT::Name | TT::Num | TT::BigInt | TT::Str | TT::Regexp | TT::Atom | TT::TemplateHead) {
-            let node = if self.is(TT::TemplateHead, None) { self.template_string()? } else { self.atom_node()? };
-            let _ = start;
-            return self.subscripts_limited(node);
-        }
-        Err(self.unexpected(self.token))
-    }
-
-    fn subscripts_limited(&mut self, expr: N) -> Result<N, ParseError> {
-        // `new`'s callee includes member access and tagged templates, not calls.
-        self.subscripts_chain(expr, false, false)
     }
 
     fn subscripts(&mut self, expr: N, allow_calls: bool) -> Result<N, ParseError> {
@@ -2320,12 +2311,24 @@ impl<'a> Parser<'a> {
             let method = accessor.or(Some(MethodKind::Method));
             let key_tok = self.token;
             let key = self.symbol_key(name, is_private)?;
-            let (generator, async_) = if accessor.is_some() { (false, false) } else { (is_generator, is_async) };
-            let (args, body) = self.function_body(true, generator, async_, true)?;
+            let (mut generator, async_) = if accessor.is_some() { (false, false) } else { (is_generator, is_async) };
+            // `create_accessor()` is `function_(AST_Accessor)`, which reads a `*` and a name.
+            let mut fname = None;
+            if accessor.is_some() {
+                if self.is(TT::Operator, Some("*")) {
+                    generator = true;
+                    is_generator = true;
+                    self.bump()?;
+                }
+                if self.is(TT::Name, None) {
+                    fname = Some(self.symbol(SymKind::Lambda)?);
+                }
+            }
+            let (args, body) = self.function_body(true, generator, async_, true, fname.as_ref())?;
             let value = self.mk(
                 Data::Func {
                     kind: if accessor.is_some() { FuncKind::Accessor } else { FuncKind::Expr },
-                    name: None,
+                    name: fname,
                     args,
                     body,
                     async_,
@@ -2341,7 +2344,7 @@ impl<'a> Parser<'a> {
                     value,
                     static_: is_static,
                     private: is_private,
-                    generator: is_generator && accessor.is_none(),
+                    generator: is_generator,
                     async_: is_async && accessor.is_none(),
                 },
                 start,
@@ -2432,7 +2435,7 @@ impl<'a> Parser<'a> {
         }
         self.expect(TT::Arrow, "=>")?;
         let block = self.is(TT::Punc, Some("{"));
-        let (_empty, body) = self.function_body(block, false, async_, false)?;
+        let (_empty, body) = self.function_body(block, false, async_, false, None)?;
         // terser sets end to the statement array's `.end`, which is undefined.
         let mut node = self.mk(
             Data::Func { kind: FuncKind::Arrow, name: None, args, body, async_, generator: false },
@@ -2613,21 +2616,28 @@ impl<'a> Parser<'a> {
         self.prev.unwrap_or(self.token)
     }
 
+    /// terser `_yield_expression`, called after `yield` was read: `start` is the token after it.
     fn yield_expr(&mut self) -> Result<N, ParseError> {
-        let start = self.prev.unwrap_or(self.token);
+        let start = self.token;
         let mut star = false;
-        let expr = if self.can_asi() || (self.is(TT::Punc, None) && matches!(self.tv(), ";" | ")" | "]" | "," | ":")) {
+        let expr = if self.can_asi()
+            || (self.is(TT::Punc, None) && matches!(self.tv(), ";" | ")" | "]" | "," | ":"))
+            || self.is(TT::TemplateCont, None)
+        {
             None
-        } else if self.is(TT::Operator, Some("*")) {
-            star = true;
-            self.bump()?;
-            Some(self.maybe_assign(false)?)
         } else {
+            if self.is(TT::Operator, Some("*")) {
+                star = true;
+                self.bump()?;
+            }
             Some(self.maybe_assign(false)?)
         };
         Ok(self.mk(Data::Yield { expr, star }, start, self.prev.unwrap_or(start)))
     }
 
+    /// terser `template_string`: the token after an expression is taken as the next segment
+    /// whatever it is, and only a `template_end` one closes the string. `${a b}` therefore
+    /// reads `b` as a segment and fails on the token after it.
     fn template_string(&mut self) -> Result<N, ParseError> {
         let start = self.token;
         let mut segments = Vec::new();
@@ -2644,9 +2654,6 @@ impl<'a> Parser<'a> {
             self.bump()?;
             self.handle_regexp()?;
             segments.push(ast::Seg::Expr(self.expression(true, false)?));
-            if !self.is(TT::TemplateCont, None) && !self.is(TT::TemplateHead, None) {
-                return Err(self.unexpected(self.token));
-            }
         }
         Ok(self.mk(Data::Template { segments }, start, self.prev.unwrap_or(start)))
     }
@@ -2669,7 +2676,7 @@ impl<'a> Parser<'a> {
 
     fn import_statement(&mut self) -> Result<N, ParseError> {
         let start = self.prev.unwrap_or(self.token);
-        let imported_name = if self.is(TT::Name, None) { Some(self.symbol(SymKind::Import)?) } else { None };
+        let imported_name = if self.is(TT::Name, None) { Some(self.symbol_name_only(SymKind::Import)?) } else { None };
         if self.is(TT::Punc, Some(",")) {
             self.bump()?;
         }
@@ -2715,7 +2722,7 @@ impl<'a> Parser<'a> {
             let mapped = if self.is(TT::Name, Some("as")) {
                 self.bump()?;
                 if is_import {
-                    Some(self.symbol(SymKind::Import)?)
+                    Some(self.symbol_name_only(SymKind::Import)?)
                 } else {
                     Some(self.symbol_or_string(SymKind::ExportForeign)?)
                 }
@@ -2736,32 +2743,80 @@ impl<'a> Parser<'a> {
         Ok(None)
     }
 
-    fn map_name(&mut self, is_import: bool) -> Result<N, ParseError> {
-        let start = self.token;
-        let quote = self.tz.quote(start);
-        let first = self.symbol_or_string(if is_import { SymKind::ImportForeign } else { SymKind::Export })?;
-        let _ = quote;
-        if self.is(TT::Name, Some("as")) {
-            self.bump()?;
-            let second = self.symbol_or_string(if is_import { SymKind::Import } else { SymKind::ExportForeign })?;
-            let (foreign, name) = if is_import { (first, second) } else { (second, first) };
-            Ok(self.mk(Data::NameMap { foreign, name }, start, self.prev.unwrap_or(start)))
-        } else {
-            let clone = self.clone_symbol(&first, if is_import { SymKind::Import } else { SymKind::ExportForeign });
-            let (foreign, name) = if is_import { (first, clone) } else { (clone, first) };
-            Ok(self.mk(Data::NameMap { foreign, name }, start, self.prev.unwrap_or(start)))
-        }
+    /// `make_symbol(type, quote)` of terser's `map_name`: the symbol is the next property name,
+    /// whatever that is (`{if}`, `{"s"}`, `{1}`, `{this}` are names here).
+    fn make_symbol(&mut self, kind: SymKind, quote: Option<char>, first: bool) -> Result<N, ParseError> {
+        let name = self.as_property_name()?;
+        let prev = self.prev.unwrap_or(self.token);
+        let name = match name {
+            PName::Name { name, .. } => name,
+            PName::Computed(_) => "[object Object]".to_string(),
+            // A `null` name: the print of the first one throws, the second one prints `null`.
+            PName::Star if first => {
+                return Err(ParseError {
+                    name: "TypeError",
+                    message: "Cannot read properties of null (reading 'toString')".into(),
+                    line: 0,
+                    col: 0,
+                    pos: 0,
+                });
+            }
+            PName::Star => "null".to_string(),
+        };
+        Ok(self.mk(Data::Symbol { name, kind, quote }, prev, prev))
     }
 
-    fn clone_symbol(&mut self, node: &N, kind: SymKind) -> N {
+    fn map_name(&mut self, is_import: bool) -> Result<N, ParseError> {
+        let start = self.token;
+        let start_quote = self.tz.quote(start);
+        let foreign_kind = if is_import { SymKind::ImportForeign } else { SymKind::ExportForeign };
+        let kind = if is_import { SymKind::Import } else { SymKind::Export };
+        let first = self.make_symbol(if is_import { foreign_kind } else { kind }, start_quote, true)?;
+        let (foreign, name);
+        if self.is(TT::Name, Some("as")) {
+            self.bump()?;
+            if is_import {
+                name = self.make_symbol(kind, None, false)?;
+                foreign = first;
+            } else {
+                let quote = self.tz.quote(self.token);
+                foreign = self.make_symbol(foreign_kind, quote, false)?;
+                name = first;
+            }
+        } else if is_import {
+            // `new SymbolImport(foreign_name)`: a symbol that has no quote
+            name = self.clone_symbol(&first, kind, false);
+            foreign = first;
+        } else {
+            foreign = self.clone_symbol(&first, foreign_kind, true);
+            name = first;
+        }
+        Ok(self.mk(Data::NameMap { foreign, name }, start, self.prev.unwrap_or(start)))
+    }
+
+    fn clone_symbol(&mut self, node: &N, kind: SymKind, keep_quote: bool) -> N {
         let (name, quote) = match &node.data {
-            Data::Symbol { name, quote, .. } => (name.clone(), *quote),
+            Data::Symbol { name, quote, .. } => (name.clone(), if keep_quote { *quote } else { None }),
             _ => (String::new(), None),
         };
         let start = self.token_index_of(node).unwrap_or(self.token);
         self.mk(Data::Symbol { name, kind, quote }, start, start)
     }
 
+    /// terser `as_symbol(type)` for a symbol that is a plain name (`this` and `super` keep
+    /// their spelling as the name).
+    fn symbol_name_only(&mut self, kind: SymKind) -> Result<N, ParseError> {
+        if self.is(TT::Name, None) && matches!(self.tv(), "this" | "super") {
+            let name = self.sval();
+            let start = self.token;
+            self.verify_symbol(&name, kind, start)?;
+            self.bump()?;
+            return Ok(self.mk(Data::Symbol { name, kind, quote: None }, start, start));
+        }
+        self.symbol(kind)
+    }
+
+    /// terser `as_symbol_or_string(type)`: a name or a string, nothing else (not a keyword).
     fn symbol_or_string(&mut self, kind: SymKind) -> Result<N, ParseError> {
         if self.is(TT::Str, None) {
             let start = self.token;
@@ -2770,24 +2825,13 @@ impl<'a> Parser<'a> {
             self.bump()?;
             return Ok(self.mk(Data::Symbol { name, kind, quote }, start, start));
         }
-        if self.is(TT::Operator, None) && self.tv().chars().all(|c| c.is_ascii_alphabetic()) {
-            let start = self.token;
-            let name = self.sval();
-            self.bump()?;
-            return Ok(self.mk(Data::Symbol { name, kind, quote: None }, start, start));
+        if !self.is(TT::Name, None) {
+            return Err(self.croak("Name or string expected"));
         }
-        if self.is(TT::Keyword, None) || self.is(TT::Name, None) {
-            if self.is(TT::Keyword, None) {
-                let start = self.token;
-                let name = self.sval();
-                self.bump()?;
-                return Ok(self.mk(Data::Symbol { name, kind, quote: None }, start, start));
-            }
-            return self.symbol(kind);
-        }
-        Err(self.croak("Name or string expected"))
+        self.symbol_name_only(kind)
     }
 
+    /// terser `export_statement`, after the `export` keyword.
     fn export_statement(&mut self) -> Result<N, ParseError> {
         let start = self.token;
         let mut is_default = false;
@@ -2839,10 +2883,7 @@ impl<'a> Parser<'a> {
         }
         let node = self.statement(is_default, false, false)?;
         if matches!(node.data, Data::Defs { .. }) && is_default {
-            if let Some(t) = node.start.clone() {
-                return Err(self.unexpected_tok(&t));
-            }
-            return Err(self.unexpected(start));
+            return Err(self.unexpected_node_start(&node, start));
         }
         if matches!(node.data, Data::Defs { .. } | Data::Func { kind: FuncKind::Decl, .. } | Data::Class { stmt: true, .. }) {
             return Ok(self.mk(
@@ -2852,14 +2893,23 @@ impl<'a> Parser<'a> {
             ));
         }
         let value = match &node.data {
+            Data::Class { stmt: false, .. } | Data::Func { kind: FuncKind::Expr, .. } => node.clone(),
             Data::Simple { body } => Rc::clone(body),
-            _ => node.clone(),
+            _ => return Err(self.unexpected_node_start(&node, start)),
         };
         Ok(self.mk(
             Data::Export { is_default, names: None, value: Some(value), definition: None, module_name: None, attributes: None },
             start,
             self.prev.unwrap_or(start),
         ))
+    }
+
+    /// `unexpected(node.start)`.
+    fn unexpected_node_start(&self, node: &N, fallback: usize) -> ParseError {
+        match &node.start {
+            Some(t) => self.unexpected_tok(&t.clone()),
+            None => self.unexpected(fallback),
+        }
     }
 }
 

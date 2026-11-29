@@ -420,7 +420,7 @@ fn js_decimal_literal(s: &str) -> bool {
 
 /// terser `parse_js_number`, on the ASCII string `read_num` makes.
 fn parse_js_number(num: &str, allow_e: bool) -> Option<f64> {
-    if !allow_e && num.to_ascii_lowercase().contains('e') {
+    if !allow_e && num.contains('e') {
         return None;
     }
     if is_hex_literal(num) {
@@ -1408,7 +1408,9 @@ impl<'a> Tokenizer<'a> {
     }
 
     pub fn ch_starts_binding_identifier(&self, ch: Option<&str>, pos: usize) -> bool {
-        let Some(ch) = ch else { return false };
+        // At the end of the input `ch` is null, and `is_identifier_start(null)` tests the string
+        // "null", which starts with an identifier character.
+        let Some(ch) = ch else { return true };
         if ch == "\\" {
             return true;
         }
