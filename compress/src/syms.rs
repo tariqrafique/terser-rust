@@ -297,6 +297,8 @@ pub struct SymTable {
     copied: Cell<bool>,
     /// `record_free` only, per scope: 1 for a non-arrow function, 2 for strict code.
     scope_bits: Vec<u8>,
+    /// For each scope id: a function that is not an arrow (it defines `arguments`).
+    scope_lambda: Vec<bool>,
     /// A call whose callee is not a name, a property access or another call: the only calls
     /// that are, or can become by dropping an assignment, a call of a function expression.
     pub odd_callee: bool,
@@ -764,6 +766,7 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
         use_kept: false,
         copied: Cell::new(false),
         scope_bits: Vec::new(),
+        scope_lambda: Vec::new(),
         class_scopes: HashSet::new(),
         copied_decls: RefCell::new(ast::IdSet::default()),
         fresh_refs: RefCell::new(ast::IdMap::default()),
@@ -805,6 +808,7 @@ pub fn bind_strict(root: &N, strict: bool) -> SymTable {
     table.scope_pinned = scopes.iter().map(|s| s.pinned).collect();
     table.scope_loopish = scopes.iter().map(|s| s.loopish).collect();
     table.scope_uses_arguments = scopes.iter().map(|s| s.uses_arguments).collect();
+    table.scope_lambda = scopes.iter().map(|s| s.lambda).collect();
     table
 }
 
@@ -1688,6 +1692,12 @@ pub fn ptr(n: &N) -> usize {
 /// Index function and class `fixed` values so `retarget_fixed` can follow a compressed node.
 /// terser mutates those nodes in place; `fixed()` then sees the optimized tree.
 impl SymTable {
+    /// Whether scope `s` is a function that is not an arrow: it defines `arguments`. An arrow
+    /// made from a method keeps the method's scope (`make_node(AST_Arrow, fn, fn)`).
+    pub(crate) fn scope_defines_arguments(&self, s: usize) -> bool {
+        self.scope_lambda.get(s).copied().unwrap_or(false)
+    }
+
     /// The definition a symbol node refers to, through copies.
     /// terser `hoist_properties` `def_variable(new_var)`: a new name in the
     /// scope of the object it came from. `fixed` stays unset until the next

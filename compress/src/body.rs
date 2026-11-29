@@ -438,7 +438,12 @@ fn visible_names(cx: &Cx, skip_self: bool) -> Option<crate::names::Names> {
     // Every function but an arrow defines `arguments` (`AST_Lambda.init_scope_vars`), whether
     // or not it reads it: `find_variable("arguments")` finds that one, not the `arguments` of
     // a function in the value being moved.
-    if chain.iter().any(|p| matches!(p.data, Data::Func { kind, .. } if !matches!(kind, FuncKind::Arrow))) {
+    let defines_arguments = |p: &N| match (&p.data, table.scope_of(p)) {
+        (Data::Func { .. }, Some(s)) => table.scope_defines_arguments(s),
+        (Data::Func { kind, .. }, None) => !matches!(kind, FuncKind::Arrow),
+        _ => false,
+    };
+    if chain.iter().any(defines_arguments) {
         out.push_set(std::iter::once("arguments".to_string()).collect());
     }
     Some(out)

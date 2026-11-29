@@ -249,4 +249,5 @@ r IMP7-import-defer-call-error 'x=import.defer("a")' "$RT"
 r TS1-typescript-type-alias-error 'type X = number;let y = 1' "$RT"
 r TS2-typescript-interface-error 'interface A { b: string }' "$RT"
 r TS3-experimental-typescript-option 'let a = 1' '{"compress":false,"mangle":false,"parse":{"experimental_typescript":true}}'
+r D5h-method-made-an-arrow-keeps-the-methods-arguments 'var o = { m(a, x = 1) { a = (function() { return arguments[0] }) ?? typeof a; if (a) { c = 1 } else { g(a) } return [x, c] } }; g(o)'
 echo "$same same, $diff differ"
