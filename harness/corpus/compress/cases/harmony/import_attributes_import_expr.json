@@ -5,9 +5,9 @@
   "name": "import_attributes_import_expr",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 335,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 321,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        import(\"hello\", { key: \"value\" })\n    ",
   "input_kind": "block",

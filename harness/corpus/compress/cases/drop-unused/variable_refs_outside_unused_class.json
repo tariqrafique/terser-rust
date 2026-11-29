@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/drop-unused.js",
     "line": 2975,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var symbols = id({ prop: 'method' })\n        var input = id({ prop: class {} })\n        var staticProp = id({ prop: 'foo' })\n\n        class unused extends input.prop {\n            static prop = staticProp.prop;\n\n            [symbols.prop]() {\n                console.log('PASS')\n            }\n        }\n\n        console.log(\"PASS\")  // Basically, don't crash\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/object.js",
     "line": 488,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var foo = {\n            \"\\x00\\x01\": \"foo\",\n            get \"\\x00\\x01\"() {\n                return \"bar\";\n            },\n            set \"\\x00\\x01\"(foo) {\n                save(foo);\n            },\n            *\"\\x00\\x01\"() {\n                return \"foobar\";\n            }\n        }\n        class bar {\n            get \"\\x00\\x01\"() {\n                return \"bar\"\n            }\n            set \"\\x00\\x01\"(foo) {\n                save(foo);\n            }\n            *\"\\x00\\x01\"() {\n                return \"foobar\";\n            }\n        }\n    ",
   "input_kind": "block",

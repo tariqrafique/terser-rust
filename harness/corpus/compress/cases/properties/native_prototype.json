@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/properties.js",
     "line": 606,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        Array.prototype.splice.apply(a, [1, 2, b, c]);\n        Function.prototype.call.apply(console.log, console, [ \"foo\" ]);\n        Number.prototype.toFixed.call(Math.PI, 2);\n        Object.prototype.hasOwnProperty.call(d, \"foo\");\n        RegExp.prototype.test.call(/foo/, \"bar\");\n        String.prototype.indexOf.call(e, \"bar\");\n    ",
   "input_kind": "block",

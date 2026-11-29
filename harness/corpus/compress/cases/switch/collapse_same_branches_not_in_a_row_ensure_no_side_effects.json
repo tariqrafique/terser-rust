@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/switch.js",
     "line": 2566,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        let i = 1;\n        switch (id(2)) {\n            case 1:\n                console.log(1);\n                break;\n            case 2:\n                console.log(2);\n                break;\n            case ++i:\n                console.log(1);\n                break;\n        }\n    ",
   "input_kind": "block",

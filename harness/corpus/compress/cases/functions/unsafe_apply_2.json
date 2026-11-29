@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/functions.js",
     "line": 989,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function foo() {\n            console.log(a, b);\n        }\n        var bar = function(a, b) {\n            console.log(this, a, b);\n        }\n        (function() {\n            foo.apply(\"foo\", [ \"bar\" ]);\n            bar.apply(\"foo\", [ \"bar\" ]);\n        })();\n    ",
   "input_kind": "block",

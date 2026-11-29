@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/functions.js",
     "line": 1749,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        (function () {\n            var outputs = [\n                { type: 0, target: null, eventName: \"ngSubmit\", propName: null },\n                { type: 0, target: null, eventName: \"submit\", propName: null },\n                { type: 0, target: null, eventName: \"reset\", propName: null },\n            ];\n            function listenToElementOutputs(outputs) {\n                var handlers = [];\n                for (var i = 0; i < outputs.length; i++) {\n                    var output = outputs[i];\n                    var handleEventClosure = renderEventHandlerClosure(output.eventName);\n                    handlers.push(handleEventClosure)\n                }\n                var target, name;\n                return handlers;\n            }\n            function renderEventHandlerClosure(eventName) {\n                return function () {\n                    return console.log(eventName);\n                };\n            }\n            listenToElementOutputs(outputs).forEach(function (handler) {\n                return handler()\n            });\n        })();\n    ",
   "input_kind": "block",

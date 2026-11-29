@@ -5,9 +5,9 @@
   "name": "object_literal_method_using_arguments",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 1496,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 1394,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        console.log(({\n            m() {\n                return arguments[0];\n            }\n        }).m(\"PASS\"));\n    ",
   "input_kind": "block",

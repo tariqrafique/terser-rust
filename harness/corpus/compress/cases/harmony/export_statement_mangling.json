@@ -5,9 +5,9 @@
   "name": "export_statement_mangling",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 463,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 371,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        export var foo = 6;\n        export function bar() { }\n        export class Baz { }\n        bar(foo, Baz)\n    ",
   "input_kind": "block",

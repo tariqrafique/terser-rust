@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/dead-code.js",
     "line": 140,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        \"use strict\";\n        while (!(foo || (x + \"0\"))) {\n            console.log(\"unreachable\");\n            var foo;\n        }\n        for (var x = 10, y; x && (y || x) && (!typeof x); ++x) {\n            asdf();\n            foo();\n            var moo;\n        }\n        bar();\n    ",
   "input_kind": "block",

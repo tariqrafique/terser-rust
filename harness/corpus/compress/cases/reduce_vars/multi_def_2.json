@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 745,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f(){\n            if (code == 16)\n                var bitsLength = 2, bitsOffset = 3, what = len;\n            else if (code == 17)\n                var bitsLength = 3, bitsOffset = 3, what = (len = 0);\n            else if (code == 18)\n                var bitsLength = 7, bitsOffset = 11, what = (len = 0);\n            var repeatLength = this.getBits(bitsLength) + bitsOffset;\n        }\n    ",
   "input_kind": "block",

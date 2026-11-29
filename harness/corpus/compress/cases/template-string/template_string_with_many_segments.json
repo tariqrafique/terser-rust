@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/template-string.js",
     "line": 148,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var foo = `Hello ${guest()}, welcome to ${location()}${\".\"}`;\n        var bar = `${1}${2}${3}${4}${5}${6}${7}${8}${9}${0}`;\n        var baz = `${foobar()}${foobar()}${foobar()}${foobar()}`;\n        var buzz = `${1}${foobar()}${2}${foobar()}${3}${foobar()}`;\n    ",
   "input_kind": "block",

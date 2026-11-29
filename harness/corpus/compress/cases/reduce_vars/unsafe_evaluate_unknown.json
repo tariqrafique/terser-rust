@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 324,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        console.log(function(){ var o={p:1}; console.log(o.not_present); return o.p; }());\n        console.log(function(){ var o={p:2}; console.log(o.prototype); return o.p; }());\n        console.log(function(){ var o={p:3}; console.log(o.hasOwnProperty); return o.p; }());\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/expression.js",
     "line": 33,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var g = (-7) ** (0.5);\n        var h = 2324334 ** 34343443;\n        var i = (-2324334) ** 34343443;\n        var j = 2 ** (-3);\n        var k = 2.0 ** -3;\n        var l = 2.0 ** (5 - 7);\n    ",
   "input_kind": "block",

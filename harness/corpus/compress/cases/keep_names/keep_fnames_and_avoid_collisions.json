@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/keep_names.js",
     "line": 163,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        global.t = 'ttttttttttttttttttttt';\n        (function testBug() {\n            var param1 = 'PASS'\n            return () => {\n                console.log(param1)\n                var t = function () {};\n                return t;\n            };\n        })()()\n    ",
   "input_kind": "block",

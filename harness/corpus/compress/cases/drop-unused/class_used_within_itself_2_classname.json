@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/drop-unused.js",
     "line": 3934,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        globalThis.useThis = function(obj) {\n            obj.prototype.method()\n        }\n\n        const List = ['P', 'A', 'S', 'S'];\n        class Class {\n            method(t) {\n                List.forEach(letter => console.log(letter));\n            }\n            static prop = useThis(Class);\n        }\n    ",
   "input_kind": "block",

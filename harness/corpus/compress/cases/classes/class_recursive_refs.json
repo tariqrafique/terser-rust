@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/classes.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        class a {\n          set() {\n            class b {\n              set [b] (c) {}\n            }\n          }\n        }\n\n        class b {\n            constructor() {\n                b();\n            }\n        }\n\n        class c {\n            [c] = 42;\n        }\n\n        class d {\n            dee = d;\n        }\n\n        class e {\n            static eee = e;\n        }\n    ",
   "input_kind": "block",

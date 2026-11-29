@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/class-properties.js",
     "line": 473,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        class A {\n            #p;\n            constructor(p) {\n                this.#p = p;\n            }\n            isA (input) {\n                console.log(#p in this && \"PASS\");\n                console.log(input.#p);\n            }\n        }\n        new A(\"FAIL\").isA(new A(\"PASS\"))\n    ",
   "input_kind": "block",

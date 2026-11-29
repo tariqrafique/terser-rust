@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/properties.js",
     "line": 2425,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\";\n        \"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\";\n        \"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\";\n        const prop = Symbol(\"foo\");\n        const obj = {\n            [prop]: \"bar\",\n            \"baz\": 1,\n            qux: 2,\n            [3 + 4]: \"seven\",\n            0: \"zero\",\n            1: \"one\",\n            null: \"Null\",\n            undefined: \"Undefined\",\n            Infinity: \"infinity\",\n            NaN: \"nan\",\n            void: \"Void\",\n        }\n        console.log(obj[prop], obj[\"baz\"], obj.qux, obj[7], obj[0], obj[1+0],\n            obj[null], obj[undefined], obj[1/0], obj[NaN], obj.void);\n        console.log(obj.null, obj.undefined, obj.Infinity, obj.NaN);\n    ",
   "input_kind": "block",

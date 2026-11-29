@@ -5,9 +5,9 @@
   "name": "module_enabled",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 1980,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 1878,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        let apple = 10, b = 20;\n        console.log(apple++, b, apple++);\n        export { apple };\n    ",
   "input_kind": "block",

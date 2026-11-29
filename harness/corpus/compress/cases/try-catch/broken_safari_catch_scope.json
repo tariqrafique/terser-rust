@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/try-catch.js",
     "line": 14,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        \"AAAAAAAA\";\n        \"BBBBBBB\";\n        new class {\n            f(x) {\n                try {\n                    throw {\n                        m: \"PASS\"\n                    };\n                } catch ({m: s}) {\n                    console.log(s);\n                }\n            }\n        }().f();\n    ",
   "input_kind": "block",

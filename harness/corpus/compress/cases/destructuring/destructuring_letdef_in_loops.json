@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/destructuring.js",
     "line": 86,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        for (let [x,y] in pairs);\n        for (let [a] = 0;;);\n        for (let {c} of cees);\n    ",
   "input_kind": "block",

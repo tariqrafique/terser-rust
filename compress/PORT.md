@@ -1,6 +1,6 @@
 # Compress port
 
-Terser 5.51.4. Byte-exact output first. Board: `git rev-parse HEAD` (12) + `-` + corpus sha (12).
+Terser 5.46.2 (retargeted from 5.51.4; the history below was written against 5.51.4). Byte-exact output first. Board: `git rev-parse HEAD` (12) + `-` + corpus sha (12).
 
 | Terser | Rust | State |
 | --- | --- | --- |
@@ -39,7 +39,7 @@ Terser 5.51.4. Byte-exact output first. Board: `git rev-parse HEAD` (12) + `-` +
 
 `assign_as_unused` does not apply to `let`/`const`. A non-strict `arguments` use marks every parameter in use. `let`/`const` are bound before refs in the block. Function passes rewrite inside nested blocks so a `var` assign there is still this function's.
 
-Goal: the full terser 5.51.4 port. Every set on the board matches byte for byte: `default`, `fixture`, `lwc`, `lwc-rollup`, and `bundles`. There is no intermediate stop point.
+Goal: the full terser 5.46.2 port. Every set on the board matches byte for byte: `default`, `fixture`, `lwc`, `lwc-rollup`, and `bundles`. There is no intermediate stop point.
 
 Out of scope: the `acorn` path (terser's `--parse acorn` / `spidermonkey` input and `AST_Node.from_mozilla_ast` / `to_mozilla_ast`). Fixture cases that only differ through it are not targets.
 

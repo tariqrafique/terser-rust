@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/destructuring.js",
     "line": 122,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function a() {\n            var unused = \"foo\";\n            var a = [1];\n            var [b] = a;\n            f(b);\n        }\n        function b() {\n            var unused = \"foo\";\n            var a = {b: 1};\n            var {b} = a;\n            f(b);\n        }\n        function c() {\n            var unused = \"foo\";\n            var a = [[1]];\n            var [[b]] = a;\n            f(b);\n        }\n        function d() {\n            var unused = \"foo\";\n            var a = {b: {b:1}};\n            var {b:{b}} = a;\n            f(b);\n        }\n        function e() {\n            var unused = \"foo\";\n            var a = [1, 2, 3, 4, 5];\n            var x = [[1, 2, 3]];\n            var y = {h: 1};\n            var [b, ...c] = a;\n            var [...[e, f]] = x;\n            var [...{g: h}] = y;\n            f(b, c, e, f, g);\n        }\n    ",
   "input_kind": "block",

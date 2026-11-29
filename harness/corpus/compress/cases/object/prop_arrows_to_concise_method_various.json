@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/object.js",
     "line": 735,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        ({\n            null: (x, y) => { x(y); },\n            123: (x, y) => { x(y); },\n            \"A B\": (x, y) => { x(y); },\n            p1: (x, y) => { x(y); },\n            p3: async (x, y) => { await x(y); },\n            [c1]: (x, y) => { x(y); },\n            [c3]: async (x, y) => { await x(y); },\n        });\n    ",
   "input_kind": "block",

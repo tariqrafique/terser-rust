@@ -1,5 +1,6 @@
 // node tools/reduce.mjs <file> <optionsJSON> DIFF DIFF : greedy removal of top-level statements while terser and the release `try` still differ.
 // Caveat: removing a declaration turns its name into an undeclared global, which can create a different diff.
+import "./oracle-check.mjs";
 import { minify } from "../oracle/node_modules/terser/main.js";
 import { parse } from "../oracle/node_modules/terser/lib/parse.js";
 import "../oracle/node_modules/terser/lib/output.js";

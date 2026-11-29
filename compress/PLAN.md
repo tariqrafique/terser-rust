@@ -2,9 +2,9 @@
 
 The working plan for the compressor port. Update it at every commit that changes the plan or finishes a step. `PORT.md` is the history; this file is what happens next.
 
-Goal: byte-exact terser 5.51.4 output, the lwc-rollup options first. The acorn/ESTree path is out of scope.
+Goal: byte-exact terser 5.46.2 output, the lwc-rollup options first. (The target was 5.51.4 until the retarget; `GAPS.md` lists the commits between the tags.) The acorn/ESTree path is out of scope.
 
-## Status (2026-11-28)
+## Status (2026-11-28, measured against terser 5.51.4 before the retarget to 5.46.2; run the board for the current state)
 
 - Every compress board set is 100%: default, fixture (each terser test with its own options), mangle and roundtrip, each compress 2671/2671, lwc 339/339, bundles 3/3.
 - lwc-rollup: all 779 inputs match terser byte for byte (`tools/rollup-check.py 100000000`, mangling on).

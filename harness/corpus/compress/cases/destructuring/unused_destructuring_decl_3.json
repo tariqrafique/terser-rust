@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/destructuring.js",
     "line": 862,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        const { a, b: c, d = new Object(1) } = { b: 7 };\n        let { e, f: g, h = new Object(2) } = { e: 8 };\n        var { w, x: y, z = new Object(3) } = { w: 4, x: 5, y: 6 };\n        console.log(c, e, z + 0);\n    ",
   "input_kind": "block",

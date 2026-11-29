@@ -5,9 +5,9 @@
   "name": "issue_2874_3",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 1888,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 1786,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f() {\n            return x + y;\n        }\n        let x, y;\n        let a = (z) => {\n            x = \"A\";\n            y = z;\n            console.log(f());\n        }\n        a(1);\n        a(2);\n    ",
   "input_kind": "block",

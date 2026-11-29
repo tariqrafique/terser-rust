@@ -1,4 +1,4 @@
-// Run terser 5.51.4 on every corpus input and write harness/expected.
+// Run terser 5.46.2 on every corpus input and write harness/expected.
 // Two runs must produce identical files. Node stays on this side of the port.
 
 import { createHash } from "crypto";
@@ -15,8 +15,8 @@ const terserMain = pathToFileURL(path.join(root, "oracle/node_modules/terser/mai
 const expectedRoot = path.join(here, "expected");
 
 const version = JSON.parse(fs.readFileSync(terserPkg, "utf8")).version;
-if (version !== "5.51.4") {
-    throw new Error("oracle terser is " + version + ", expected 5.51.4");
+if (version !== "5.46.2") {
+    throw new Error("oracle terser is " + version + ", expected 5.46.2");
 }
 const { minify } = await import(terserMain);
 
@@ -92,7 +92,7 @@ function writeExpected(id, corpus, input, sets) {
         schema: 1,
         id,
         corpus,
-        terser: "5.51.4",
+        terser: "5.46.2",
         input_sha256: sha256(Buffer.from(input, "utf8")),
         sets,
     };

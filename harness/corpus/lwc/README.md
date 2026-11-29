@@ -10,7 +10,7 @@ Compiled JavaScript for every component discovered in two pinned sources. `node 
 | `lbc-recipes` | https://github.com/salesforce/base-components-recipes.git `9c5f95d4e0cd5434a2b8373405e4f6c7657c88e8` |
 | LWC | https://github.com/salesforce/lwc `b9e8007f9810edb59596536b596f80ca6c0d3fab` (`@lwc/compiler` 9.5.3) |
 | Compiler build | npm `@lwc/compiler@9.5.3` (sha1 `01b6a2021c612c5f6a900092a70e7707ff5695e9`). Not a monorepo `yarn` build. |
-| terser | 5.51.4 |
+| terser | 5.46.2 |
 
 `packages/@lwc` at `b9e8007` differs from the published 9.5.3 gitHead `f07d63b2b1c71e689fabc614b228a2102d8e9914` only in perf-benchmark files (one commit, `chore(perf): remove engine-server from perf benchmarks`). The compiler sources are the same, so the registry tarball is that commit's compiler. Yarn 1.22.22 is what the monorepo expects; it was not used.
 

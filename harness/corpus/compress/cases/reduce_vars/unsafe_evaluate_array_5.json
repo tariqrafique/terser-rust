@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 612,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var arr = [\n            1,\n            2,\n            function() {\n                return ++this[0];\n            },\n        ];\n        console.log(arr[0], arr[1], arr[2](), arr[0]);\n    ",
   "input_kind": "block",

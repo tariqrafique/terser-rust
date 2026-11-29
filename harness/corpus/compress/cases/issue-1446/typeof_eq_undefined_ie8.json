@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/issue-1446.js",
     "line": 24,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a = typeof b != \"undefined\";\n        b = typeof a != \"undefined\";\n        var c = typeof d.e !== \"undefined\";\n        var f = \"undefined\" === typeof g;\n        g = \"undefined\" === typeof f;\n        var h = \"undefined\" == typeof i.j;\n    ",
   "input_kind": "block",

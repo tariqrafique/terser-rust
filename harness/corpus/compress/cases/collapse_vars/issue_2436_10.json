@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 4228,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var o = {\n            a: 1,\n            b: 2,\n        };\n        function f(n) {\n            o = { b: 3 };\n            return n;\n        }\n        console.log(function(c) {\n            return [\n                c.a,\n                f(c.b),\n                c.b,\n            ];\n        }(o).join(\" \"));\n    ",
   "input_kind": "block",

@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/block-scope.js",
     "line": 149,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var fn = function(code) {\n            switch (code) {\n                case 1:\n                    let apple = code + 1;\n                    let dog = code + 4;\n                    console.log(apple, dog);\n                    break;\n                case 2:\n                    let banana = code + 2;\n                    console.log(banana);\n                    break;\n                default:\n                    let cat = code + 3;\n                    console.log(cat);\n            }\n        };\n        fn(1);\n        fn(2);\n        fn(3);\n    ",
   "input_kind": "block",

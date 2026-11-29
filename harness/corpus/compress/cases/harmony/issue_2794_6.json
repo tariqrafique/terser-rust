@@ -5,9 +5,9 @@
   "name": "issue_2794_6",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 1756,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 1654,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        // TODO (or not): have parser flag invalid for-of expression.\n        // Consider it an uglify extension in the meantime.\n        for (let e of [1,2], [3,4,5]) {\n            console.log(e);\n        }\n    ",
   "input_kind": "block",

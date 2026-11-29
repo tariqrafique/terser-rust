@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/inline.js",
     "line": 96,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        class X extends (console.log(\"PASS 1\"), null) {\n            static [(console.log(\"PASS 2\"), 'prop')] = \"PASS 4\"\n        }\n\n        console.log(\"PASS 3\")\n\n        console.log(X.prop)\n    ",
   "input_kind": "block",

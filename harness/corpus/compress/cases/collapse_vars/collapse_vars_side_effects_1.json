@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f1() {\n            var e = 7;\n            var s = \"abcdef\";\n            var i = 2;\n            var log = console.log.bind(console);\n            var x = s.charAt(i++);\n            var y = s.charAt(i++);\n            var z = s.charAt(i++);\n            log(x, y, z, e);\n        }\n        function f2() {\n            var e = 7;\n            var log = console.log.bind(console);\n            var s = \"abcdef\";\n            var i = 2;\n            var x = s.charAt(i++);\n            var y = s.charAt(i++);\n            var z = s.charAt(i++);\n            log(x, i, y, z, e);\n        }\n        function f3() {\n            var e = 7;\n            var s = \"abcdef\";\n            var i = 2;\n            var log = console.log.bind(console);\n            var x = s.charAt(i++);\n            var y = s.charAt(i++);\n            var z = s.charAt(i++);\n            log(x, z, y, e);\n        }\n        function f4() {\n            var log = console.log.bind(console),\n                i = 10,\n                x = i += 2,\n                y = i += 3,\n                z = i += 4;\n            log(x, z, y, i);\n        }\n        f1(), f2(), f3(), f4();\n    ",
   "input_kind": "block",

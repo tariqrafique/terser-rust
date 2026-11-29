@@ -5,9 +5,9 @@
   "name": "import_statement_mangling",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 441,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 349,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        import Foo from \"foo\";\n        import Bar, {Food} from \"lel\";\n        import {What as Whatever} from \"lel\";\n        Foo();\n        Bar();\n        Food();\n        Whatever();\n    ",
   "input_kind": "block",

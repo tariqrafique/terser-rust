@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/mangleprops-strict.js",
     "line": 188,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        let quoted_obj = {\n            ['_obj_prop']: 'bar',\n            ['_obj_method']() {},\n            get ['_obj_getter']() {},\n        };\n        let quoted_static_class = class {\n            static ['_static_prop'] = 'bar';\n            static ['_static_method']() {}\n            static get ['_static_getter']() {}\n        };\n        let quoted_instance_class = class {\n            ['_instance_prop'] = 'bar';\n            ['_instance_method']() {}\n            get ['_instance_getter']() {}\n        };\n        global['_sub'];\n        global?.['_optional_sub'];\n        global?.deep['_deep_optional_sub'];\n        let { ['_destructure']: quoted_destructure } = global;\n\n        let obj = {\n            _obj_prop: 'bar',\n            _obj_method() {},\n            get _obj_getter() {},\n        };\n        let static_class = class {\n            static _static_prop = 'bar';\n            static _static_method() {}\n            static get _static_getter() {}\n        };\n        let instance_class = class {\n            _instance_prop = 'bar';\n            _instance_method() {}\n            get _instance_getter() {}\n        };\n        global._sub;\n        global?._optional_sub;\n        global?.deep._deep_optional_sub;\n        let { _destructure: destructure } = global;\n    ",
   "input_kind": "block",

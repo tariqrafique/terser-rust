@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 1842,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function x() {\n            console.log(\"x\");\n        }\n        function y() {\n            console.log(\"y\");\n        }\n        function z() {\n            console.log(\"z\");\n        }\n        (function(a, b, c) {\n            function y() {\n                console.log(\"FAIL\");\n            }\n            return y + b();\n        })(x(), function() {\n            return y();\n        }, z());\n    ",
   "input_kind": "block",

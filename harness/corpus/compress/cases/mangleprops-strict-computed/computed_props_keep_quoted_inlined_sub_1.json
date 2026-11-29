@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/mangleprops-strict-computed.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        let prop = '_foo';\n        let o = {\n            [prop]: 'bar'\n        };\n        console.log(o[id('_foo')]);\n    ",
   "input_kind": "block",

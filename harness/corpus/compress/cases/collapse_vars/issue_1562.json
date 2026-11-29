@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 1807,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var v = 1, B = 2;\n        for (v in objs) f(B);\n\n        var x = 3, C = 10;\n        while(x + 2) bar(C);\n\n        var y = 4, D = 20;\n        do bar(D); while(y + 2);\n\n        var z = 5, E = 30;\n        for (; f(z + 2) ;) bar(E);\n    ",
   "input_kind": "block",

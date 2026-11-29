@@ -5,9 +5,9 @@
   "name": "issue_2028",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 760,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 658,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a = {};\n        (function(x) {\n            x.X = function() {\n                return X;\n            };\n            class X {\n                static hello() {\n                    console.log(\"hello\");\n                }\n            }\n        }(a));\n        a.X().hello();\n    ",
   "input_kind": "block",

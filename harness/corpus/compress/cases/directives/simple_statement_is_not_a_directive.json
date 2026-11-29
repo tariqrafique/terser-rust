@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/directives.js",
     "line": 15,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        \"use strict\"\n            .split(\" \")\n            .forEach(function(s) {\n                console.log(s);\n            });\n        console.log(!this); // is strict mode?\n        (function() {\n            \"directive\"\n            \"\"\n            \"use strict\"\n            \"hello world\"\n                .split(\" \")\n                .forEach(function(s) {\n                    console.log(s);\n                });\n            console.log(!this); // is strict mode?\n        })();\n    ",
   "input_kind": "block",

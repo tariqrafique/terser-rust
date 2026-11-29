@@ -5,9 +5,9 @@
   "name": "class_extends",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 710,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 608,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f() {\n            class foo extends bar {}\n            class pro extends some.prop {}\n            class arr extends stuff[1 - 1] {}\n            class bin extends (a || b) {}\n            class seq extends (a, b) {}\n            class ter extends (a ? b : c) {}\n            class uni extends (!0) {}\n        }\n    ",
   "input_kind": "block",

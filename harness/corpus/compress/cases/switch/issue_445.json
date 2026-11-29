@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/switch.js",
     "line": 2378,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        const leak = () => {}\n\n        function scan() {\n            let len = leak();\n            let ch = 0;\n            switch (ch = 123) {\n                case \"never-reached\":\n                    const ch = leak();\n                    leak(ch);\n            }\n            return len === 123 ? \"FAIL\" : \"PASS\";\n        }\n\n        console.log(scan());\n    ",
   "input_kind": "block",

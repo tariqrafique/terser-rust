@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 170,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        define([\"require\", \"exports\", 'handlebars'], function (require, exports, hb) {\n            var win = window;\n            var _hb = win.Handlebars = hb;\n            return _hb;\n        });\n        def(function (hb) {\n            var win = window;\n            var prop = 'Handlebars';\n            var _hb = win[prop] = hb;\n            return _hb;\n        });\n        def(function (hb) {\n            var prop = 'Handlebars';\n            var win = window;\n            var _hb = win[prop] = hb;\n            return _hb;\n        });\n        def(function (hb) {\n            var prop = 'Handlebars';\n            var win = g();\n            var _hb = win[prop] = hb;\n            return _hb;\n        });\n        def(function (hb) {\n            var prop = g1();\n            var win = g2();\n            var _hb = win[prop] = hb;\n            return _hb;\n        });\n        def(function (hb) {\n            var win = g2();\n            var prop = g1();\n            var _hb = win[prop] = hb;\n            return _hb;\n        });\n    ",
   "input_kind": "block",

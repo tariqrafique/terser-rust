@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/template-string.js",
     "line": 82,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var foo = `This is ${undefined}`;\n        var bar = `This is ${NaN}`;\n        var baz = `This is ${null}`;\n        var foofoo = `This is ${Infinity}`;\n        var foobar = \"This is ${1/0}\";\n        var foobaz = 'This is ${1/0}';\n        var barfoo = \"This is ${NaN}\";\n        var bazfoo = \"This is ${null}\";\n        var bazbaz = `This is ${1/0}`;\n        var barbar = `This is ${0/0}`;\n        var barbar = \"This is ${0/0}\";\n        var barber = 'This is ${0/0}';\n\n        var a = `${4**11}`; // 8 in template vs 7 chars - 4194304\n        var b = `${4**12}`; // 8 in template vs 8 chars - 16777216\n        var c = `${4**14}`; // 8 in template vs 9 chars - 268435456\n    ",
   "input_kind": "block",

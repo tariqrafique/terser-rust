@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 6076,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f() {\n            var a = [0x5e, 0xad, 0xbe, 0xef];\n            var b = 0;\n            b |= a[0];\n            b <<= 8;\n            b |= a[1];\n            b <<= 8;\n            b |= a[2];\n            b <<= 8;\n            b |= a[3];\n            return b;\n        }\n        console.log(f().toString(16));\n    ",
   "input_kind": "block",

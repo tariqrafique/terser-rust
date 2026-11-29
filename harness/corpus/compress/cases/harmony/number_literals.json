@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/harmony.js",
     "line": 192,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        0b1001;\n        0B1001;\n        0o11;\n        0O11;\n    ",
   "input_kind": "block",

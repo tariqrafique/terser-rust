@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/reduce_vars.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var A = 1;\n        (function f0() {\n            var a = 2;\n            console.log(a - 5);\n            console.log(A - 5);\n        })();\n        (function f1() {\n            var a = 2;\n            console.log(a - 5);\n            eval(\"console.log(a);\");\n        })();\n        (function f2(eval) {\n            var a = 2;\n            console.log(a - 5);\n            eval(\"console.log(a);\");\n        })(eval);\n        (function f3() {\n            var b = typeof C !== \"undefined\";\n            var c = 4;\n            if (b) {\n                return 'yes';\n            } else {\n                return 'no';\n            }\n        })();\n        console.log(A + 1);\n    ",
   "input_kind": "block",

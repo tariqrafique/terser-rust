@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/properties.js",
     "line": 1076,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var f = {\n            123: function(){ console.log(\"123\") },\n            foo: function(){ console.log(\"foo\") },\n            bar() { console.log(\"bar\") },\n            Baz: function(){ console.log(\"baz\") },\n            BOO: function(){ console.log(\"boo\") },\n            null: function(){ console.log(\"null\") },\n            undefined: function(){ console.log(\"undefined\") },\n        };\n        f[123]();\n        new f.foo();\n        f.bar();\n        f.Baz();\n        f.BOO();\n        new f.null();\n        new f.undefined();\n    ",
   "input_kind": "block",

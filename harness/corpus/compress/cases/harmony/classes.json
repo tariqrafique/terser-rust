@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/harmony.js",
     "line": 28,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        class SomeClass {\n            constructor() {\n            };\n            foo() {};\n        };\n        class NoSemi {\n            constructor(...args) {\n            }\n            foo() {}\n        };\n        class ChildClass extends SomeClass {};\n        var asExpression = class AsExpression {};\n        var nameless = class {};\n    ",
   "input_kind": "block",

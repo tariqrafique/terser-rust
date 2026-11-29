@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/collapse_vars.js",
     "line": 808,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f0(x) { var i = ++x; return x += i; }\n        function f1(x) { var a = (x -= 3); return x += a; }\n        function f2(x) { var z = x, a = ++z; return z += a; }\n        function f3(x) { var a = (x -= 3), b = x + a; return b; }\n        function f4(x) { var a = (x -= 3); return x + a; }\n        function f5(x) { var w = e1(), v = e2(), c = v = --x, b = w = x; return b - c; }\n        function f6(x) { var w = e1(), v = e2(), c = v = --x, b = w = x; return c - b; }\n        function f7(x) { var w = e1(), v = e2(), c = v - x, b = w = x; return b - c; }\n        function f8(x) { var w = e1(), v = e2(), b = w = x, c = v - x; return b - c; }\n        function f9(x) { var w = e1(), v = e2(), b = w = x, c = v - x; return c - b; }\n    ",
   "input_kind": "block",

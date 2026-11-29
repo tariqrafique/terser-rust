@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/drop-unused.js",
     "line": 4044,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        let List = [1];\n        let c;\n        globalThis.n = t => new t(1);\n        (e = [\n            ((r = 'x-button'),\n            (t, e) => {\n                let { addInitializer: n } = e;\n                return n(function () {\n                    customElements.define(r, this);\n                });\n            }),\n        ]),\n            new (class {\n                static #t = (() => {\n                    class r {\n                        static #t = (c = n(r, [], e));\n                        constructor(t) {\n                            this.ok = List.includes(t);\n                            if (this.ok) {\n                                console.log(\"PASS\");\n                            }\n                        }\n                    }\n                })();\n                x = 1;\n                constructor() { }\n            })();\n\n        console.log(c.ok);\n    ",
   "input_kind": "block",

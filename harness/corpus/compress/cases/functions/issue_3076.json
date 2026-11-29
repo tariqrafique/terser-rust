@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/functions.js",
     "line": 2507,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var c = \"PASS\";\n        (function(b) {\n            var n = 2;\n            while (--b + function() {\n                e && (c = \"FAIL\");\n                e = 5;\n                return 1;\n                try {\n                    var a = 5;\n                } catch (e) {\n                    var e;\n                }\n            }().toString() && --n > 0);\n        })(2);\n        console.log(c);\n    ",
   "input_kind": "block",

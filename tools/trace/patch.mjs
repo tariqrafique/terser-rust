@@ -1,4 +1,4 @@
-// node tools/trace/patch.mjs <terser-copy-dir> : add trace events to a copy of terser 5.51.4.
+// node tools/trace/patch.mjs <terser-copy-dir> : add trace events to a copy of terser 5.46.2.
 // Each patch must match exactly once; a mismatch (another terser version) stops setup.
 // Events are JSON lines appended to $TERSER_TRACE (see tools/README.md, "Trace diff").
 import fs from "fs";

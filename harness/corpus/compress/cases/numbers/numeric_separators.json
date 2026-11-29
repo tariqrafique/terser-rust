@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/numbers.js",
     "line": 278,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        const one = 1_000;\n        const two = 1_000_000;\n        const bin = 0b0101_0101;\n        const oct = 0o0123_4567;\n        const hex = 0xDEAD_BEEF;\n        const fractional = 1_000.000_100;\n        const identifier = _1000;\n        const negate_identifier = -_1000;\n    ",
   "input_kind": "block",

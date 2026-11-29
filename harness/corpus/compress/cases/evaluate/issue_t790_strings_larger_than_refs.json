@@ -5,9 +5,9 @@
   "name": "issue_t790_strings_larger_than_refs",
   "origin": {
     "file": "test/compress/evaluate.js",
-    "line": 2068,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 2067,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        const string = \"aaa\";\n\n        aa(string);\n        aa(string);\n        aa(string);\n        aa(string);\n    ",
   "input_kind": "block",

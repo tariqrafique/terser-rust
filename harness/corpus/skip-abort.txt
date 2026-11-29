@@ -1,14 +1,7 @@
-# Approved skips. Reason: TypeScript-syntax input is out of scope (the
-# minifier targets JS, including LWC compiler output). terser 5.51.4's
-# default parser aborts on these inputs. experimental_typescript is not
-# part of the port. Not scored.
-compress/typescript/type_aliases
-compress/typescript/type_body_separators
-compress/typescript/type_interface
-compress/typescript/type_numeric_keys
-compress/typescript/type_object
-compress/typescript/type_readonly
-compress/typescript/type_string_keys
-compress/typescript/type_tuples
-compress/typescript/typescript_dynamic_imports
-compress/typescript/typescript_exports
+# Approved skips of cases whose oracle record is an Abort (the oracle's worker
+# process died on the input). terser 5.46.2 has none, so this list is empty.
+# History: under terser 5.51.4 the default parser aborted on ten
+# compress/typescript inputs (type_aliases, type_body_separators,
+# type_interface, type_numeric_keys, type_object, type_readonly,
+# type_string_keys, type_tuples, typescript_dynamic_imports,
+# typescript_exports); those cases are not in the 5.46.2 suite.

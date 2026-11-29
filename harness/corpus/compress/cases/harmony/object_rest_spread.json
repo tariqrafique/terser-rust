@@ -5,9 +5,9 @@
   "name": "object_rest_spread",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 868,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 766,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var   { w: w1, ...V } = { w: 7, x: 1, y: 2 }; console.log(w1, V);\n        let   { w: w2, ...L } = { w: 8, x: 3, y: 4 }; console.log(w2, L);\n        const { w: w3, ...C } = { w: 9, x: 5, y: 6 }; console.log(w3, C);\n\n        let b;\n        ({ b, ...V } = { a: 1, b: 2, c: 3 }); console.log(V);\n        ({ b, ...L } = { a: 4, b: 5, c: 6 }); console.log(L);\n\n        (function({ y, ...p }){ console.log(p); })({ x: 1, y: 2, z: 3 });\n        (({ y, ...p }) =>     { console.log(p); })({ x: 4, y: 5, z: 6 });\n\n        const T = { a: 1, b: 2 }; console.log({ ...T, w: 0, ...{}, ...L, ...{K: 9} });\n    ",
   "input_kind": "block",

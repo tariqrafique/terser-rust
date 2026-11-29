@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/dead-code.js",
     "line": 615,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var b = 7, y = 8;\n        if (0) {\n            var a = 1, [ x, y, z ] = [ 2, 3, 4 ], b = 5;\n        }\n        console.log(a, x, y, z, b);\n    ",
   "input_kind": "block",

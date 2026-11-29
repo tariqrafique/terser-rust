@@ -1,4 +1,5 @@
-// node tools/terser.mjs '<minify options JSON>' < input.js : terser 5.51.4 (the oracle) output.
+// node tools/terser.mjs '<minify options JSON>' < input.js : terser 5.46.2 (the oracle) output.
+import "./oracle-check.mjs";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";

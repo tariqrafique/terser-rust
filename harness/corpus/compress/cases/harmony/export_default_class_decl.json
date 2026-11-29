@@ -5,9 +5,9 @@
   "name": "export_default_class_decl",
   "origin": {
     "file": "test/compress/harmony.js",
-    "line": 854,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 752,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        // do not drop \"unused\" exports\n        export default class Car {};\n        export class Cab {};\n    ",
   "input_kind": "block",

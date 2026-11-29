@@ -1,4 +1,4 @@
-// node tools/size.mjs [out.json] : terser 5.51.4's `AST_Node.size()` (lib/size.js) for every node
+// node tools/size.mjs [out.json] : terser 5.46.2's `AST_Node.size()` (lib/size.js) for every node
 // of a set of snippets, without a compressor (what `best_of` uses).
 //
 // For every snippet, the TreeWalker pre-order list of `[label, size]`, labels as in
@@ -8,6 +8,7 @@
 // node tools/size.mjs --code '<js>' : the size of every expression statement in <js>.
 // node tools/size.mjs --files a.js ... > out.json : the same lists for files; check them with
 // `SIZE_JSON=out.json cargo test -p compress --lib size`.
+import "./oracle-check.mjs";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "terser": "5.51.4",
+  "terser": "5.46.2",
   "note": "The bundle sources are downloaded by harness/fetch-bundles.mjs and are not committed. Expected minify output is committed under harness/expected/bundles.",
   "files": [
     {

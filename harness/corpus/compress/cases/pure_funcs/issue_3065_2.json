@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/pure_funcs.js",
     "line": 617,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function modifyWrapper(a, f, wrapper) {\n            wrapper.a = a;\n            wrapper.f = f;\n            return wrapper;\n        }\n        function pureFunc(fun) {\n            return modifyWrapper(1, fun, function(a) {\n                return fun(a);\n            });\n        }\n        var unused = pureFunc(function(x) {\n            return x;\n        });\n    ",
   "input_kind": "block",

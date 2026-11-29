@@ -1,16 +1,17 @@
 # Harness
 
-Byte-exact comparison of the Rust `minify` stub (later, the port) against terser **5.51.4**.
+Byte-exact comparison of the Rust `minify` stub (later, the port) against terser **5.46.2**, the version `@lwc/sfdc-lwc-compiler` 15.0.11 pins (`harness/sfdc` runs that package).
 
 Node runs only here and in `oracle/`. The Rust crate does not embed a JS engine.
 
 ```
-node harness/extract-compress.mjs   # rebuild compress fixtures from the v5.51.4 tag
+node harness/extract-compress.mjs   # rebuild compress fixtures from the v5.46.2 tag
 node harness/lwc/build-sample.mjs    # rebuild the LWC sample
 node harness/fetch-bundles.mjs       # download pinned bundles
 node harness/lwc-rollup/build.mjs    # rebuild the rollup minify corpus
 node harness/oracle.mjs              # write harness/expected
 cargo run -p harness -- board        # compare Rust minify to those bytes
+node harness/sfdc/compare.mjs        # the port vs the terser inside @lwc/sfdc-lwc-compiler (harness/sfdc/README.md)
 ```
 
 ## Option sets
@@ -33,11 +34,11 @@ Comparison is the UTF-8 bytes of the output string. There is no whitespace norma
 name\nmessage\nline\ncol\n
 ```
 
-`line` and `col` are empty when the exception has neither. Named sets run in a worker with a 192MB heap. Bundles use 4GB. The `lwc-rollup` set uses 1024MB. Nine `test/compress/typescript` inputs make the default parser allocate until that worker dies (`SIGABRT`). Those `roundtrip`, `mangle`, and `default` results are `Abort` records with a fixed message. Two runs of `node harness/oracle.mjs` produced identical files. `fixture` still passes `parse.experimental_typescript` and returns code. A Rust error is canonicalized as `error\n<message>\n\n\n`, so the unimplemented stub does not match a terser `SyntaxError`.
+`line` and `col` are empty when the exception has neither. Named sets run in a worker with a 192MB heap. Bundles use 4GB. The `lwc-rollup` set uses 1024MB. If a worker dies (a crash or the 180 s limit) the oracle stores an `Abort` record with a fixed message; terser 5.46.2 has none, and `corpus/skip-abort.txt` is empty. (Under 5.51.4 nine `test/compress/typescript` inputs made the default parser allocate until the worker died; 5.46.2 has no TypeScript support and no such tests.) Two runs of `node harness/oracle.mjs` produced identical files. A Rust error is canonicalized as `error\n<message>\n\n\n`, so the unimplemented stub does not match a terser `SyntaxError`.
 
 ## Compress fixtures
 
-`node harness/extract-compress.mjs` clones terser at `bd270d079070403e398df8a3b6652de0ed4dcc20` (tag `v5.51.4`) into the gitignored directory `oracle/.cache/terser` and reads `test/compress/*.js`. Parsing and printing use `oracle/node_modules/terser`, which is the published 5.51.4 tarball. `lib/` and `main.js` in that tarball match the tag byte for byte.
+`node harness/extract-compress.mjs` clones terser at `b9290807ec0590629da03aa190641effbd98210d` (tag `v5.46.2`) into the gitignored directory `oracle/.cache/terser` and reads `test/compress/*.js`. Parsing and printing use `oracle/node_modules/terser`, which is the published 5.46.2 tarball. `main.js` and `lib/` in that tarball match the tag byte for byte, except that the tarball ships one file nothing imports (`lib/compress/import-export.js`).
 
 The test files are not plain JSON. `test/compress.js` parses each file with terser's parser. A case is a top-level labeled block. Assignments become options; nested labels are the source and the expectation.
 
@@ -54,7 +55,7 @@ The test files are not plain JSON. `test/compress.js` parses each file with ters
 | `prepend_code`, `node_version`, `no_mozilla_ast`, `reminify`, `only`, `module` | Stored. `module` is recorded but the runner never passes it into `parse` / `Compressor`; reparsed `import`/`export` still matches the suite because this terser build accepts them in scripts. |
 | `output = ...` | One case (`template-string.js`) assigns `output`. The runner ignores it and uses `beautify` / `format` only. Stored as `ignored_output`. |
 
-Counts from the current extract: **2681 / 2681** cases, **0 skipped**, 171 files, 77 `bad_input` cases, 2410 cases with `expect` or `expect_exact`. A previous local attempt stopped at 2678 because three cases put a function in the options. Those are extracted. The function source is in `exprs` and as `{ "__terser_type": "Function", "source" }` inside `fixture`:
+Counts from the current extract: **2617 / 2617** cases, **0 skipped**, 167 files, 57 `bad_input` cases, 2368 cases with `expect` or `expect_exact`. (The v5.51.4 suite had 2681 cases in 171 files; the 64 more are the typescript, import source/defer, big_int, yield and dynamic-import cases of the commits between the tags.) A previous local attempt stopped at 2678 because three cases put a function in the options. Those are extracted. The function source is in `exprs` and as `{ "__terser_type": "Function", "source" }` inside `fixture`:
 
 - `compress/properties/mangle_nth_identifier`
 - `compress/pure_funcs/func`
@@ -69,7 +70,7 @@ Counts from the current extract: **2681 / 2681** cases, **0 skipped**, 171 files
 1. `parse(input, test.parse)`.
 2. `figure_out_scope(mangle)` (what `as_toplevel` does before compress).
 3. If `mangle.properties.keep_quoted` and it is not `"strict"`, `reserve_quoted_keys` on the reserved list (created if missing).
-4. If `rename` is set, `figure_out_scope` + `expand_names`. Public `minify()` in 5.51.4 has this behind `if (0 && options.rename)`, so it never runs there. The fixture set still runs it, because the suite does.
+4. If `rename` is set, `figure_out_scope` + `expand_names`. Public `minify()` in 5.46.2 has this behind `if (0 && options.rename)`, so it never runs there. The fixture set still runs it, because the suite does.
 5. `new Compressor(options, { false_by_default, mangle_options })`.
    - `false_by_default` is true when `options.defaults` is omitted or false, and false when `defaults: true`.
    - `minify()`'s compressor does the opposite when `defaults` is omitted (every default pass stays on). The corpus `fixture.compress` object therefore writes `"defaults": false` when the test omitted it, so a later Rust port can honor the flag the way `Compressor` does.
@@ -82,7 +83,7 @@ The oracle evaluates `exprs` with `new Function("return(" + expr + ")")()`, the 
 
 ### Reparse vs the handwritten expect
 
-2404 of the 2410 cases with an expect produce that expect when the extracted string is parsed and run through the pipeline. The other six are `@__PURE__` comments whose attachment changes when the block body is parsed as a program instead of as a statement inside the test file. They are listed in `corpus/compress/reparse-mismatches.json`. They are still corpus cases. The oracle's `fixture` bytes are whatever the pipeline emits for the extracted string, not a copy of the handwritten `expect`.
+2362 of the 2368 cases with an expect produce that expect when the extracted string is parsed and run through the pipeline. The other six are `@__PURE__` comments whose attachment changes when the block body is parsed as a program instead of as a statement inside the test file. They are listed in `corpus/compress/reparse-mismatches.json`. They are still corpus cases. The oracle's `fixture` bytes are whatever the pipeline emits for the extracted string, not a copy of the handwritten `expect`.
 
 ### Reminify
 
@@ -107,6 +108,8 @@ The runner's `reminify()` (on unless the case sets `reminify = false`, which one
 ## Other corpora
 
 LWC: `corpus/lwc/README.md`.
+
+sfdc: `harness/sfdc/README.md`. The port against the terser inside `@lwc/sfdc-lwc-compiler` 15.0.11 (5.46.2) on LWC components, with `corpus/sfdc-candidates` as the committed set. It is not part of the board. `corpus/default-args` holds the default-parameter inputs the candidates found, which `tools/default-args.sh` runs.
 
 LWC rollup bundles are described in `corpus/lwc-rollup/README.md`. `node harness/lwc-rollup/build.mjs` rebuilds that corpus. The board scores the `lwc-rollup` set on unique input sha256 values. The manifest keeps every chunk.
 

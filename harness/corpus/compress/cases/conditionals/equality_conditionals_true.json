@@ -5,9 +5,9 @@
   "name": "equality_conditionals_true",
   "origin": {
     "file": "test/compress/conditionals.js",
-    "line": 927,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 913,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        function f(a, b, c) {\n            console.log(\n                a == (b ? a : a),\n                a == (b ? a : c),\n                a != (b ? a : a),\n                a != (b ? a : c),\n                a === (b ? a : a),\n                a === (b ? a : c),\n                a !== (b ? a : a),\n                a !== (b ? a : c)\n            );\n        }\n        f(0, 0, 0);\n        f(0, true, 0);\n        f(1, 2, 3);\n        f(1, null, 3);\n        f(NaN);\n        f(NaN, \"foo\");\n    ",
   "input_kind": "block",

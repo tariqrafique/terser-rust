@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/evaluate.js",
     "line": 999,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a = ({valueOf: 0}) < 1;\n        var b = ({toString: 0}) < 1;\n        var c = ({valueOf: 0}) + \"\";\n        var d = ({toString: 0}) + \"\";\n        var e = (({valueOf: 0}) + \"\")[2];\n        var f = (({toString: 0}) + \"\")[2];\n        var g = ({valueOf: 0}).valueOf();\n        var h = ({toString: 0}).toString();\n    ",
   "input_kind": "block",

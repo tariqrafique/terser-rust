@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/inline.js",
     "line": 420,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        let something = \"PASS\";\n        function getSomething() {\n          return something;\n        }\n        function setSomething() {\n          something = { value: 42 };\n        }\n        function main() {\n          if (typeof somethingElse == \"undefined\") {\n            const something = getSomething();\n            console.log(something);\n          }\n        }\n        main();\n    ",
   "input_kind": "block",

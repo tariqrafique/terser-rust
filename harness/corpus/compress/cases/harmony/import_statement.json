@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/harmony.js",
     "line": 208,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        import \"mod-name\";\n        import Foo from \"bar\";\n        import { Bar, Baz } from 'lel';\n        import Bar, { Foo } from 'lel';\n        import { Bar as kex, Baz as food } from 'lel';\n    ",
   "input_kind": "block",

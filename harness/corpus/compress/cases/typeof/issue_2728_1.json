@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/typeof.js",
     "line": 178,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        (function arguments() {\n            console.log(typeof arguments);\n        })();\n    ",
   "input_kind": "block",

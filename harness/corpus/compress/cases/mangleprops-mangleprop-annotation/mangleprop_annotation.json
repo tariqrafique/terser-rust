@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/mangleprops-mangleprop-annotation.js",
     "line": 1,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        class Foo {\n            /*@__MANGLE_PROP__*/ prop = \"prop\"\n            /*@__MANGLE_PROP__*/ static static_prop = \"static_prop\"\n            /*@__MANGLE_PROP__*/ meth() {return \"meth\"}\n            /*@__MANGLE_PROP__*/ async meth2() {}\n            /*@__MANGLE_PROP__*/ async *meth3() {}\n            /*@__MANGLE_PROP__*/ *gen() { return \"gen\" }\n        }\n\n        const foo = {\n            /*@__MANGLE_PROP__*/ prop: \"prop\",\n            /*@__MANGLE_PROP__*/ meth() {return \"meth\"},\n            /*@__MANGLE_PROP__*/ async meth2() {},\n            /*@__MANGLE_PROP__*/ async *meth3() {},\n            /*@__MANGLE_PROP__*/ *gen() { return \"gen\" },\n        }\n\n        console.log(new Foo().prop, foo.prop);\n        console.log(new Foo().meth(), foo.meth());\n        console.log(new Foo().gen().next().value, foo.gen().next().value);\n    ",
   "input_kind": "block",

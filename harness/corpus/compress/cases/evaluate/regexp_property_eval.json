@@ -5,9 +5,9 @@
   "name": "regexp_property_eval",
   "origin": {
     "file": "test/compress/evaluate.js",
-    "line": 2039,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 2038,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        console.log(/abc/i.source);\n        console.log(/abc/i.flags);\n\n        console.log(/abc/i.dotAll);\n        console.log(/abc/i.global);\n        console.log(/abc/i.ignoreCase);\n        console.log(/abc/i.multiline);\n        console.log(/abc/i.sticky);\n        console.log(/abc/i.unicode);\n    ",
   "input_kind": "block",

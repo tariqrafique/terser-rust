@@ -5,9 +5,9 @@
   "name": "async_inline",
   "origin": {
     "file": "test/compress/async.js",
-    "line": 145,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "line": 137,
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        (async function(){ return await 3; })();\n        (async function(x){ await console.log(x); })(4);\n\n        function invoke(x, y) { return x(y); }\n        invoke( async function(){ return await 1; } );\n        invoke( async function(x){ await console.log(x); }, 2);\n\n        function top() { console.log(\"top\"); }\n        top();\n\n        async function async_top() { console.log(\"async_top\"); }\n        async_top();\n    ",
   "input_kind": "block",

@@ -4,6 +4,7 @@
 cd "$(dirname "$0")/.."
 O='{"compress":true,"mangle":false,"sourceMap":false,"format":{"wrap_func_args":false},"module":true}'
 PAT="${1:-.}"
+echo "oracle: terser $(node -p "require('./oracle/node_modules/terser/package.json').version")"
 same=0; diff=0
 r(){
   echo "$1" | grep -qE "$PAT" || return 0

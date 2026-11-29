@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/yield.js",
     "line": 123,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        iter = (function*() {\n            assignmentResult = [ x = yield ] = value;\n        })();\n        function* g1() { (yield) }\n        function* g2() { [yield] }\n        function* g3() { yield, yield; }\n        function* g4() { (yield) ? yield : yield; }\n    ",
   "input_kind": "block",

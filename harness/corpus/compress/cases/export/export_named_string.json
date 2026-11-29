@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/export.js",
     "line": 971,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        export { Foo as \"F-oo\" };\n        export { Bar as \"B-ar\" } from \"lel\";\n        export { star as \"*\" } from \"lel\";\n        export { \"B-ax\" } from \"lel\";\n        export { \"B-ar\" as \"F-oo\" } from \"lel\";\n        export { \"*\" } from \"lel\";\n        export { \"*\" as star } from \"lel\";\n        export { \"*\" as \"s-tar\" } from \"lel\";\n    ",
   "input_kind": "block",

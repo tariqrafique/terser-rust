@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/new.js",
     "line": 88,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        var a;\n        new x(a = 5 * 2, b = [1, 2, 3], c = {a: \"a\", b: \"b\", cd: \"c\" + \"d\"});\n        new y([a, b] = [3, 4]);\n    ",
   "input_kind": "block",

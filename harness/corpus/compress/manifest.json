@@ -1,11 +1,11 @@
 {
-  "terser": "5.51.4",
-  "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20",
-  "files": 171,
-  "extracted": 2681,
+  "terser": "5.46.2",
+  "commit": "b9290807ec0590629da03aa190641effbd98210d",
+  "files": 167,
+  "extracted": 2617,
   "skipped": 0,
-  "bad_input": 77,
-  "with_expect": 2410,
+  "bad_input": 57,
+  "with_expect": 2368,
   "reparse_mismatches": 6,
   "function_cases": [
     "compress/properties/mangle_nth_identifier",

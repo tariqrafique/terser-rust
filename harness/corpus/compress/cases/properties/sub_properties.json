@@ -6,8 +6,8 @@
   "origin": {
     "file": "test/compress/properties.js",
     "line": 64,
-    "terser": "5.51.4",
-    "commit": "bd270d079070403e398df8a3b6652de0ed4dcc20"
+    "terser": "5.46.2",
+    "commit": "b9290807ec0590629da03aa190641effbd98210d"
   },
   "input": "\n        a[0] = 0;\n        a[\"0\"] = 1;\n        a[3.14] = 2;\n        a[\"3\" + \".14\"] = 3;\n        a[\"i\" + \"f\"] = 4;\n        a[\"foo\" + \" bar\"] = 5;\n        a[0 / 0] = 6;\n        a[null] = 7;\n        a[undefined] = 8;\n    ",
   "input_kind": "block",

@@ -71,11 +71,11 @@ function assertTerser() {
     }
     const installedSha = sha256(fs.readFileSync(installed));
     const oracleSha = sha256(fs.readFileSync(oracleMain));
-    if (pkgVersion("terser") !== "5.51.4") {
+    if (pkgVersion("terser") !== "5.46.2") {
         throw new Error("installed terser is " + pkgVersion("terser"));
     }
-    if (readJson(oraclePkg).version !== "5.51.4") {
-        throw new Error("oracle package.json terser is not 5.51.4");
+    if (readJson(oraclePkg).version !== "5.46.2") {
+        throw new Error("oracle package.json terser is not 5.46.2");
     }
     if (installedSha !== oracleSha) {
         throw new Error("terser main.js does not match the oracle copy");
@@ -95,7 +95,7 @@ function assertTerser() {
         }
     };
     walk(JSON.parse(ls));
-    if (versions.size !== 1 || !versions.has("5.51.4")) {
+    if (versions.size !== 1 || !versions.has("5.46.2")) {
         throw new Error("npm ls terser versions " + [...versions].join(","));
     }
     const pins = {
@@ -332,7 +332,7 @@ function writeManifest(files, resolution, failures = []) {
             rollup: pkgVersion("rollup"),
             "@lwc/rollup-plugin": pkgVersion("@lwc/rollup-plugin"),
             "@rollup/plugin-terser": pkgVersion("@rollup/plugin-terser"),
-            terser: "5.51.4",
+            terser: "5.46.2",
             "@lwc/engine-dom": pkgVersion("@lwc/engine-dom"),
             "@lwc/synthetic-shadow": pkgVersion("@lwc/synthetic-shadow"),
             "@lwc/wire-service": pkgVersion("@lwc/wire-service"),
