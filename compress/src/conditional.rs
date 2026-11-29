@@ -582,7 +582,12 @@ pub(crate) fn has_side_effects(n: &N, cx: &Cx) -> bool {
         Data::Object { props } => props.iter().any(|p| prop_side(p, cx)),
         Data::Chain { expr } => has_side_effects(expr, cx),
         // `AST_Call`: a pure callee leaves its arguments' effects.
-        Data::Call { args, .. } if crate::call::is_callee_pure(n) => args.iter().any(|a| has_side_effects(a, cx)),
+        // (an annotation, `pure_funcs`, `unsafe`'s natives, `pure_new`, or a pure native method).
+        Data::Call { expr, args, .. }
+            if crate::call::is_callee_pure(n) || crate::natives::callee_pure_by_options(n, cx) || (crate::natives::is_call_pure(expr, cx) && !has_side_effects(expr, cx)) =>
+        {
+            args.iter().any(|a| has_side_effects(a, cx))
+        }
         Data::Spread { expr } => has_side_effects(expr, cx),
         Data::Template { segments } => segments.iter().any(|seg| match seg {
             Seg::Expr(e) => has_side_effects(e, cx),

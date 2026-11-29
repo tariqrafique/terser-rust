@@ -444,7 +444,10 @@ fn visible_names(cx: &Cx, skip_self: bool) -> Option<crate::names::Names> {
         _ => false,
     };
     if chain.iter().any(defines_arguments) {
-        out.push_set(std::iter::once("arguments".to_string()).collect());
+        thread_local! {
+            static ARGUMENTS: Rc<ast::fx::FxHashSet<String>> = Rc::new(std::iter::once("arguments".to_string()).collect());
+        }
+        out.push(ARGUMENTS.with(Rc::clone));
     }
     Some(out)
 }

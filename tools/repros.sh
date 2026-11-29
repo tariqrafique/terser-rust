@@ -250,6 +250,9 @@ r TS1-typescript-type-alias-error 'type X = number;let y = 1' "$RT"
 r TS2-typescript-interface-error 'interface A { b: string }' "$RT"
 r TS3-experimental-typescript-option 'let a = 1' '{"compress":false,"mangle":false,"parse":{"experimental_typescript":true}}'
 r D5h-method-made-an-arrow-keeps-the-methods-arguments 'var o = { m(a, x = 1) { a = (function() { return arguments[0] }) ?? typeof a; if (a) { c = 1 } else { g(a) } return [x, c] } }; g(o)'
+# `unsafe`: a call of a native `is_callee_pure` has the side effects of its arguments only, so an `if` on it whose branches
+# assign the same target becomes one assignment.
+r U1-unsafe-pure-native-call-in-a-condition 'function f(t) { if (Array.isArray(t)) this.i = new X(t, 1); else this.i = t; return this } function g(t) { if (Math.abs(t)) this.i = new X(t, 1); else this.i = t; return this }' '{"compress":{"unsafe":true,"passes":2},"mangle":true}'
 # `evaluate` of `&&`, `||` and `??` needs both operands to be values (`if (right === this.right) return this`): the left
 # one being truthy is not enough to drop `|| g()` after `void 0 + "s" || arguments.length`.
 r E1-lazy-operator-evaluates-both-sides '(function(b) { var b = undefined + "s" || arguments.length || g(); c = (c = arguments[0]) ?? (c = "s") })(1, 2)'
