@@ -190,6 +190,7 @@ impl std::error::Error for MinifyError {}
 pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     // Node ids are compared within this tree only; number it from zero.
     ast::reset_ids();
+    ast::take_early_check();
     // `parse` options are checked with `defaults(.., true)`, which throws on a key it does not
     // know. `experimental_typescript` (terser 5.50) is the one a caller of 5.46.2 might pass.
     if opts.as_value().get("parse").and_then(Value::as_object).is_some_and(|p| p.contains_key("experimental_typescript")) {
@@ -205,6 +206,14 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
             }
         })?;
     let resolved = resolve_options(opts.as_value());
+    // terser's `figure_out_scope` throws on a name declared twice where a scope may not hold it,
+    // on an `import` or `export` below the top level, and on a label out of scope. The compressor
+    // runs it first, `mangle` otherwise; with neither it does not run at all.
+    let compress_on = !matches!(resolved.get("compress"), Some(Value::Bool(false)));
+    let section_module = |section: &str| resolved.get(section).and_then(Value::as_object).is_some_and(|m| m.get("module").is_some_and(truthy));
+    if !compress_on && mangle_on(opts) {
+        scope::check_early_errors(&ast, section_module("mangle")).map_err(scope_error)?;
+    }
     let mut props = if mangle_on(opts) { prop_options(&resolved) } else { None };
     if let Some(props) = props.as_mut() {
         if props.keep_quoted == KeepQuoted::On {
@@ -219,12 +228,17 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     // test/compress.js: `rename` runs `expand_names` before compress. Public
     // `minify()` has it behind `if (0 && options.rename)`.
     let ast = if opts.pipeline() == Pipeline::CompressTest && resolved.get("rename").is_some_and(truthy) {
-        scope::expand_names(&ast, &mangle_options(&resolved)).map_err(|err| MinifyError::syntax(err.message, err.line, err.col, err.pos))?
+        scope::expand_names(&ast, &mangle_options(&resolved)).map_err(scope_error)?
     } else {
         ast
     };
     let ast = {
         let compressed = ast::prof::time("compress", || compress::compress(&ast, &resolved));
+        // The check of the compressor's scope pass is made on the tree it was given, when the
+        // parse or the compressor saw a sign that it can fail.
+        if compress_on && ast::take_early_check() {
+            scope::check_early_errors(&ast, section_module("compress")).map_err(scope_error)?;
+        }
         // The tree as parsed is not needed again; what compress kept of it lives on in the result.
         ast::prof::time("drop", || drop(ast));
         compressed
@@ -239,6 +253,15 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     let (all, some) = ast::comments_noted();
     let code = codegen::with_comment_counts(all - comments.0, some - comments.1, || minify_print(opts, &resolved, ast, props, annotated, &format))?;
     Ok(Output { code })
+}
+
+/// A `ScopeError` as terser throws it: a `JS_Parse_Error` or a plain `Error`.
+fn scope_error(err: scope::ScopeError) -> MinifyError {
+    if err.name == "SyntaxError" {
+        MinifyError::syntax(err.message, err.line, err.col, err.pos)
+    } else {
+        MinifyError::thrown(err.name, err.message)
+    }
 }
 
 /// The mangle and print steps of [`minify`].
@@ -257,7 +280,7 @@ fn minify_print(
         // own print can be the output (`Mangled::code`).
         let fused = props.is_none().then_some(format);
         let mut mangled = ast::prof::time("mangle", || scope::mangle_and_print(&ast, &mopts, fused))
-            .map_err(|err| MinifyError::syntax(err.message, err.line, err.col, err.pos))?;
+            .map_err(scope_error)?;
         let ast = match &props {
             Some(props) => {
                 let annotated = annotated.unwrap_or_else(|| propmangle::find_annotated_props(&ast));

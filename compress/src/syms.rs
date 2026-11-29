@@ -37,6 +37,9 @@ pub struct SymbolDef {
     /// An `AST_SymbolLet` / `AST_SymbolConst` / `AST_SymbolUsing` declaration (not a catch
     /// parameter): terser `get_lhs` never takes an assignment to it (`is_ref_of`).
     pub lexical: bool,
+    /// Some declaration of the name is no `AST_SymbolLambda` (a function declaration or a
+    /// function expression's name): with `lexical`, what terser's redeclaration test reads.
+    pub non_lambda: bool,
     pub init: Option<N>,
     /// `None` means `fixed === false`. A node means that node is the fixed value.
     pub fixed: Option<N>,
@@ -628,6 +631,7 @@ fn moved_def(d: &SymbolDef, scope: usize, fn_scope: usize) -> SymbolDef {
         scope,
         block_scoped: d.block_scoped,
         lexical: d.lexical,
+        non_lambda: d.non_lambda,
         init: d.init.clone(),
         fixed: d.fixed.clone(),
         fixed_null: d.fixed_null,
@@ -1111,6 +1115,9 @@ fn walk_node(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable)
                     walk(arg, id, scopes, table);
                 }
             }
+            if let (Some(arg), Data::Block { body: stmts }) = (arg, &body.data) {
+                note_catch_redeclaration(arg, stmts);
+            }
             walk(body, id, scopes, table);
             close_scope(scopes, id);
         }
@@ -1407,6 +1414,36 @@ fn hoist_lexical(stmts: &[N], scope: usize, scopes: &mut Vec<Scope>, table: &mut
     }
 }
 
+/// terser's `AST_Catch` holds its statements itself, so a `let`, `const` or `using` of the
+/// clause's top level that has the name of the parameter redeclares it; the compressor's scopes
+/// keep the two apart, and this notes the sign (`ast::note_early_check`).
+fn note_catch_redeclaration(arg: &N, stmts: &[N]) {
+    let mut names: Option<Vec<N>> = None;
+    for stmt in stmts {
+        let Data::Defs { kind: DefKind::Let | DefKind::Const | DefKind::Using, defs, .. } = &stmt.data else { continue };
+        let names = names.get_or_insert_with(|| {
+            let mut v = Vec::new();
+            pattern_symbols(arg, &mut v);
+            if let Some(_) = sym(arg) {
+                v.push(arg.clone());
+            }
+            v
+        });
+        for def in defs {
+            let Data::VarDef { name, .. } = &def.data else { continue };
+            let mut declared = Vec::new();
+            pattern_symbols(name, &mut declared);
+            if sym(name).is_some() {
+                declared.push(name.clone());
+            }
+            if declared.iter().any(|d| names.iter().any(|a| sym(a) == sym(d))) {
+                ast::note_early_check();
+                return;
+            }
+        }
+    }
+}
+
 /// The names a binding pattern declares: terser `AST_SymbolDeclaration`s
 /// inside an `AST_Destructuring` or a parameter default. Their `init` is
 /// null, as `def_variable(node, null)` gives a pattern name.
@@ -1546,6 +1583,19 @@ fn define_id(
             return;
         }
         table.defs[id].orig_count = table.defs[id].orig_count.saturating_add(1);
+        // `AST_SymbolLambda` is a function expression's name (a declaration's is `AST_SymbolDefun`).
+        let is_lambda = kind == SymKind::Defun && init.as_ref().is_some_and(|i| matches!(i.data, Data::Func { kind: ast::FuncKind::Expr, .. }));
+        // A name declared again with a `let`, `const`, `using` or catch parameter on a name that
+        // is not just a function's, or with a `var` or parameter on a lexical one, is a
+        // redeclaration terser's scope pass throws on: `minify` examines the tree for it.
+        if (matches!(kind, SymKind::Let | SymKind::Const | SymKind::Using | SymKind::Catch) && table.defs[id].non_lambda)
+            || (matches!(kind, SymKind::Var | SymKind::Funarg) && table.defs[id].lexical)
+            // A function declaration after a lexical name: the other order is the error.
+            || (kind == SymKind::Defun && !is_lambda && table.defs[id].lexical)
+        {
+            ast::note_early_check();
+        }
+        table.defs[id].non_lambda |= !is_lambda;
         table.defs[id].lexical |= matches!(kind, SymKind::Let | SymKind::Const | SymKind::Using);
         // terser `def_variable`: a function expression's own name (`init` an
         // `AST_Function`) gives way to the parameter, `var` or inner function that
@@ -1584,6 +1634,7 @@ fn define_id(
         scope,
         block_scoped: matches!(kind, SymKind::Let | SymKind::Const | SymKind::Catch),
         lexical: matches!(kind, SymKind::Let | SymKind::Const | SymKind::Using),
+        non_lambda: !(kind == SymKind::Defun && init.as_ref().is_some_and(|i| matches!(i.data, Data::Func { kind: ast::FuncKind::Expr, .. }))),
         init,
         fixed: None,
         fixed_null: false,
@@ -1725,6 +1776,7 @@ impl SymTable {
                     scope: o.scope,
                     block_scoped: o.block_scoped,
                     lexical: o.lexical,
+                    non_lambda: o.non_lambda,
                     init: None,
                     fixed: None,
                     fixed_null: false,

@@ -108,6 +108,16 @@ struct Parser<'a> {
     in_directives: bool,
     in_loop: i32,
     in_class: bool,
+    /// The first token of the toplevel statement being read: an `import` or `export` elsewhere
+    /// is an error of the scope pass.
+    top_stmt: usize,
+    /// The next `statement` is the body of `do`, `while` or `with`: terser calls the function
+    /// without its token wrapper there (the name `statement` inside its own body is the inner
+    /// function), so an `export` there keeps the start `export_statement` gave it.
+    body_unwrapped: bool,
+    /// How many labels were open where the innermost class static block starts, or `usize::MAX`
+    /// outside one: a `break` or `continue` to an older label is an error of the scope pass.
+    static_labels: usize,
     arrows_ok: bool,
     labels: Vec<LabelFrame>,
     /// `outer_comments_before_counts`, by the position of a `(` token.
@@ -180,6 +190,9 @@ impl<'a> Parser<'a> {
             in_directives: true,
             in_loop: 0,
             in_class: false,
+            top_stmt: usize::MAX,
+            body_unwrapped: false,
+            static_labels: usize::MAX,
             arrows_ok: true,
             labels: Vec::new(),
             outer_counts: Default::default(),
@@ -197,6 +210,7 @@ impl<'a> Parser<'a> {
         let mut body = Vec::new();
         while !self.is(TT::Eof, None) {
             let before = self.token;
+            self.top_stmt = before;
             body.push(self.statement(false, false, false)?);
             if self.token == before {
                 return Err(self.unexpected(self.token));
@@ -353,8 +367,12 @@ impl<'a> Parser<'a> {
 
     fn statement(&mut self, export_default: bool, for_body: bool, if_body: bool) -> Result<N, ParseError> {
         let start = self.token;
+        let unwrapped = std::mem::replace(&mut self.body_unwrapped, false);
         self.handle_regexp()?;
         let node = self.statement_inner(export_default, for_body, if_body)?;
+        if unwrapped && matches!(node.data, Data::Export { .. }) {
+            return Ok(node);
+        }
         let end = self.prev.unwrap_or(start);
         Ok(self.restamp(node, start, end))
     }
@@ -594,6 +612,10 @@ impl<'a> Parser<'a> {
                     return self.function(FuncKind::Decl, false, true, export_default);
                 }
                 if v == "import" && !self.is_at(pk, TT::Punc, Some("(")) && !self.is_at(pk, TT::Punc, Some(".")) {
+                    if self.token != self.top_stmt {
+                        // Not a toplevel statement: the scope pass throws if its scope is no toplevel.
+                        ast::note_early_check();
+                    }
                     self.bump()?;
                     let node = self.import_statement()?;
                     self.semicolon(false)?;
@@ -660,6 +682,7 @@ impl<'a> Parser<'a> {
                 "do" => {
                     self.bump()?;
                     self.in_loop += 1;
+                    self.body_unwrapped = true;
                     let body = self.statement(false, false, false)?;
                     self.in_loop -= 1;
                     self.expect(TT::Keyword, "while")?;
@@ -675,6 +698,7 @@ impl<'a> Parser<'a> {
                     let cond = self.expression(true, false)?;
                     self.expect_punc(")")?;
                     self.in_loop += 1;
+                    self.body_unwrapped = true;
                     let body = self.statement(false, true, false)?;
                     self.in_loop -= 1;
                     Ok(self.mk(Data::While { cond, body }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
@@ -697,6 +721,11 @@ impl<'a> Parser<'a> {
                     self.bump()?;
                     if for_body {
                         return Err(self.croak("functions are not allowed as the body of a loop"));
+                    }
+                    if if_body {
+                        // The scope pass binds it in the scope of the `if`; the compressor's own
+                        // scopes differ for this (rare) form.
+                        ast::note_early_check();
                     }
                     self.function(FuncKind::Decl, false, false, export_default)
                 }
@@ -768,12 +797,16 @@ impl<'a> Parser<'a> {
                     self.expect_punc("(")?;
                     let expr = self.expression(true, false)?;
                     self.expect_punc(")")?;
+                    self.body_unwrapped = true;
                     let body = self.statement(false, false, false)?;
                     Ok(self.mk(Data::With { expr, body }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
                 }
                 "export" => {
                     let pk = self.peek_tok()?;
                     if !self.is_at(pk, TT::Punc, Some("(")) {
+                        if self.token != self.top_stmt {
+                            ast::note_early_check();
+                        }
                         self.bump()?;
                         let node = self.export_statement()?;
                         if self.is(TT::Punc, Some(";")) {
@@ -830,9 +863,14 @@ impl<'a> Parser<'a> {
                 Data::Symbol { name, .. } => name.clone(),
                 _ => String::new(),
             };
-            if let Some(frame) = self.labels.iter_mut().rev().find(|l| l.name == lname) {
+            if let Some(at) = self.labels.iter().rposition(|l| l.name == lname) {
+                if at < self.static_labels {
+                    // The label is outside the class static block this is in: the scope pass
+                    // starts its labels again there, and throws.
+                    ast::note_early_check();
+                }
                 if !is_break {
-                    frame.continues.push(idx);
+                    self.labels[at].continues.push(idx);
                 }
             } else {
                 return Err(self.croak(format!("Undefined label {lname}")));
@@ -1077,11 +1115,14 @@ impl<'a> Parser<'a> {
     }
 
     fn using_decl(&mut self, no_in: bool) -> Result<N, ParseError> {
+        // The compressor binds a `using` name as a `var`: its redeclarations are not seen there.
+        ast::note_early_check();
         self.var_decl(DefKind::Using, no_in, false)
     }
 
     fn await_using(&mut self, no_in: bool) -> Result<N, ParseError> {
         // Caller already consumed `await`. The declaration starts there.
+        ast::note_early_check();
         let start = self.prev.unwrap_or(self.token);
         self.bump()?;
         let defs = self.vardefs(no_in, DefKind::Using, SymKind::Using, true)?;
@@ -1164,6 +1205,7 @@ impl<'a> Parser<'a> {
     fn function_body(&mut self, block: bool, generator: bool, async_: bool, parse_params: bool, name: Option<&N>) -> Result<(Vec<N>, Vec<N>), ParseError> {
         let loop_ = self.in_loop;
         let labels = self.labels.clone();
+        let static_labels = std::mem::replace(&mut self.static_labels, usize::MAX);
         let gen = self.in_generator;
         let asy = self.in_async;
         self.in_function += 1;
@@ -1200,6 +1242,7 @@ impl<'a> Parser<'a> {
         self.in_function -= 1;
         self.in_loop = loop_;
         self.labels = labels;
+        self.static_labels = static_labels;
         self.in_generator = gen;
         self.in_async = asy;
         Ok((args, body))
@@ -1547,6 +1590,10 @@ impl<'a> Parser<'a> {
         let start = self.token;
         let quote = self.tz.quote(start);
         self.verify_symbol(&name, kind, start)?;
+        if name == "arguments" && matches!(kind, SymKind::Let | SymKind::Const | SymKind::Using) {
+            // A function's scope has `arguments` as a parameter: the scope pass throws on this.
+            ast::note_early_check();
+        }
         self.bump()?;
         let data = if name == "this" {
             Data::This
@@ -2281,9 +2328,11 @@ impl<'a> Parser<'a> {
                 let block_start = self.token;
                 self.bump()?;
                 let mut body = Vec::new();
+                let static_labels = std::mem::replace(&mut self.static_labels, self.labels.len());
                 while !self.is(TT::Punc, Some("}")) {
                     body.push(self.statement(false, false, false)?);
                 }
+                self.static_labels = static_labels;
                 self.bump()?;
                 let end = self.prev.unwrap_or(block_start);
                 return Ok((Some(self.mk(Data::StaticBlock { body }, block_start, end)), name));

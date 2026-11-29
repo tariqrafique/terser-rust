@@ -110,6 +110,23 @@ pub fn ids_minted() -> usize {
 }
 
 thread_local! {
+    static EARLY_CHECK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Something seen while the tree was built or analysed makes an error of terser's
+/// `figure_out_scope` possible (an `import` below the top level, a name declared twice with a
+/// `let`, a `break` out of a static block). Programs with no such sign are never examined for
+/// them; `terser::minify` runs `scope::check_early_errors` when this was noted.
+pub fn note_early_check() {
+    EARLY_CHECK.with(|c| c.set(true));
+}
+
+/// Whether [`note_early_check`] was called since the last call of this; clears it.
+pub fn take_early_check() -> bool {
+    EARLY_CHECK.with(|c| c.replace(false))
+}
+
+thread_local! {
     static COMMENTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 

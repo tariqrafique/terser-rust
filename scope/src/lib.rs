@@ -13,6 +13,9 @@ use std::rc::Rc;
 
 pub mod propmangle;
 
+mod early;
+pub use early::check_early_errors;
+
 const LEADING: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ$_";
 const DIGITS: &[u8] = b"0123456789";
 
@@ -232,6 +235,9 @@ pub fn js_regex(source: &str, flags: &str) -> Option<regex::Regex> {
 
 #[derive(Clone)]
 pub struct ScopeError {
+    /// `SyntaxError` for a `JS_Parse_Error` (terser's `js_error`), `Error` for a plain `Error`,
+    /// which has no position.
+    pub name: &'static str,
     pub message: String,
     pub line: u32,
     pub col: u32,
@@ -550,12 +556,6 @@ impl<'a> Analyzer<'a> {
     fn define(&mut self, scope: usize, node: &'a N, name: &'a str, kind: SymKind) -> Result<(), ScopeError> {
         let ptr = Rc::as_ptr(node) as usize;
         if let Some(id) = self.scopes[scope].vars.get(name).copied() {
-            if redeclares(&self.defs[id], kind) {
-                let (line, col, pos) = node.start.as_ref().map(|t| (t.line, t.col, t.pos)).unwrap_or((1, 0, 0));
-                let err = ScopeError { message: format!("\"{name}\" is redeclared"), line, col, pos };
-                self.error = Some(err.clone());
-                return Err(err);
-            }
             self.bind(ptr, id);
             if scope != self.cur || self.scopes[self.cur].block {
                 self.note_enclosed(self.cur, id);
@@ -1160,6 +1160,9 @@ impl<'a> Analyzer<'a> {
             Data::Symbol { kind, name, .. } if is_binding(*kind) => {
                 let where_ = if *kind == SymKind::Var { self.fn_scope } else { scope };
                 let _ = self.define(where_, n, name, *kind);
+                if *kind == SymKind::Var {
+                    self.rebind_var(n, name, where_);
+                }
                 if *kind == SymKind::Catch {
                     self.catch_syms.push((n, where_));
                     self.rename_events.push(RenameEvent::Catch(n));
@@ -1195,12 +1198,32 @@ impl<'a> Analyzer<'a> {
                 let scope = if kind == SymKind::Var || kind == SymKind::Funarg { self.fn_scope } else { self.cur };
                 if !self.node_def.contains_key(&(Rc::as_ptr(n) as usize)) {
                     let _ = self.define(scope, n, name, kind);
+                    if kind == SymKind::Var {
+                        self.rebind_var(n, name, scope);
+                    }
                 } else {
                     // The node is at a second place in the tree.
                     self.rebound = true;
                 }
             }
             _ => {}
+        }
+    }
+
+    /// terser `figure_out_scope`, `defun !== scope`: a `var` in a block takes the definition the
+    /// block's scope chain finds, which a `let`, `const` or `using` of the same name in between is
+    /// (a redeclaration the spec rejects and terser does not).
+    fn rebind_var(&mut self, n: &'a N, name: &str, def_scope: usize) {
+        if def_scope == self.cur {
+            return;
+        }
+        let ptr = Rc::as_ptr(n) as usize;
+        if let Some(found) = self.find(self.cur, name) {
+            if self.node_def.get(&ptr).is_some_and(|&d| d as usize != found)
+                && matches!(self.defs[found].kind, SymKind::Let | SymKind::Const | SymKind::Using)
+            {
+                self.bind(ptr, found);
+            }
         }
     }
 
@@ -1729,21 +1752,6 @@ fn is_binding(kind: SymKind) -> bool {
 
 fn body_is_strict(body: &[N]) -> bool {
     body.iter().any(|n| matches!(&n.data, Data::Directive { value, .. } if value == "use strict"))
-}
-
-fn redeclares(old: &Def<'_>, kind: SymKind) -> bool {
-    let block = matches!(kind, SymKind::Let | SymKind::Const | SymKind::Using | SymKind::Class | SymKind::DefClass | SymKind::Catch);
-    let old_block = matches!(old.kind, SymKind::Let | SymKind::Const | SymKind::Using | SymKind::Class | SymKind::DefClass | SymKind::Catch);
-    if block && old_block {
-        return true;
-    }
-    if block && matches!(old.kind, SymKind::Defun | SymKind::Var) {
-        return true;
-    }
-    if matches!(kind, SymKind::Defun | SymKind::Var) && old_block {
-        return true;
-    }
-    false
 }
 
 fn is_reserved(name: &str) -> bool {

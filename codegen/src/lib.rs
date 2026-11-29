@@ -2522,8 +2522,8 @@ fn needs_parens(out: &Out<'_>, node: &N) -> bool {
         Data::DefaultAssign { .. } => binary_needs_parens(p, node, "="),
         Data::PrivateIn { .. } => private_in_parens(p, node),
         Data::Yield { .. } => match &p.data {
-            Data::Binary { op, .. } if op != "=" => true,
-            Data::Assign { .. } => false,
+            // `AST_Assign` is an `AST_Binary`: `a += (yield)`, `a = yield`.
+            Data::Binary { op, .. } | Data::Assign { op, .. } if op != "=" => true,
             Data::Call { expr, .. } if Rc::ptr_eq(expr, node) => true,
             Data::Cond { cond, .. } if Rc::ptr_eq(cond, node) => true,
             Data::Unary { .. } => true,

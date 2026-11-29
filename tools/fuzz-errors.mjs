@@ -360,6 +360,7 @@ for (const c of [...pre, ...post_run]) {
             const sig = "CODE-compress/mangle";
             const g = groups.get(sig) ?? { n: 0, ex: [] };
             g.n++; if (g.ex.length < 50) g.ex.push(c); groups.set(sig, g);
+            diff_out.write(JSON.stringify({ sig, set: c.set, label: c.label, src: c.src, terser: c.t, port: c.r }) + "\n");
         }
         continue;
     }
