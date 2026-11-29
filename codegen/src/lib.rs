@@ -733,7 +733,7 @@ impl<'a> Out<'a> {
                             | Data::Dot { .. }
                             | Data::Sub { .. }
                             | Data::Class { stmt: false, .. }
-                            | Data::Func { kind: FuncKind::Expr | FuncKind::Arrow, .. }
+                            | Data::Func { kind: FuncKind::Expr, .. }
                     );
                     self.print("extends");
                     if parens {
@@ -3255,9 +3255,16 @@ fn even_backslashes(chars: &[char], i: usize) -> bool {
 }
 
 fn sort_flags(flags: &str) -> String {
+    // `new Set(flags.split(""))`: a flag that is repeated is kept once, the unknown ones in
+    // the order they first appear.
     let order = ['d', 'g', 'i', 'm', 's', 'u', 'y', 'v'];
     let mut out = String::new();
-    let mut rest: Vec<char> = flags.chars().collect();
+    let mut rest: Vec<char> = Vec::new();
+    for c in flags.chars() {
+        if !rest.contains(&c) {
+            rest.push(c);
+        }
+    }
     for f in order {
         if let Some(i) = rest.iter().position(|c| *c == f) {
             out.push(f);

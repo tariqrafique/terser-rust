@@ -5,10 +5,18 @@ use ast::{Data, DefKind, FuncKind, Key, MethodKind, N, Node, SymKind};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+/// The `name` of a `JS_Parse_Error`.
+pub const SYNTAX: &str = "SyntaxError";
+
 pub struct ParseError {
+    /// `SyntaxError`, or the name of the JavaScript error terser's own code throws on the input
+    /// (`TypeError` for a regexp with flags outside `\w`).
+    pub name: &'static str,
     pub message: String,
     pub line: u32,
     pub col: u32,
+    /// Offset in UTF-16 code units, as `JS_Parse_Error.pos`.
+    pub pos: u32,
 }
 
 /// terser `parse(text, options)` options that the port reads. `expression`,
@@ -115,6 +123,16 @@ struct Parser<'a> {
 struct LabelFrame {
     name: String,
     continues: Vec<usize>,
+}
+
+/// What terser's `as_property_name` gives back.
+enum PName {
+    /// `[expr]`
+    Computed(N),
+    /// `*`, which terser returns as `null`.
+    Star,
+    /// A name; `ty` is the type of the token it came from (terser's `prev().type`).
+    Name { name: String, ty: TT, quote: Option<char> },
 }
 
 struct Tracker {
@@ -254,14 +272,22 @@ impl<'a> Parser<'a> {
         }
     }
     fn perr(&self, e: PErr) -> ParseError {
-        ParseError { message: e.message, line: e.line, col: e.col }
+        ParseError { name: SYNTAX, message: e.message, line: e.line, col: e.col, pos: e.pos }
     }
     fn at(&self, msg: impl Into<String>, idx: usize) -> ParseError {
         let (line, col) = self.tz.line_col(idx);
-        ParseError { message: msg.into(), line, col }
+        ParseError { name: SYNTAX, message: msg.into(), line, col, pos: self.tz.tokpos() }
     }
+    /// `croak(msg, token.line, token.col, token.pos)`: the position is the token's own.
+    fn at_own(&self, msg: impl Into<String>, idx: usize) -> ParseError {
+        let (line, col) = self.tz.line_col(idx);
+        ParseError { name: SYNTAX, message: msg.into(), line, col, pos: self.tz.tok_pos(idx) }
+    }
+    /// terser `croak(msg)`: at the token the tokenizer read last, which is the peeked one
+    /// while a peek is held.
     fn croak(&self, msg: impl Into<String>) -> ParseError {
-        self.at(msg, self.token)
+        let (line, col, pos) = self.tz.last_tok();
+        ParseError { name: SYNTAX, message: msg.into(), line, col, pos }
     }
     fn unexpected(&self, idx: usize) -> ParseError {
         let ty = self.tz.ty(idx);
@@ -271,7 +297,7 @@ impl<'a> Parser<'a> {
     fn unexpected_tok(&self, tok: &Rc<ast::Tok>) -> ParseError {
         match self.tz.index_of_tok(tok) {
             Some(idx) => self.unexpected(idx),
-            None => ParseError { message: "Unexpected token".into(), line: tok.line, col: tok.col },
+            None => ParseError { name: SYNTAX, message: "Unexpected token".into(), line: tok.line, col: tok.col, pos: self.tz.tokpos() },
         }
     }
     fn expect(&mut self, ty: TT, val: &str) -> Result<(), ParseError> {
@@ -909,17 +935,14 @@ impl<'a> Parser<'a> {
         let catch = if self.is(TT::Keyword, Some("catch")) {
             let start = self.token;
             self.bump()?;
-            let arg = if self.is(TT::Punc, Some("(")) {
-                self.bump()?;
-                let a = if self.is(TT::Punc, Some("{")) || self.is(TT::Punc, Some("[")) {
-                    self.binding(SymKind::Catch, &mut Tracker::new(false, self.tz.has_directive("use strict"), false))?
-                } else {
-                    self.symbol(SymKind::Catch)?
-                };
+            let arg = if self.is(TT::Punc, Some("{")) {
+                None
+            } else {
+                self.expect_punc("(")?;
+                let mut tr = Tracker::new(true, self.tz.has_directive("use strict"), false);
+                let a = self.parameter(&mut tr, SymKind::Catch)?;
                 self.expect_punc(")")?;
                 Some(a)
-            } else {
-                None
             };
             let stmts = self.block()?;
             let bstart = self.prev.unwrap_or(start);
@@ -1047,7 +1070,7 @@ impl<'a> Parser<'a> {
             DefKind::Using => SymKind::Using,
         };
         let start = self.prev.unwrap_or(self.token);
-        let defs = self.vardefs(no_in, kind, sym)?;
+        let defs = self.vardefs(no_in, kind, sym, false)?;
         Ok(self.mk(Data::Defs { kind, defs, await_ }, start, self.prev.unwrap_or(start)))
     }
 
@@ -1059,11 +1082,11 @@ impl<'a> Parser<'a> {
         // Caller already consumed `await`. The declaration starts there.
         let start = self.prev.unwrap_or(self.token);
         self.bump()?;
-        let defs = self.vardefs(no_in, DefKind::Using, SymKind::Using)?;
+        let defs = self.vardefs(no_in, DefKind::Using, SymKind::Using, true)?;
         Ok(self.mk(Data::Defs { kind: DefKind::Using, defs, await_: true }, start, self.prev.unwrap_or(start)))
     }
 
-    fn vardefs(&mut self, no_in: bool, kind: DefKind, sym: SymKind) -> Result<Vec<N>, ParseError> {
+    fn vardefs(&mut self, no_in: bool, kind: DefKind, sym: SymKind, await_: bool) -> Result<Vec<N>, ParseError> {
         let mut defs = Vec::new();
         loop {
             let start = self.token;
@@ -1084,7 +1107,7 @@ impl<'a> Parser<'a> {
                     Some(self.expression(false, no_in)?)
                 } else if !no_in && matches!(kind, DefKind::Const | DefKind::Using) {
                     let label = match kind {
-                        DefKind::Const => "const",
+                        DefKind::Using if await_ => "await using",
                         DefKind::Using => "using",
                         _ => "const",
                     };
@@ -1177,7 +1200,7 @@ impl<'a> Parser<'a> {
         self.expect_punc("(")?;
         let mut params = Vec::new();
         while !self.is(TT::Punc, Some(")")) {
-            params.push(self.parameter(&mut tr)?);
+            params.push(self.parameter(&mut tr, SymKind::Funarg)?);
             if !self.is(TT::Punc, Some(")")) {
                 self.expect_punc(",")?;
             }
@@ -1186,18 +1209,19 @@ impl<'a> Parser<'a> {
             }
         }
         self.bump()?;
-        self.check_strict(&tr)?;
         Ok(params)
     }
 
-    fn parameter(&mut self, tr: &mut Tracker) -> Result<N, ParseError> {
+    /// terser `parameter(used_parameters, symbol_type)`: a function parameter or a catch
+    /// parameter (`sym` `Catch`), with its default and rest forms.
+    fn parameter(&mut self, tr: &mut Tracker, sym: SymKind) -> Result<N, ParseError> {
         let mut expand = None;
-        if self.is(TT::Expand, None) || self.is(TT::Punc, Some("...")) || self.tv() == "..." {
+        if self.is(TT::Expand, None) {
             expand = Some(self.token);
             tr.spread = true;
             self.bump()?;
         }
-        let mut param = self.binding(SymKind::Funarg, tr)?;
+        let mut param = self.binding(sym, tr)?;
         if self.is(TT::Operator, Some("=")) && expand.is_none() {
             tr.default_assign = true;
             let start = self.token_index_of(&param).unwrap_or(self.token);
@@ -1227,185 +1251,280 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// `UsedParametersTracker.add_parameter(token)` for the token `tok`, which is the current one.
+    fn add_parameter(&self, tr: &mut Tracker, tok: usize) -> Result<(), ParseError> {
+        let name = self.tz.val_str(tok);
+        if tr.names.contains(&name) {
+            if tr.duplicate.is_none() {
+                tr.duplicate = Some(tok);
+            }
+            return self.check_strict(tr);
+        }
+        if tr.is_param {
+            match name.as_str() {
+                "arguments" | "eval" | "yield" => {
+                    if tr.strict {
+                        return Err(self.at(format!("Unexpected {name} identifier as parameter inside strict mode"), tok));
+                    }
+                }
+                // The names `RESERVED_WORDS` holds that are not tokens of their own.
+                "enum" | "import" | "super" | "this" => return Err(self.unexpected(self.token)),
+                _ => {}
+            }
+        }
+        tr.names.insert(name);
+        Ok(())
+    }
+
+    /// terser `binding_element(used_parameters, symbol_type)`: a name, or an array or object
+    /// pattern. The quirks are terser's: `is_expand` stays set once a `...` was read, so the
+    /// elements after it are held to the rest rules too.
     fn binding(&mut self, sym: SymKind, tr: &mut Tracker) -> Result<N, ParseError> {
+        let first_token = self.token;
         if self.is(TT::Punc, Some("[")) {
-            return self.array_binding(sym, tr);
+            self.bump()?;
+            let mut names: Vec<N> = Vec::new();
+            let mut first = true;
+            let mut is_expand = false;
+            let mut expand_token = first_token;
+            while !self.is(TT::Punc, Some("]")) {
+                if first {
+                    first = false;
+                } else {
+                    self.expect_punc(",")?;
+                }
+                if self.is(TT::Expand, None) {
+                    is_expand = true;
+                    expand_token = self.token;
+                    tr.spread = true;
+                    self.bump()?;
+                }
+                if self.is(TT::Punc, None) {
+                    match self.tv() {
+                        "," => {
+                            names.push(self.mk(Data::Hole, self.token, self.token));
+                            continue;
+                        }
+                        "]" => {}
+                        "[" | "{" => {
+                            let b = self.binding(sym, tr)?;
+                            names.push(b);
+                        }
+                        _ => return Err(self.unexpected(self.token)),
+                    }
+                } else if self.is(TT::Name, None) {
+                    self.add_parameter(tr, self.token)?;
+                    let s = self.symbol(sym)?;
+                    names.push(s);
+                } else {
+                    return Err(self.croak("Invalid function parameter"));
+                }
+                if self.is(TT::Operator, Some("=")) && !is_expand {
+                    tr.default_assign = true;
+                    self.bump()?;
+                    let right = self.expression(false, false)?;
+                    if let Some(left) = names.pop() {
+                        let start = self.token_index_of(&left).unwrap_or(first_token);
+                        names.push(self.mk(Data::DefaultAssign { left, right }, start, self.prev.unwrap_or(start)));
+                    }
+                }
+                if is_expand {
+                    if !self.is(TT::Punc, Some("]")) {
+                        return Err(self.croak("Rest element must be last element"));
+                    }
+                    // `elements[elements.length - 1] = ...` on an empty list sets a property
+                    // that is no element.
+                    if let Some(last) = names.pop() {
+                        names.push(self.mk(Data::Spread { expr: last }, expand_token, expand_token));
+                    }
+                }
+            }
+            self.expect_punc("]")?;
+            self.check_strict(tr)?;
+            return Ok(self.mk(Data::Destructuring { array: true, names }, first_token, self.prev.unwrap_or(first_token)));
         }
         if self.is(TT::Punc, Some("{")) {
-            return self.object_binding(sym, tr);
+            self.bump()?;
+            let mut names: Vec<N> = Vec::new();
+            let mut first = true;
+            let mut is_expand = false;
+            let mut expand_token = first_token;
+            while !self.is(TT::Punc, Some("}")) {
+                if first {
+                    first = false;
+                } else {
+                    self.expect_punc(",")?;
+                }
+                if self.is(TT::Expand, None) {
+                    is_expand = true;
+                    expand_token = self.token;
+                    tr.spread = true;
+                    self.bump()?;
+                }
+                if self.is(TT::Name, None) && self.peek_is_key_end()? {
+                    self.add_parameter(tr, self.token)?;
+                    let start = self.prev.unwrap_or(self.token);
+                    let value = self.symbol(sym)?;
+                    let end = self.prev.unwrap_or(start);
+                    if is_expand {
+                        names.push(self.mk(Data::Spread { expr: value }, expand_token, end));
+                    } else {
+                        let key_name = match &value.data {
+                            Data::Symbol { name, .. } => name.clone(),
+                            _ => String::new(),
+                        };
+                        names.push(self.mk(
+                            Data::Prop {
+                                method: None,
+                                key: Key::Static { name: key_name, quote: None },
+                                value,
+                                static_: false,
+                                private: false,
+                                generator: false,
+                                async_: false,
+                            },
+                            start,
+                            end,
+                        ));
+                    }
+                } else if self.is(TT::Punc, Some("}")) {
+                    continue;
+                } else {
+                    let property_token = self.token;
+                    let property = self.as_property_name()?;
+                    let prev = self.prev.unwrap_or(property_token);
+                    match property {
+                        PName::Star => return Err(self.unexpected(prev)),
+                        PName::Name { name, ty: TT::Name, .. } if !self.is(TT::Punc, Some(":")) => {
+                            let value = self.mk(Data::Symbol { name: name.clone(), kind: sym, quote: None }, prev, prev);
+                            names.push(self.mk(
+                                Data::Prop {
+                                    method: None,
+                                    key: Key::Static { name, quote: None },
+                                    value,
+                                    static_: false,
+                                    private: false,
+                                    generator: false,
+                                    async_: false,
+                                },
+                                prev,
+                                prev,
+                            ));
+                        }
+                        property => {
+                            self.expect_punc(":")?;
+                            let key = match property {
+                                PName::Computed(expr) => Key::Computed(expr),
+                                PName::Name { name, quote, .. } => Key::Static { name, quote },
+                                PName::Star => unreachable!(),
+                            };
+                            let value = self.binding(sym, tr)?;
+                            names.push(self.mk(
+                                Data::Prop { method: None, key, value, static_: false, private: false, generator: false, async_: false },
+                                property_token,
+                                self.prev.unwrap_or(property_token),
+                            ));
+                        }
+                    }
+                }
+                if is_expand {
+                    if !self.is(TT::Punc, Some("}")) {
+                        return Err(self.croak("Rest element must be last element"));
+                    }
+                } else if self.is(TT::Operator, Some("=")) {
+                    tr.default_assign = true;
+                    self.bump()?;
+                    let right = self.expression(false, false)?;
+                    if let Some(last) = names.pop() {
+                        let last = match &last.data {
+                            Data::Prop { method, key, value, static_, private, generator, async_ } => {
+                                let start = self.token_index_of(value).unwrap_or(first_token);
+                                let value = self.mk(Data::DefaultAssign { left: value.clone(), right }, start, self.prev.unwrap_or(start));
+                                Node::make(
+                                    &last,
+                                    Data::Prop {
+                                        method: *method,
+                                        key: key.clone(),
+                                        value,
+                                        static_: *static_,
+                                        private: *private,
+                                        generator: *generator,
+                                        async_: *async_,
+                                    },
+                                )
+                            }
+                            _ => last,
+                        };
+                        names.push(last);
+                    }
+                }
+            }
+            self.expect_punc("}")?;
+            self.check_strict(tr)?;
+            return Ok(self.mk(Data::Destructuring { array: false, names }, first_token, self.prev.unwrap_or(first_token)));
         }
         if self.is(TT::Name, None) {
-            if self.tv() == "this" {
-                return Err(self.unexpected(self.token));
-            }
-            if tr.is_param {
-                self.track_name(tr, self.token)?;
-            }
+            self.add_parameter(tr, self.token)?;
             return self.symbol(sym);
         }
         Err(self.croak("Invalid function parameter"))
     }
 
-    fn track_name(&mut self, tr: &mut Tracker, tok: usize) -> Result<(), ParseError> {
-        let name = self.tz.val_str(tok);
-        if !tr.names.insert(name.clone()) {
-            if tr.duplicate.is_none() {
-                tr.duplicate = Some(tok);
-            }
-            self.check_strict(tr)?;
-        } else if tr.is_param && tr.strict && matches!(name.as_str(), "arguments" | "eval" | "yield") {
-            return Err(self.at(format!("Unexpected {name} identifier as parameter inside strict mode"), tok));
+    /// `is_token(peek(), "punc") || is_token(peek(), "operator")` with a value in `[",", "}", "="]`.
+    fn peek_is_key_end(&mut self) -> Result<bool, ParseError> {
+        let pk = self.peek_tok()?;
+        let ty = self.tz.kind(pk);
+        if ty != TT::Punc && ty != TT::Operator {
+            return Ok(false);
         }
-        Ok(())
+        Ok(matches!(self.tz.static_val(pk), Some("," | "}" | "=")))
     }
 
-    fn array_binding(&mut self, sym: SymKind, tr: &mut Tracker) -> Result<N, ParseError> {
-        let start = self.token;
-        self.bump()?;
-        let mut names = Vec::new();
-        let mut first = true;
-        while !self.is(TT::Punc, Some("]")) {
-            if first {
-                first = false;
-            } else {
-                self.expect_punc(",")?;
-            }
-            if self.is(TT::Punc, Some("]")) {
-                break;
-            }
-            let mut expand = None;
-            if self.tv() == "..." {
-                expand = Some(self.token);
-                tr.spread = true;
-                self.bump()?;
-            }
-            if self.is(TT::Punc, Some(",")) {
-                names.push(self.mk(Data::Hole, self.token, self.token));
-                continue;
-            }
-            let mut el = self.binding(sym, tr)?;
-            if self.is(TT::Operator, Some("=")) && expand.is_none() {
-                tr.default_assign = true;
-                self.bump()?;
-                let right = self.expression(false, false)?;
-                el = self.mk(Data::DefaultAssign { left: el, right }, start, self.prev.unwrap_or(start));
-            }
-            if let Some(exp) = expand {
-                if !self.is(TT::Punc, Some("]")) {
-                    return Err(self.croak("Rest element must be last element"));
-                }
-                el = self.mk(Data::Spread { expr: el }, exp, exp);
-            }
-            names.push(el);
-        }
-        self.expect_punc("]")?;
-        Ok(self.mk(Data::Destructuring { array: true, names }, start, self.prev.unwrap_or(start)))
-    }
-
-    fn object_binding(&mut self, sym: SymKind, tr: &mut Tracker) -> Result<N, ParseError> {
-        let start = self.token;
-        self.bump()?;
-        let mut names = Vec::new();
-        let mut first = true;
-        while !self.is(TT::Punc, Some("}")) {
-            if first {
-                first = false;
-            } else {
-                self.expect_punc(",")?;
-            }
-            if self.is(TT::Punc, Some("}")) {
-                break;
-            }
-            if self.tv() == "..." {
-                let exp = self.token;
-                self.bump()?;
-                let expr = self.binding(sym, tr)?;
-                names.push(self.mk(Data::Spread { expr }, exp, self.prev.unwrap_or(exp)));
-                continue;
-            }
-            if self.is(TT::Punc, Some("[")) {
-                let prop_start = self.token;
-                self.bump()?;
-                let expr = self.expression(false, false)?;
-                self.expect_punc("]")?;
-                self.expect_punc(":")?;
-                let value = self.binding(sym, tr)?;
-                names.push(self.mk(
-                    Data::Prop {
-                        method: None,
-                        key: Key::Computed(expr),
-                        value,
-                        static_: false,
-                        private: false,
-                        generator: false,
-                        async_: false,
-                    },
-                    prop_start,
-                    self.prev.unwrap_or(prop_start),
-                ));
-                continue;
-            }
-            let prop_start = self.token;
-            if self.is(TT::Name, None) {
-                let pk = self.peek_tok()?;
-                let pv = self.tz.str_val(pk).unwrap_or("").to_string();
-                if matches!(pv.as_str(), "," | "}" | "=") {
-                    let key_name = self.sval();
-                    if tr.is_param {
-                        self.track_name(tr, self.token)?;
-                    }
-                    let value = self.symbol(sym)?;
-                    let mut value = value;
-                    if self.is(TT::Operator, Some("=")) {
-                        tr.default_assign = true;
-                        self.bump()?;
-                        let right = self.expression(false, false)?;
-                        value = self.mk(Data::DefaultAssign { left: value.clone(), right }, prop_start, self.prev.unwrap_or(prop_start));
-                    }
-                    names.push(self.mk(
-                        Data::Prop {
-                            method: None,
-                            key: Key::Static { name: key_name, quote: None },
-                            value,
-                            static_: false,
-                            private: false,
-                            generator: false,
-                            async_: false,
-                        },
-                        prop_start,
-                        self.prev.unwrap_or(prop_start),
-                    ));
-                    continue;
+    /// terser `as_property_name()`: a key of an object literal, class, pattern or import /
+    /// export list, with the token's type and quote that the callers look at.
+    fn as_property_name(&mut self) -> Result<PName, ParseError> {
+        let tok = self.token;
+        let ty = self.kind();
+        match ty {
+            TT::Punc => {
+                if self.tv() == "[" {
+                    self.bump()?;
+                    let ex = self.expression(false, false)?;
+                    self.expect_punc("]")?;
+                    Ok(PName::Computed(ex))
+                } else {
+                    Err(self.unexpected(tok))
                 }
             }
-            let (key, quote) = self.property_key()?;
-            self.expect_punc(":")?;
-            let mut value = self.binding(sym, tr)?;
-            if self.is(TT::Operator, Some("=")) {
+            TT::Operator => {
+                if self.tv() == "*" {
+                    self.bump()?;
+                    return Ok(PName::Star);
+                }
+                if !matches!(self.tv(), "delete" | "in" | "instanceof" | "new" | "typeof" | "void") {
+                    return Err(self.unexpected(tok));
+                }
+                let name = self.sval();
                 self.bump()?;
-                let right = self.expression(false, false)?;
-                value = self.mk(Data::DefaultAssign { left: value, right }, prop_start, self.prev.unwrap_or(prop_start));
+                Ok(PName::Name { name, ty, quote: None })
             }
-            let key = match key {
-                Some(k) => Key::Static { name: k, quote },
-                None => return Err(self.unexpected(prop_start)),
-            };
-            names.push(self.mk(
-                Data::Prop {
-                    method: None,
-                    key,
-                    value,
-                    static_: false,
-                    private: false,
-                    generator: false,
-                    async_: false,
-                },
-                prop_start,
-                self.prev.unwrap_or(prop_start),
-            ));
+            TT::Name | TT::PrivateName | TT::Str | TT::Keyword | TT::Atom => {
+                let name = self.sval();
+                let quote = self.tz.quote(tok);
+                self.bump()?;
+                Ok(PName::Name { name, ty, quote })
+            }
+            TT::Num | TT::BigInt => {
+                let name = if ty == TT::Num {
+                    self.tz.num_val(tok).map(crate::token::js_num_to_string).unwrap_or_else(|| self.sval())
+                } else {
+                    self.sval()
+                };
+                self.bump()?;
+                Ok(PName::Name { name, ty, quote: None })
+            }
+            _ => Err(self.unexpected(tok)),
         }
-        self.expect_punc("}")?;
-        Ok(self.mk(Data::Destructuring { array: false, names }, start, self.prev.unwrap_or(start)))
     }
 
     fn symbol(&mut self, kind: SymKind) -> Result<N, ParseError> {
@@ -1595,17 +1714,20 @@ impl<'a> Parser<'a> {
             self.handle_regexp()?;
             let expr = self.maybe_unary(false)?;
             if matches!(op.as_str(), "++" | "--") && !is_assignable(&expr) {
-                return Err(self.at(format!("Invalid use of {op} operator"), start));
+                return Err(self.at_own(format!("Invalid use of {op} operator"), start));
             }
             if op == "delete" {
                 if let Data::Symbol { kind: SymKind::Ref, .. } = &expr.data {
                     if self.tz.has_directive("use strict") {
                         let line = expr.start.as_ref().map(|t| t.line).unwrap_or(0);
                         let col = expr.start.as_ref().map(|t| t.col).unwrap_or(0);
+                        let pos = expr.start.as_ref().map(|t| t.pos).unwrap_or(0);
                         return Err(ParseError {
+                            name: SYNTAX,
                             message: "Calling delete on expression not allowed in strict mode".into(),
                             line,
                             col,
+                            pos,
                         });
                     }
                 }
@@ -1620,7 +1742,7 @@ impl<'a> Parser<'a> {
             }
             let op = self.sval();
             if !is_assignable(&val) {
-                return Err(self.at(format!("Invalid use of {op} operator"), self.token));
+                return Err(self.at_own(format!("Invalid use of {op} operator"), self.token));
             }
             let end = self.token;
             self.bump()?;
@@ -1765,7 +1887,17 @@ impl<'a> Parser<'a> {
             },
             TT::Regexp => {
                 let raw = self.sval();
-                let (source, flags) = split_regexp(&raw);
+                // The match is null for flags with a character outside [A-Za-z0-9_], and the
+                // destructuring of null throws.
+                let Some((source, flags)) = split_regexp(&raw) else {
+                    return Err(ParseError {
+                        name: "TypeError",
+                        message: "object null is not iterable (cannot read property Symbol(Symbol.iterator))".into(),
+                        line: 0,
+                        col: 0,
+                        pos: 0,
+                    });
+                };
                 Data::RegExp { source, flags }
             }
             TT::Atom => match self.tv() {
@@ -2044,8 +2176,9 @@ impl<'a> Parser<'a> {
         Ok(self.mk(Data::Array { elements }, start, self.prev.unwrap_or(start)))
     }
 
+    /// terser `object_or_destructuring_`.
     fn object_lit(&mut self) -> Result<N, ParseError> {
-        let start = self.token;
+        let first_start = self.token;
         self.expect_punc("{")?;
         let mut props = Vec::new();
         let mut first = true;
@@ -2056,150 +2189,138 @@ impl<'a> Parser<'a> {
                 self.expect_punc(",")?;
             }
             if self.is(TT::Punc, Some("}")) {
+                // allow trailing comma
                 break;
             }
-            let prop_start = self.token;
+            let start = self.token;
+            if self.is(TT::Expand, None) {
+                self.bump()?;
+                let expr = self.expression(false, false)?;
+                props.push(self.mk(Data::Spread { expr }, start, self.prev.unwrap_or(start)));
+                continue;
+            }
             if self.is(TT::PrivateName, None) {
                 return Err(self.croak("private fields are not allowed in an object"));
             }
-            if self.tv() == "..." {
-                self.bump()?;
-                let expr = self.expression(false, false)?;
-                props.push(self.mk(Data::Spread { expr }, prop_start, self.prev.unwrap_or(prop_start)));
-                continue;
-            }
-            if let Some(prop) = self.method_or_key(false)? {
-                // terser `object_or_destructuring_`: `annotate(kv)` and the accessors' `annotate`.
-                self.annotate(&prop, prop.start.as_deref());
-                props.push(prop);
-                continue;
-            }
-            let (key_name, quote) = self.property_key()?;
-            let value = if !self.is(TT::Punc, Some(":")) {
-                let name = key_name.clone().unwrap_or_default();
-                self.mk(Data::Symbol { name, kind: SymKind::Ref, quote: None }, self.prev.unwrap_or(prop_start), self.prev.unwrap_or(prop_start))
+            let name = self.as_property_name()?;
+            let value;
+            let prop_name;
+            if !self.is(TT::Punc, Some(":")) {
+                // A name that is no key of a method: a shorthand property, the name of which
+                // stays a name (`{[a]}` has the string of the computed key node as its name).
+                let (concise, name) = self.object_or_class_property(name, start, false)?;
+                if let Some(concise) = concise {
+                    props.push(concise);
+                    continue;
+                }
+                let prev = self.prev.unwrap_or(start);
+                let sym = match &name {
+                    PName::Name { name, .. } => name.clone(),
+                    PName::Computed(_) => "[object Object]".to_string(),
+                    PName::Star => "null".to_string(),
+                };
+                value = self.mk(Data::Symbol { name: sym, kind: SymKind::Ref, quote: None }, prev, prev);
+                prop_name = name;
+            } else if let PName::Star = name {
+                return Err(self.unexpected(self.prev.unwrap_or(start)));
             } else {
                 self.bump()?;
-                self.expression(false, false)?
-            };
-            let key = match key_name {
-                Some(name) => Key::Static { name, quote },
-                None => return Err(self.unexpected(prop_start)),
+                value = self.expression(false, false)?;
+                prop_name = name;
+            }
+            let mut value = value;
+            if self.is(TT::Operator, Some("=")) {
+                self.bump()?;
+                let right = self.expression(false, false)?;
+                let left_start = self.token_index_of(&value).unwrap_or(start);
+                value = self.mk(Data::DefaultAssign { left: value, right }, left_start, self.prev.unwrap_or(start));
+            }
+            let (key, _) = match prop_name {
+                PName::Name { name, quote, .. } => (Key::Static { name, quote }, ()),
+                PName::Computed(expr) => (Key::Computed(expr), ()),
+                PName::Star => return Err(self.unexpected(self.token)),
             };
             let prop = self.mk(
                 Data::Prop { method: None, key, value, static_: false, private: false, generator: false, async_: false },
-                prop_start,
-                self.prev.unwrap_or(prop_start),
+                start,
+                self.prev.unwrap_or(start),
             );
             self.annotate(&prop, prop.start.as_deref());
             props.push(prop);
         }
-        self.expect_punc("}")?;
-        Ok(self.mk(Data::Object { props }, start, self.prev.unwrap_or(start)))
+        self.bump()?;
+        Ok(self.mk(Data::Object { props }, first_start, self.prev.unwrap_or(first_start)))
     }
 
-    fn method_or_key(&mut self, is_class: bool) -> Result<Option<N>, ParseError> {
-        let start = self.token;
-        let mut static_ = false;
-        let mut async_ = false;
-        let mut generator = false;
-        let mut accessor: Option<String> = None;
-        if is_class && self.is(TT::Name, Some("static")) {
-            let pk = self.peek_tok()?;
-            let next_is_method_end = self.is_at(pk, TT::Punc, Some("("))
-                || self.is_at(pk, TT::Punc, Some(","))
-                || self.is_at(pk, TT::Punc, Some("}"))
-                || self.is_at(pk, TT::Punc, Some(";"))
-                || self.is_at(pk, TT::Operator, Some("="));
-            if !next_is_method_end {
-                if self.is_at(pk, TT::Punc, Some("{")) {
-                    self.bump()?;
-                    let body = self.block()?;
-                    return Ok(Some(self.mk(Data::StaticBlock { body }, start, self.prev.unwrap_or(start))));
+    /// `is_not_method_start()` of terser's `object_or_class_property`.
+    fn not_method_start(&self, is_private: bool) -> bool {
+        !self.is(TT::Punc, Some("("))
+            && !self.is(TT::Punc, Some(","))
+            && !self.is(TT::Punc, Some("}"))
+            && !self.is(TT::Punc, Some(";"))
+            && !self.is(TT::Operator, Some("="))
+            && !is_private
+    }
+
+    /// terser `get_symbol_ast(name, ..)` as a key: a string is a name, a computed key is its
+    /// node, `null` (a `*` read as a name) is an unexpected token.
+    fn symbol_key(&self, name: PName, is_private: bool) -> Result<Key, ParseError> {
+        match name {
+            PName::Name { name, quote, .. } => Ok(if is_private { Key::Private(name) } else { Key::Static { name, quote } }),
+            PName::Computed(expr) => Ok(Key::Computed(expr)),
+            PName::Star => Err(self.unexpected(self.token)),
+        }
+    }
+
+    /// terser `object_or_class_property(name, start, is_class)`, called after the first token of
+    /// the key was read as `name`: the modifiers (`static`, `async`, `*`, `get`, `set`), the
+    /// accessor, method or class field. Without any it returns the (possibly renewed) name back
+    /// for a shorthand property.
+    fn object_or_class_property(&mut self, name: PName, start: usize, is_class: bool) -> Result<(Option<N>, PName), ParseError> {
+        let name_is = |n: &PName, s: &str| matches!(n, PName::Name { name, .. } if name == s);
+        let mut name = name;
+        let mut is_private = self.prev.is_some_and(|p| self.tz.kind(p) == TT::PrivateName);
+        let mut is_async = false;
+        let mut is_static = false;
+        let mut is_generator = false;
+        let mut accessor: Option<MethodKind> = None;
+
+        if is_class && name_is(&name, "static") && self.not_method_start(is_private) {
+            if self.is(TT::Punc, Some("{")) {
+                let block_start = self.token;
+                self.bump()?;
+                let mut body = Vec::new();
+                while !self.is(TT::Punc, Some("}")) {
+                    body.push(self.statement(false, false, false)?);
                 }
-                static_ = true;
                 self.bump()?;
+                let end = self.prev.unwrap_or(block_start);
+                return Ok((Some(self.mk(Data::StaticBlock { body }, block_start, end)), name));
             }
+            is_static = true;
+            name = self.as_property_name()?;
         }
-        if self.tv() == "async" {
-            let pk = self.peek_tok()?;
-            let ends = self.is_at(pk, TT::Punc, Some("("))
-                || self.is_at(pk, TT::Punc, Some(":"))
-                || self.is_at(pk, TT::Operator, Some("="))
-                || self.is_at(pk, TT::Punc, Some(";"))
-                || self.is_at(pk, TT::Punc, Some("}"))
-                || self.is_at(pk, TT::Punc, Some(","));
-            if !ends && !self.is(TT::PrivateName, None) {
-                async_ = true;
-                self.bump()?;
-            }
+        if name_is(&name, "async") && self.not_method_start(is_private) {
+            is_async = true;
+            name = self.as_property_name()?;
         }
-        if self.is(TT::Operator, Some("*")) {
-            generator = true;
-            self.bump()?;
+        if self.prev.is_some_and(|p| self.tz.kind(p) == TT::Operator && self.tz.val_is(p, "*")) {
+            is_generator = true;
+            name = self.as_property_name()?;
         }
-        if self.tv() == "get" || self.tv() == "set" {
-            let pk = self.peek_tok()?;
-            let ends = self.is_at(pk, TT::Punc, Some("("))
-                || self.is_at(pk, TT::Punc, Some(":"))
-                || self.is_at(pk, TT::Operator, Some("="))
-                || self.is_at(pk, TT::Punc, Some(";"))
-                || self.is_at(pk, TT::Punc, Some("}"))
-                || self.is_at(pk, TT::Punc, Some(","));
-            if !ends {
-                accessor = Some(self.sval());
-                self.bump()?;
-            }
+        if (name_is(&name, "get") || name_is(&name, "set")) && self.not_method_start(is_private) {
+            accessor = Some(if name_is(&name, "get") { MethodKind::Get } else { MethodKind::Set });
+            name = self.as_property_name()?;
         }
-        if self.is(TT::Punc, Some("(")) && !is_class {
-            // concise method whose name was already... we haven't read the name.
+        if !is_private && self.prev.is_some_and(|p| self.tz.kind(p) == TT::PrivateName) {
+            is_private = true;
         }
-        let private = self.is(TT::PrivateName, None);
-        let key_tok = self.token;
-        let quote = self.tz.quote(key_tok);
-        let key = if self.is(TT::Punc, Some("[")) {
-            self.bump()?;
-            let expr = self.expression(false, false)?;
-            self.expect_punc("]")?;
-            Key::Computed(expr)
-        } else if self.is(TT::Operator, None) && self.tv().chars().all(|c| c.is_ascii_alphabetic()) {
-            let name = self.sval();
-            self.bump()?;
-            Key::Static { name, quote: None }
-        } else if self.is(TT::Name, None)
-            || self.is(TT::PrivateName, None)
-            || self.is(TT::Str, None)
-            || self.is(TT::Keyword, None)
-            || self.is(TT::Atom, None)
-            || self.is(TT::Num, None)
-            || self.is(TT::BigInt, None)
-            || (self.is(TT::Operator, None) && matches!(self.tv(), "delete" | "in" | "instanceof" | "new" | "typeof" | "void"))
-        {
-            let name = if self.is(TT::Num, None) {
-                self.tz.num_val(self.token).map(crate::token::js_num_to_string).unwrap_or_else(|| self.sval())
-            } else {
-                self.sval()
-            };
-            self.bump()?;
-            if private && (self.is(TT::Keyword, Some("function")) || self.is(TT::Punc, Some("{"))) {
-                return Err(self.unexpected(self.token));
-            }
-            if private || self.tz.kind(key_tok) == TT::PrivateName {
-                Key::Private(name)
-            } else {
-                Key::Static { name, quote }
-            }
-        } else if is_class && (self.is(TT::Punc, Some(";")) || self.is(TT::Punc, Some("}"))) {
-            return Ok(None);
-        } else {
-            return Ok(None);
-        };
+
         if accessor.is_some() || self.is(TT::Punc, Some("(")) {
-            let method = match accessor.as_deref() {
-                Some("get") => Some(MethodKind::Get),
-                Some("set") => Some(MethodKind::Set),
-                _ => Some(MethodKind::Method),
-            };
+            let method = accessor.or(Some(MethodKind::Method));
+            let key_tok = self.token;
+            let key = self.symbol_key(name, is_private)?;
+            let (generator, async_) = if accessor.is_some() { (false, false) } else { (is_generator, is_async) };
             let (args, body) = self.function_body(true, generator, async_, true)?;
             let value = self.mk(
                 Data::Func {
@@ -2213,111 +2334,51 @@ impl<'a> Parser<'a> {
                 key_tok,
                 self.prev.unwrap_or(key_tok),
             );
-            let private_key = matches!(key, Key::Private(_));
-            return Ok(Some(self.mk(
-                Data::Prop { method, key, value, static_, private: private_key, generator, async_ },
+            let node = self.mk(
+                Data::Prop {
+                    method,
+                    key,
+                    value,
+                    static_: is_static,
+                    private: is_private,
+                    generator: is_generator && accessor.is_none(),
+                    async_: is_async && accessor.is_none(),
+                },
                 start,
                 self.prev.unwrap_or(start),
-            )));
+            );
+            self.annotate(&node, node.start.as_deref());
+            return Ok((Some(node), PName::Star));
         }
+
         if is_class {
-            let value = if self.is(TT::Operator, Some("=")) {
+            let key = self.symbol_key(name, is_private)?;
+            if self.is(TT::Operator, Some("=")) {
                 self.bump()?;
-                Some(self.expression(false, false)?)
-            } else {
-                None
-            };
-            if value.is_some()
+                let value = self.expression(false, false)?;
+                let node = self.mk(Data::Field { key, value: Some(value), static_: is_static, private: is_private }, start, self.prev.unwrap_or(start));
+                self.annotate(&node, node.start.as_deref());
+                return Ok((Some(node), PName::Star));
+            } else if self.is(TT::Name, None)
+                || self.is(TT::PrivateName, None)
+                || self.is(TT::Punc, Some("["))
+                || self.is(TT::Operator, Some("*"))
                 || self.is(TT::Punc, Some(";"))
                 || self.is(TT::Punc, Some("}"))
-                || self.is(TT::Punc, Some("["))
-                || self.is(TT::Name, None)
-                || self.is(TT::PrivateName, None)
                 || self.is(TT::Str, None)
                 || self.is(TT::Num, None)
                 || self.is(TT::BigInt, None)
-                || self.is(TT::Operator, Some("*"))
             {
-                if self.is(TT::Punc, Some(";")) {
-                    // semicolon printed by the field printer; consume it so the class loop progresses
-                    self.bump()?;
-                }
-                let private_key = matches!(key, Key::Private(_)) || private;
-                return Ok(Some(self.mk(
-                    Data::Field { key, value, static_, private: private_key },
-                    start,
-                    self.prev.unwrap_or(start),
-                )));
+                let node = self.mk(Data::Field { key, value: None, static_: is_static, private: is_private }, start, self.prev.unwrap_or(start));
+                self.annotate(&node, node.start.as_deref());
+                return Ok((Some(node), PName::Star));
             }
-            return Err(self.unexpected(self.token));
+            return Ok((None, PName::Star));
         }
-        // Not a method. Rewind is hard; signal the caller by returning None only when we didn't consume.
-        // We already consumed the key. Build a keyval and let the caller not double-read.
-        // Represent a pending key by returning a Prop with a dummy and let object_lit handle colon.
-        // If the next token is `:`, this is a keyval and we should not have returned None.
-        if self.is(TT::Punc, Some(":")) || self.is(TT::Operator, Some("=")) {
-            let value = if self.is(TT::Punc, Some(":")) {
-                self.bump()?;
-                self.expression(false, false)?
-            } else {
-                let name = match &key {
-                    Key::Static { name, .. } => name.clone(),
-                    _ => String::new(),
-                };
-                let sym = self.mk(Data::Symbol { name, kind: SymKind::Ref, quote: None }, key_tok, key_tok);
-                if self.is(TT::Operator, Some("=")) {
-                    self.bump()?;
-                    let right = self.expression(false, false)?;
-                    self.mk(Data::DefaultAssign { left: sym, right }, key_tok, self.prev.unwrap_or(key_tok))
-                } else {
-                    sym
-                }
-            };
-            return Ok(Some(self.mk(
-                Data::Prop { method: None, key, value, static_: false, private: false, generator: false, async_: false },
-                start,
-                self.prev.unwrap_or(start),
-            )));
-        }
-        let name = match &key {
-            Key::Static { name, .. } => name.clone(),
-            Key::Private(name) => name.clone(),
-            Key::Computed(_) => String::new(),
-        };
-        let value = self.mk(Data::Symbol { name, kind: SymKind::Ref, quote: None }, key_tok, key_tok);
-        Ok(Some(self.mk(
-            Data::Prop { method: None, key, value, static_: false, private: false, generator: false, async_: false },
-            start,
-            self.prev.unwrap_or(start),
-        )))
+        Ok((None, name))
     }
 
-    fn property_key(&mut self) -> Result<(Option<String>, Option<char>), ParseError> {
-        if self.is(TT::Punc, Some("[")) {
-            return Ok((None, None));
-        }
-        let word_op = self.is(TT::Operator, None) && self.tv().chars().all(|c| c.is_ascii_alphabetic());
-        let ok = self.is(TT::Name, None)
-            || self.is(TT::PrivateName, None)
-            || self.is(TT::Str, None)
-            || self.is(TT::Keyword, None)
-            || self.is(TT::Atom, None)
-            || self.is(TT::Num, None)
-            || self.is(TT::BigInt, None)
-            || word_op;
-        if !ok {
-            return Err(self.unexpected(self.token));
-        }
-        let quote = self.tz.quote(self.token);
-        let name = if self.is(TT::Num, None) {
-            self.tz.num_val(self.token).map(crate::token::js_num_to_string).unwrap_or_else(|| self.sval())
-        } else {
-            self.sval()
-        };
-        self.bump()?;
-        Ok((Some(name), quote))
-    }
-
+    /// terser `class_`, after the `class` keyword.
     fn class_decl(&mut self, stmt: bool, export_default: bool) -> Result<N, ParseError> {
         let start = self.prev.unwrap_or(self.token);
         self.tz.push_directives_stack();
@@ -2326,8 +2387,13 @@ impl<'a> Parser<'a> {
         if self.is(TT::Name, None) && self.tv() != "extends" {
             name = Some(self.symbol(if stmt { SymKind::DefClass } else { SymKind::Class })?);
         }
-        if stmt && name.is_none() && !export_default {
-            return Err(self.unexpected(self.token));
+        let mut stmt = stmt;
+        if stmt && name.is_none() {
+            if export_default {
+                stmt = false;
+            } else {
+                return Err(self.unexpected(self.token));
+            }
         }
         let extends = if self.tv() == "extends" {
             self.bump()?;
@@ -2342,21 +2408,21 @@ impl<'a> Parser<'a> {
             self.bump()?;
         }
         let mut props = Vec::new();
-        while !self.is(TT::Punc, Some("}")) && !self.is(TT::Eof, None) {
-            if let Some(prop) = self.method_or_key(true)? {
-                // terser `class_`: methods, accessors and class properties are annotated.
-                self.annotate(&prop, prop.start.as_deref());
-                props.push(prop);
-            } else {
+        while !self.is(TT::Punc, Some("}")) {
+            let prop_start = self.token;
+            let name = self.as_property_name()?;
+            let (method, _) = self.object_or_class_property(name, prop_start, true)?;
+            let Some(prop) = method else {
                 return Err(self.unexpected(self.token));
-            }
+            };
+            props.push(prop);
             while self.is(TT::Punc, Some(";")) {
                 self.bump()?;
             }
         }
         self.in_class = save;
-        self.expect_punc("}")?;
         self.tz.pop_directives_stack();
+        self.bump()?;
         Ok(self.mk(Data::Class { stmt, name, extends, props }, start, self.prev.unwrap_or(start)))
     }
 
@@ -2427,82 +2493,119 @@ impl<'a> Parser<'a> {
 
     fn at_node(&self, node: &N, msg: &str) -> ParseError {
         if let Some(t) = &node.start {
-            ParseError { message: msg.into(), line: t.line, col: t.col }
+            ParseError { name: SYNTAX, message: msg.into(), line: t.line, col: t.col, pos: self.tz.tokpos() }
         } else {
             self.croak(msg)
         }
     }
 
     fn to_fun_args_list(&mut self, exprs: Vec<N>) -> Result<Vec<N>, ParseError> {
-        exprs.into_iter().map(|e| self.to_fun_arg(e)).collect()
+        exprs.into_iter().map(|e| self.to_fun_arg(e, None)).collect()
     }
 
-    fn to_fun_arg(&mut self, ex: N) -> Result<N, ParseError> {
+    /// terser's `insert_default` of `to_fun_args`.
+    fn insert_default(&self, ex: N, default_value: Option<N>) -> N {
+        match default_value {
+            Some(right) => Node::spanned(ex.start.clone(), right.end.clone(), Data::DefaultAssign { left: ex, right }),
+            None => ex,
+        }
+    }
+
+    /// terser `to_fun_args(ex, default_seen_above)`: what an arrow's parenthesized list becomes as
+    /// parameters. Only names, patterns, defaults and rest elements are parameters; the first node
+    /// that is none of them is "Invalid function parameter".
+    fn to_fun_arg(&mut self, ex: N, default_seen_above: Option<N>) -> Result<N, ParseError> {
         match &ex.data {
-            Data::Symbol { name, .. } => {
-                let start = self.token_index_of(&ex).unwrap_or(self.token);
-                Ok(self.mk(Data::Symbol { name: name.clone(), kind: SymKind::Funarg, quote: None }, start, start))
+            Data::Object { props } => {
+                let names = props.iter().map(|p| self.to_fun_arg(p.clone(), None)).collect::<Result<Vec<_>, _>>()?;
+                let node = Node::spanned(ex.start.clone(), ex.end.clone(), Data::Destructuring { array: false, names });
+                Ok(self.insert_default(node, default_seen_above))
             }
-            Data::Assign { left, right, op, .. } if op == "=" => {
-                let left = self.to_fun_arg(left.clone())?;
-                let start = self.token_index_of(&ex).unwrap_or(self.token);
-                Ok(self.mk(Data::DefaultAssign { left, right: right.clone() }, start, start))
+            Data::Prop { method: None, key, value, static_, private, generator, async_ } => {
+                let value = self.to_fun_arg(value.clone(), None)?;
+                let node = Node::copy(
+                    &ex,
+                    Data::Prop {
+                        method: None,
+                        key: key.clone(),
+                        value,
+                        static_: *static_,
+                        private: *private,
+                        generator: *generator,
+                        async_: *async_,
+                    },
+                );
+                Ok(self.insert_default(node, default_seen_above))
             }
-            Data::Array { .. } | Data::Object { .. } => {
-                let pattern = self.to_destructuring(ex)?;
-                Ok(retag_param(pattern))
+            Data::Hole => Ok(ex),
+            Data::Destructuring { array, names } => {
+                let names = names.iter().map(|n| self.to_fun_arg(n.clone(), None)).collect::<Result<Vec<_>, _>>()?;
+                let node = Node::copy(&ex, Data::Destructuring { array: *array, names });
+                Ok(self.insert_default(node, default_seen_above))
+            }
+            Data::Symbol { name, kind: SymKind::Ref, .. } => {
+                let node = Node::spanned(ex.start.clone(), ex.end.clone(), Data::Symbol { name: name.clone(), kind: SymKind::Funarg, quote: None });
+                Ok(self.insert_default(node, default_seen_above))
             }
             Data::Spread { expr } => {
-                let inner = self.to_fun_arg(expr.clone())?;
-                let start = self.token_index_of(&ex).unwrap_or(self.token);
-                Ok(self.mk(Data::Spread { expr: inner }, start, start))
+                let expr = self.to_fun_arg(expr.clone(), None)?;
+                let node = Node::copy(&ex, Data::Spread { expr });
+                Ok(self.insert_default(node, default_seen_above))
             }
-            Data::Destructuring { .. } | Data::DefaultAssign { .. } => Ok(retag_param(ex)),
+            Data::Array { elements } => {
+                let names = elements.iter().map(|e| self.to_fun_arg(e.clone(), None)).collect::<Result<Vec<_>, _>>()?;
+                let node = Node::spanned(ex.start.clone(), ex.end.clone(), Data::Destructuring { array: true, names });
+                Ok(self.insert_default(node, default_seen_above))
+            }
+            Data::Assign { left, right, .. } => {
+                let inner = self.to_fun_arg(left.clone(), Some(right.clone()))?;
+                Ok(self.insert_default(inner, default_seen_above))
+            }
+            Data::DefaultAssign { left, right } => {
+                let left = self.to_fun_arg(left.clone(), None)?;
+                Ok(Node::copy(&ex, Data::DefaultAssign { left, right: right.clone() }))
+            }
             // `croak("Invalid function parameter", ex.start.line, ex.start.col)`
             _ => Err(self.at_node(&ex, "Invalid function parameter")),
         }
     }
 
+    /// terser `to_destructuring(node)`: an object or array literal on the left of `=` (or of `of` /
+    /// `in`) becomes a pattern. Nothing is checked of the elements except that a rest element is
+    /// last in an array; a spread in an object literal is left as it is.
     fn to_destructuring(&mut self, node: N) -> Result<N, ParseError> {
-        let data = node.data.clone();
-        match data {
+        match &node.data {
             Data::Object { props } => {
-                let mut names = Vec::new();
-                for p in props {
-                    names.push(self.to_destructuring(p)?);
-                }
-                let start = self.token_index_of_lost();
-                Ok(self.mk(Data::Destructuring { array: false, names }, start, start))
+                let names = props.iter().map(|p| self.to_destructuring(p.clone())).collect::<Result<Vec<_>, _>>()?;
+                Ok(Node::spanned(node.start.clone(), node.end.clone(), Data::Destructuring { array: false, names }))
             }
             Data::Array { elements } => {
-                let mut names = Vec::new();
-                for (i, el) in elements.into_iter().enumerate() {
-                    let last = false;
-                    let _ = (i, last);
+                let len = elements.len();
+                let mut names = Vec::with_capacity(len);
+                for (i, el) in elements.iter().enumerate() {
+                    let mut el = el.clone();
+                    if let Data::Spread { expr } = &el.data {
+                        if i + 1 != len {
+                            return Err(self.at_node(&el, "Spread must the be last element in destructuring array"));
+                        }
+                        let expr = self.to_destructuring(expr.clone())?;
+                        el = Node::copy(&el, Data::Spread { expr });
+                    }
                     names.push(self.to_destructuring(el)?);
                 }
-                let start = self.token;
-                Ok(self.mk(Data::Destructuring { array: true, names }, start, start))
+                Ok(Node::spanned(node.start.clone(), node.end.clone(), Data::Destructuring { array: true, names }))
             }
-            Data::Prop { key, value, .. } => {
-                let value = self.to_destructuring(value)?;
-                let start = self.token;
-                Ok(self.mk(
-                    Data::Prop { method: None, key, value, static_: false, private: false, generator: false, async_: false },
-                    start,
-                    start,
+            Data::Prop { method, key, value, static_, private, generator, async_ } => {
+                let value = self.to_destructuring(value.clone())?;
+                Ok(Node::copy(
+                    &node,
+                    Data::Prop { method: *method, key: key.clone(), value, static_: *static_, private: *private, generator: *generator, async_: *async_ },
                 ))
             }
             Data::Assign { left, right, .. } => {
-                let left = self.to_destructuring(left)?;
-                Ok(Node::make(&node, Data::DefaultAssign { left, right }))
+                Ok(Node::spanned(node.start.clone(), node.end.clone(), Data::DefaultAssign { left: left.clone(), right: right.clone() }))
             }
-            Data::Spread { expr } => {
-                let expr = self.to_destructuring(expr)?;
-                let start = self.token;
-                Ok(self.mk(Data::Spread { expr }, start, start))
-            }
-            other => Ok(Node::make(&node, other)),
+            _ => Ok(node),
         }
     }
 
@@ -2718,9 +2821,13 @@ impl<'a> Parser<'a> {
                 self.prev.unwrap_or(start),
             ));
         }
-        let pk = self.peek_tok()?;
+        // The peek is asked only after the other conditions: it would read the token after a
+        // `/` before `statement` can read that `/` as the start of a regexp.
         if self.is(TT::Punc, Some("{"))
-            || (is_default && (self.is(TT::Keyword, Some("class")) || self.is(TT::Keyword, Some("function"))) && self.is_at(pk, TT::Punc, None))
+            || (is_default && (self.is(TT::Keyword, Some("class")) || self.is(TT::Keyword, Some("function"))) && {
+                let pk = self.peek_tok()?;
+                self.is_at(pk, TT::Punc, None)
+            })
         {
             let value = self.expression(false, false)?;
             self.semicolon(false)?;
@@ -2850,20 +2957,15 @@ mod tests {
     }
 }
 
-fn split_regexp(raw: &str) -> (String, String) {
-    let bytes = raw.as_bytes();
-    if bytes.first() != Some(&b'/') {
-        return (raw.to_string(), String::new());
+/// `tok.value.match(/^\/(.*)\/(\w*)$/)` on a regexp token's value `/source/flags`: the source and
+/// the flags, or `None` where the match is null (a flag outside `[A-Za-z0-9_]`).
+fn split_regexp(raw: &str) -> Option<(String, String)> {
+    let end = raw.rfind('/').filter(|&i| i > 0)?;
+    let flags = &raw[end + 1..];
+    if !flags.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
     }
-    let mut i = raw.len();
-    while i > 1 && bytes[i - 1].is_ascii_alphanumeric() {
-        i -= 1;
-    }
-    if bytes.get(i - 1) == Some(&b'/') {
-        (raw[1..i - 1].to_string(), raw[i..].to_string())
-    } else {
-        (raw.trim_start_matches('/').trim_end_matches('/').to_string(), String::new())
-    }
+    Some((raw[1..end].to_string(), flags.to_string()))
 }
 
 /// Arrow parameters are parsed as expressions, then turned into a binding

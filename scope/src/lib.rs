@@ -235,6 +235,7 @@ pub struct ScopeError {
     pub message: String,
     pub line: u32,
     pub col: u32,
+    pub pos: u32,
 }
 
 /// The name mangler's result.
@@ -550,8 +551,8 @@ impl<'a> Analyzer<'a> {
         let ptr = Rc::as_ptr(node) as usize;
         if let Some(id) = self.scopes[scope].vars.get(name).copied() {
             if redeclares(&self.defs[id], kind) {
-                let (line, col) = node.start.as_ref().map(|t| (t.line, t.col)).unwrap_or((1, 0));
-                let err = ScopeError { message: format!("\"{name}\" is redeclared"), line, col };
+                let (line, col, pos) = node.start.as_ref().map(|t| (t.line, t.col, t.pos)).unwrap_or((1, 0, 0));
+                let err = ScopeError { message: format!("\"{name}\" is redeclared"), line, col, pos };
                 self.error = Some(err.clone());
                 return Err(err);
             }

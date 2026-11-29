@@ -30,15 +30,16 @@ pub struct PErr {
     pub message: String,
     pub line: u32,
     pub col: u32,
+    pub pos: u32,
     pub eof: bool,
 }
 
 impl PErr {
-    pub fn msg(message: impl Into<String>, line: u32, col: u32) -> Self {
-        Self { message: message.into(), line, col, eof: false }
+    pub fn msg(message: impl Into<String>, line: u32, col: u32, pos: u32) -> Self {
+        Self { message: message.into(), line, col, pos, eof: false }
     }
     pub fn eof() -> Self {
-        Self { message: String::new(), line: 0, col: 0, eof: true }
+        Self { message: String::new(), line: 0, col: 0, pos: 0, eof: true }
     }
 }
 
@@ -1155,6 +1156,19 @@ impl<'a> Tokenizer<'a> {
     pub fn nlb(&self, idx: usize) -> bool {
         self.tokens[idx].nlb
     }
+    /// `S.tokpos` of terser's tokenizer: where the token last read starts (a peeked token
+    /// counts). Every `croak` that names a token's line and column reports this position.
+    pub fn tokpos(&self) -> u32 {
+        self.tokpos as u32
+    }
+    /// `S.tokline`, `S.tokcol`, `S.tokpos`: where the token last read starts. terser's `croak`
+    /// without a position of its own reports this, which is the peeked token while one is held.
+    pub fn last_tok(&self) -> (u32, u32, u32) {
+        (self.tok_line, self.tok_col, self.tokpos as u32)
+    }
+    pub fn tok_pos(&self, idx: usize) -> u32 {
+        self.tokens[idx].pos
+    }
     pub fn line_col(&self, idx: usize) -> (u32, u32) {
         let t = &self.tokens[idx];
         (t.line, t.col)
@@ -1279,7 +1293,7 @@ impl<'a> Tokenizer<'a> {
     }
 
     fn parse_error(&self, msg: impl Into<String>) -> PErr {
-        PErr::msg(msg, self.tok_line, self.tok_col)
+        PErr::msg(msg, self.tok_line, self.tok_col, self.tokpos as u32)
     }
 
     /// terser `token(type, value)` for a non-comment token. `regex_allowed` is what terser

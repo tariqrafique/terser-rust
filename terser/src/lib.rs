@@ -74,14 +74,19 @@ pub struct Output {
 
 /// Failure from [`minify`].
 ///
-/// `name`, `line`, and `col` are set for parse errors so the board can match
-/// the oracle's canonical error text. Other failures use name `error`.
+/// A syntax error carries what terser's `JS_Parse_Error` does: `name` `SyntaxError`, `line`,
+/// `col`, `pos` (an offset in UTF-16 code units) and `filename` (`"0"`, the key terser gives a
+/// single string input). The board matches the oracle's canonical error text on `name`,
+/// `message`, `line` and `col`. Other failures use name `error`, or the JavaScript error's
+/// name, and have no position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MinifyError {
     name: String,
     message: String,
     line: Option<i64>,
     col: Option<i64>,
+    pos: Option<i64>,
+    filename: Option<String>,
 }
 
 impl MinifyError {
@@ -91,6 +96,8 @@ impl MinifyError {
             message: message.into(),
             line: None,
             col: None,
+            pos: None,
+            filename: None,
         }
     }
 
@@ -101,6 +108,8 @@ impl MinifyError {
             message: message.into(),
             line: None,
             col: None,
+            pos: None,
+            filename: None,
         }
     }
 
@@ -111,15 +120,20 @@ impl MinifyError {
             message: format!("`{key}` is not a supported option"),
             line: None,
             col: None,
+            pos: None,
+            filename: None,
         }
     }
 
-    pub fn syntax(message: impl Into<String>, line: u32, col: u32) -> Self {
+    pub fn syntax(message: impl Into<String>, line: u32, col: u32, pos: u32) -> Self {
         Self {
             name: "SyntaxError".into(),
             message: message.into(),
             line: Some(line as i64),
             col: Some(col as i64),
+            pos: Some(pos as i64),
+            // `minify` parses a string input as the one file `"0"`.
+            filename: Some("0".into()),
         }
     }
 
@@ -133,6 +147,20 @@ impl MinifyError {
 
     pub fn col(&self) -> Option<i64> {
         self.col
+    }
+
+    /// Offset of the error in the input, in UTF-16 code units (`JS_Parse_Error.pos`).
+    pub fn pos(&self) -> Option<i64> {
+        self.pos
+    }
+
+    /// `JS_Parse_Error.filename`: `"0"` for a string input.
+    pub fn filename(&self) -> Option<&str> {
+        self.filename.as_deref()
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
     }
 }
 
@@ -155,7 +183,13 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     }
     let comments = ast::comments_noted();
     let ast = ast::prof::time("parse", || parser::parse_with(src, &parser::ParseOptions::from_minify(opts.as_value())))
-        .map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;
+        .map_err(|err| {
+            if err.name == parser::SYNTAX {
+                MinifyError::syntax(err.message, err.line, err.col, err.pos)
+            } else {
+                MinifyError::thrown(err.name, err.message)
+            }
+        })?;
     let resolved = resolve_options(opts.as_value());
     let mut props = if mangle_on(opts) { prop_options(&resolved) } else { None };
     if let Some(props) = props.as_mut() {
@@ -171,7 +205,7 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     // test/compress.js: `rename` runs `expand_names` before compress. Public
     // `minify()` has it behind `if (0 && options.rename)`.
     let ast = if opts.pipeline() == Pipeline::CompressTest && resolved.get("rename").is_some_and(truthy) {
-        scope::expand_names(&ast, &mangle_options(&resolved)).map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?
+        scope::expand_names(&ast, &mangle_options(&resolved)).map_err(|err| MinifyError::syntax(err.message, err.line, err.col, err.pos))?
     } else {
         ast
     };
@@ -209,7 +243,7 @@ fn minify_print(
         // own print can be the output (`Mangled::code`).
         let fused = props.is_none().then_some(format);
         let mut mangled = ast::prof::time("mangle", || scope::mangle_and_print(&ast, &mopts, fused))
-            .map_err(|err| MinifyError::syntax(err.message, err.line, err.col))?;
+            .map_err(|err| MinifyError::syntax(err.message, err.line, err.col, err.pos))?;
         let ast = match &props {
             Some(props) => {
                 let annotated = annotated.unwrap_or_else(|| propmangle::find_annotated_props(&ast));
