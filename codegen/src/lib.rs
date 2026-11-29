@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Printer: terser 5.51.4 `lib/output.js` (`OutputStream` and the `DEFPRINT` generators).
+//! Printer: terser 5.46.2 `lib/output.js` (`OutputStream` and the `DEFPRINT` generators).
 //! [`OutputOptions`] holds the `format` options; [`print`] uses `OutputStream`'s defaults.
 
 mod options;

@@ -1,4 +1,4 @@
-//! Tokenizer for the terser 5.51.4 parser.
+//! Tokenizer for the terser 5.46.2 parser.
 //! Positions are UTF-16 code units, matching JavaScript strings.
 
 use ast::{Comment, Tok};

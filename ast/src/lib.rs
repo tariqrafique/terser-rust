@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! AST for the terser 5.51.4 parse and print path.
+//! AST for the terser 5.46.2 parse and print path.
 //! Node identity is `Rc` so the printer can match terser's parent-pointer checks.
 //!
 //! Every node also has a [`NodeId`] (see `compress/NODE_IDS.md`). terser edits one tree in

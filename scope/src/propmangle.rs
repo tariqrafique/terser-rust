@@ -1,4 +1,4 @@
-//! terser 5.51.4 `lib/propmangle.js`: `reserve_quoted_keys`,
+//! terser 5.46.2 `lib/propmangle.js`: `reserve_quoted_keys`,
 //! `find_annotated_props` and `mangle_properties`. Private names (`#x`) are
 //! mangled by the name mangler ([`crate::mangle`]).
 //!

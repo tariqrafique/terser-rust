@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Scope analysis and name mangling for the terser 5.51.4 `mangle` set.
+//! Scope analysis and name mangling for the terser 5.46.2 `mangle` set.
 //!
 //! One `Def` is shared by every binding and reference of a name. The mangled
 //! spelling is chosen after character frequency is counted on the unmangled

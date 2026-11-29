@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Public minify API. The harness compares this function's output, byte for
-//! byte, with terser 5.51.4.
+//! byte, with terser 5.46.2.
 
 use serde_json::Value;
 
@@ -11,7 +11,7 @@ static GLOBAL: malloc::Mimalloc = malloc::Mimalloc;
 use scope::propmangle::{self, KeepQuoted, PropOptions};
 use std::collections::HashMap;
 
-/// Minify options in the terser 5.51.4 JSON shape.
+/// Minify options in the terser 5.46.2 JSON shape.
 ///
 /// Compress fixtures may contain tagged values:
 /// `{ "__terser_type": "RegExp", "source", "flags" }` and
