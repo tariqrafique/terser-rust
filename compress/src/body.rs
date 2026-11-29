@@ -171,7 +171,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
                 }
                 let _xx = ast::prof::excl("x.su.rest");
                 let mut pure = ast::fx::FxHashMap::default();
-                if cx.opts.unsafe_opt || cx.opts.builtins_pure || cx.opts.pure_new {
+                if cx.opts.unsafe_opt || cx.opts.pure_new {
                     for st in stmts.iter().chain(iife.iter().flat_map(|i| i.args.iter())) {
                         collect_pure_calls(st, cx, &mut pure);
                     }
@@ -1645,7 +1645,7 @@ fn collect_safe_receivers(n: &N, cx: &Cx, out: &mut ast::fx::FxHashSet<usize>) {
     ast::walk_children(n, &mut |c| collect_safe_receivers(c, cx, out));
 }
 
-/// The calls here that the `unsafe` / `builtins_pure` natives or `pure_new` make
+/// The calls here that the `unsafe` natives or `pure_new` make
 /// side-effect free, for collapse's `has_side_effects` / `may_throw`.
 fn collect_pure_calls(n: &N, cx: &Cx, out: &mut ast::fx::FxHashMap<usize, crate::tighten::PureCall>) {
     if matches!(n.data, Data::Func { .. }) {
@@ -1669,7 +1669,7 @@ fn collect_declared_refs(n: &N, table: &crate::syms::SymTable, unsafe_opt: bool,
     }
     if let Data::Symbol { kind: ast::SymKind::Ref | ast::SymKind::Export, name, .. } = &n.data {
         if let Some(id) = table.def_of(n) {
-            // `is_declared`: `unsafe` declares `pure_access_globals`.
+            // `is_declared`: `unsafe` declares `global_names`.
             out.insert(crate::syms::ptr(n), !table.defs[id].undeclared || (unsafe_opt && crate::pure_access_global(name)));
         }
         return;

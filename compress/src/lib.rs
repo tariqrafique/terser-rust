@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Terser 5.51.4 compressor. Passes land one option at a time.
+//! Terser 5.46.2 compressor. Passes land one option at a time.
 //!
 //! Unchanged subtrees stay the same `Rc`, so a pass that does not fire
 //! prints exactly like the input tree.
@@ -99,7 +99,7 @@ struct Opts {
     /// terser `arrows`: an object method that only returns becomes an arrow.
     arrows: bool,
     /// terser `arguments`, `unsafe_arrows`, `unsafe_Function`, `unsafe_undefined`,
-    /// `unsafe_proto`, `unsafe_regexp`, `unsafe_symbols`, `builtins_pure`,
+    /// `unsafe_proto`, `unsafe_regexp`, `unsafe_symbols`,
     /// `keep_infinity`, `pure_new`: off unless set.
     arguments: bool,
     unsafe_arrows: bool,
@@ -108,11 +108,8 @@ struct Opts {
     unsafe_proto: bool,
     unsafe_regexp: bool,
     unsafe_symbols: bool,
-    builtins_pure: bool,
     keep_infinity: bool,
     pure_new: bool,
-    /// terser `builtins_ecma`, `5` unless set (read as given, not as `ecma`).
-    builtins_ecma: f64,
     /// terser `keep_fargs`, on by default (also with `defaults: false`).
     keep_fargs: bool,
     /// terser `keep_fnames` / `keep_classnames`: `false`, `true`, or a `RegExp`.
@@ -221,10 +218,8 @@ impl Opts {
             unsafe_proto: false,
             unsafe_regexp: false,
             unsafe_symbols: false,
-            builtins_pure: false,
             keep_infinity: false,
             pure_new: false,
-            builtins_ecma: 5.0,
             keep_fargs: true,
             keep_fnames: KeepName::Off,
             keep_classnames: KeepName::Off,
@@ -281,10 +276,8 @@ impl Opts {
             unsafe_proto: false,
             unsafe_regexp: false,
             unsafe_symbols: false,
-            builtins_pure: false,
             keep_infinity: false,
             pure_new: false,
-            builtins_ecma: 5.0,
             keep_fargs: true,
             keep_fnames: KeepName::Off,
             keep_classnames: KeepName::Off,
@@ -463,23 +456,12 @@ impl Opts {
             ("unsafe_proto", &mut opts.unsafe_proto),
             ("unsafe_regexp", &mut opts.unsafe_regexp),
             ("unsafe_symbols", &mut opts.unsafe_symbols),
-            ("builtins_pure", &mut opts.builtins_pure),
             ("keep_infinity", &mut opts.keep_infinity),
             ("pure_new", &mut opts.pure_new),
         ] {
             if let Some(v) = obj.get(key) {
                 *slot = truthy(v);
             }
-        }
-        if let Some(v) = obj.get("builtins_ecma") {
-            // Compared with `>=`: a string is converted to a number.
-            opts.builtins_ecma = match v {
-                Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
-                Value::String(t) => t.trim().parse::<f64>().unwrap_or(f64::NAN),
-                Value::Bool(b) => f64::from(u8::from(*b)),
-                Value::Null => 0.0,
-                _ => f64::NAN,
-            };
         }
         if opts.module {
             opts.toplevel_vars = true;
@@ -500,7 +482,7 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
-/// terser `native-objects.js` `pure_access_globals` (`es` 5).
+/// terser `index.js` `global_names`.
 pub(crate) fn pure_access_global(name: &str) -> bool {
     matches!(
         name,
@@ -641,16 +623,61 @@ fn pure_getters_of(value: &Value) -> PureGetters {
     }
 }
 
+thread_local! {
+    /// The first JavaScript exception `evaluate` would have thrown out of terser's
+    /// `minify` (`1n % 0n`, `2n ** -1n`, `+1n`): a name and a message.
+    static EVAL_ERROR: std::cell::Cell<Option<(&'static str, &'static str)>> = const { std::cell::Cell::new(None) };
+    /// `compress` calls running now (`unsafe_Function` compresses the code it parses).
+    static COMPRESS_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// terser's `_eval` throws where JavaScript does (`left % right` on `1n`, `0n`): the
+/// exception leaves `minify`. The compressor goes on; only the first exception is kept.
+pub(crate) fn throws(name: &'static str, message: &'static str) {
+    EVAL_ERROR.with(|e| {
+        if e.get().is_none() {
+            e.set(Some((name, message)));
+        }
+    });
+}
+
+/// The exception the last [`compress`] call raised in terser, if any: `minify` fails
+/// with it (name, message).
+pub fn take_error() -> Option<(&'static str, &'static str)> {
+    EVAL_ERROR.with(|e| e.take())
+}
+
 /// Run the passes that are switched on in `minify_opts.compress`.
 ///
 /// `None` for `compress` means terser's default, which turns compress on.
 /// `false` leaves the tree alone.
 pub fn compress(root: &N, minify_opts: &Value) -> N {
+    if COMPRESS_DEPTH.with(|d| d.get()) == 0 {
+        EVAL_ERROR.with(|e| e.set(None));
+    }
+    COMPRESS_DEPTH.with(|d| d.set(d.get() + 1));
+    let out = compress_passes(root, minify_opts);
+    COMPRESS_DEPTH.with(|d| d.set(d.get() - 1));
+    out
+}
+
+fn compress_passes(root: &N, minify_opts: &Value) -> N {
     let opts = match minify_opts.get("compress") {
         Some(Value::Bool(false)) => return Rc::clone(root),
         Some(value) => Opts::from_compress(value),
         None => Opts::defaults(),
     };
+    // Options later versions add: `defaults(.., croak)` rejects them (the other unknown
+    // keys are ignored here).
+    if let Some(Value::Object(obj)) = minify_opts.get("compress") {
+        for key in obj.keys() {
+            match key.as_str() {
+                "builtins_pure" => throws("DefaultsError", "`builtins_pure` is not a supported option"),
+                "builtins_ecma" => throws("DefaultsError", "`builtins_ecma` is not a supported option"),
+                _ => {}
+            }
+        }
+    }
     // terser `lib/compress/index.js` `Compressor.compress`: repeat `passes` times.
     // `expression` wraps the completion value in `return` before the passes and
     // unwraps after, so `first_in_statement` is false while a conditional is
@@ -792,7 +819,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdBi
     let evaluate = opts.evaluate;
     let module = opts.module;
     drop_unused::set_options(opts.keep_assign, opts.top_retain.clone());
-    eval::set_options(opts.unsafe_opt, opts.unsafe_regexp, opts.typeofs, opts.builtins_ecma);
+    eval::set_options(opts.unsafe_opt, opts.unsafe_regexp, opts.typeofs);
     drop_unused::set_keep(opts.keep_fargs, opts.keep_fnames.clone(), opts.keep_classnames.clone());
     let mut cx = Cx {
         opts,
@@ -1032,9 +1059,8 @@ impl Cx {
     }
 
     /// terser `AST_SymbolRef.is_declared`: declared, or (with `unsafe`) one of
-    /// `pure_access_globals` (`builtins_ecma` is 5, so not `globalThis`).
+    /// `global_names`.
     fn is_declared(&self, n: &N, name: &str) -> bool {
-        // `(unsafe || builtins_pure) && pure_access_globals(name)` (`builtins_ecma` for `globalThis`).
         self.declared_ref(n, name) || natives::declared_global(name, self)
     }
 

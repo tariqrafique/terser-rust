@@ -66,7 +66,15 @@ fn hoist_declarations(n: &N, hoist_funs: bool, hoist_vars: bool) -> N {
         let mut params: HashSet<String> = HashSet::default();
         if let Data::Func { args, .. } = &n.data {
             for arg in args {
-                collect_decl_names(arg, &mut params);
+                match &arg.data {
+                    Data::Symbol { name, .. } => {
+                        params.insert(name.clone());
+                    }
+                    Data::Destructuring { .. } => collect_decl_names(arg, &mut params),
+                    // `args_as_names` lists a default or a rest parameter as the node
+                    // itself, which has no `name`: `var a` for `(a = 1)` is kept.
+                    _ => {}
+                }
             }
         }
         // `vars.forEach`: `def.clone()` with no value.
@@ -158,7 +166,7 @@ fn merge_value(defs: &mut Vec<(String, N, bool)>, idx: usize, value: &N) {
     defs.push((name, def, true));
 }
 
-/// terser `AST_Lambda.args_as_names`: every declared name in the parameters.
+/// terser `AST_Destructuring.all_symbols`: every declared name in a pattern.
 fn collect_decl_names(n: &N, out: &mut HashSet<String>) {
     match &n.data {
         Data::Func { .. } => {}

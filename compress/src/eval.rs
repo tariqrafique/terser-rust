@@ -57,6 +57,14 @@ impl Lit {
 
 /// `BigInt(value)` of a literal's source digits (`10`, `0x1f`, `0o7`, `0b1`).
 fn parse_bigint(value: &str) -> Option<i128> {
+    // A folded negative result is a node holding `"-1"` (`make_node_from_constant`);
+    // `BigInt("-1")` reads it.
+    if let Some(digits) = value.strip_prefix('-') {
+        if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
+            return i128::from_str_radix(digits, 10).ok().and_then(i128::checked_neg);
+        }
+        return None;
+    }
     let lower = value.to_ascii_lowercase();
     let (digits, radix) = if let Some(d) = lower.strip_prefix("0x") {
         (d, 16)
@@ -73,24 +81,63 @@ fn parse_bigint(value: &str) -> Option<i128> {
     i128::from_str_radix(digits, radix).ok()
 }
 
-/// terser `def_eval(AST_Binary)` on two bigints: `>>>`, `**`, and `/` or `%` by `0n`
-/// are not evaluated.
+/// V8's `BigInt::kMaxLengthBits`: a result with more bits throws `RangeError`.
+const BIGINT_MAX_BITS: u128 = 1 << 30;
+
+/// Bits of `|a|`.
+fn bit_len(a: i128) -> u128 {
+    u128::from(128 - a.unsigned_abs().leading_zeros())
+}
+
+/// `a ** b` for `b >= 0`. `None` when the result does not fit `i128` (a result V8 cannot
+/// hold throws, as terser's `**` does).
+fn bigint_pow(a: i128, b: i128) -> Option<i128> {
+    match a {
+        0 => Some(i128::from(b == 0)),
+        1 => Some(1),
+        -1 => Some(if b % 2 == 0 { 1 } else { -1 }),
+        _ => {
+            if (bit_len(a) - 1) * b.unsigned_abs() + 1 > BIGINT_MAX_BITS {
+                crate::throws("RangeError", "Maximum BigInt size exceeded");
+                return None;
+            }
+            a.checked_pow(u32::try_from(b).ok()?)
+        }
+    }
+}
+
+/// terser `def_eval(AST_Binary)` on two bigints: `>>>` and `/` by `0n` are not evaluated.
+/// `% 0n`, `**` by a negative exponent and a result V8 cannot hold throw out of `minify`
+/// (`RangeError`); so does unary `+` on a bigint (`TypeError`).
 fn eval_bigint_bin(op: &str, a: i128, b: i128) -> Option<Lit> {
     Some(match op {
         "+" => Lit::BigInt(a.checked_add(b)?),
         "-" => Lit::BigInt(a.checked_sub(b)?),
         "*" => Lit::BigInt(a.checked_mul(b)?),
         "/" if b != 0 => Lit::BigInt(a.checked_div(b)?),
-        "%" if b != 0 => Lit::BigInt(a.checked_rem(b)?),
+        "%" if b == 0 => {
+            crate::throws("RangeError", "Division by zero");
+            return None;
+        }
+        "%" => Lit::BigInt(a.checked_rem(b)?),
+        "**" if b < 0 => {
+            // The message of the V8 the oracle runs on (older ones say "Exponent must be non-negative").
+            crate::throws("RangeError", "undefined must be positive");
+            return None;
+        }
+        "**" => Lit::BigInt(bigint_pow(a, b)?),
         "|" => Lit::BigInt(a | b),
         "&" => Lit::BigInt(a & b),
         "^" => Lit::BigInt(a ^ b),
         "<<" | ">>" => {
             let left = (op == "<<") == (b >= 0);
-            let by = u32::try_from(b.unsigned_abs()).ok()?;
+            let by = b.unsigned_abs();
             if left {
                 if a == 0 {
                     Lit::BigInt(0)
+                } else if bit_len(a) + by > BIGINT_MAX_BITS {
+                    crate::throws("RangeError", "Maximum BigInt size exceeded");
+                    return None;
                 } else if by >= 127 || (a << by) >> by != a {
                     return None;
                 } else {
@@ -1628,7 +1675,8 @@ fn bool_producer(parent: &N, self_n: &N) -> bool {
 
 fn bool_continues(parent: &N, self_n: &N) -> bool {
     match &parent.data {
-        Data::Binary { op, .. } if op == "&&" || op == "||" => true,
+        // terser 5.46.2 treats `??` as a boolean operator here (later versions do not).
+        Data::Binary { op, .. } if op == "&&" || op == "||" || op == "??" => true,
         Data::Cond { .. } => true,
         Data::Seq { exprs } => exprs.last().is_some_and(|e| e.id() == self_n.id()),
         _ => false,
@@ -3808,18 +3856,17 @@ struct EvalOpts {
     unsafe_: bool,
     unsafe_regexp: bool,
     typeofs: bool,
-    features: crate::natives::Features,
 }
 
 thread_local! {
     static EVAL_OPTS: std::cell::Cell<EvalOpts> = const {
-        std::cell::Cell::new(EvalOpts { unsafe_: false, unsafe_regexp: false, typeofs: true, features: crate::natives::Features { sloppy: false, es: 5.0 } })
+        std::cell::Cell::new(EvalOpts { unsafe_: false, unsafe_regexp: false, typeofs: true })
     };
 }
 
-/// The options of the compressor `compress_pass` runs (`unsafe`, `typeofs`, `builtins_ecma`).
-pub(crate) fn set_options(unsafe_: bool, unsafe_regexp: bool, typeofs: bool, builtins_ecma: f64) {
-    EVAL_OPTS.with(|o| o.set(EvalOpts { unsafe_, unsafe_regexp, typeofs, features: crate::natives::Features { sloppy: unsafe_, es: builtins_ecma } }));
+/// The options of the compressor `compress_pass` runs (`unsafe`, `typeofs`).
+pub(crate) fn set_options(unsafe_: bool, unsafe_regexp: bool, typeofs: bool) {
+    EVAL_OPTS.with(|o| o.set(EvalOpts { unsafe_, unsafe_regexp, typeofs }));
 }
 
 /// terser `unsafe_regexp` (`inline_into_symbolref` inlines an evaluated `RegExp`).
@@ -3829,11 +3876,6 @@ pub(crate) fn unsafe_regexp() -> bool {
 
 fn eval_opts() -> EvalOpts {
     EVAL_OPTS.with(|o| o.get())
-}
-
-/// terser `feature_variables(compressor)` for the compressor running now.
-pub(crate) fn features() -> crate::natives::Features {
-    eval_opts().features
 }
 
 fn eval_in(n: &N, ev: Ev) -> Option<Lit> {
@@ -3977,6 +4019,10 @@ fn eval_at(n: &N, ev: Ev, depth: u32) -> Option<Lit> {
                     "-" => v.checked_neg().map(Lit::BigInt),
                     _ => None,
                 };
+                    "+" => {
+                        crate::throws("TypeError", "Cannot convert a BigInt value to a number");
+                        None
+                    }
             }
             match op.as_str() {
                 "!" => Some(Lit::Bool(!inner.truthy())),
@@ -4082,7 +4128,7 @@ fn eval_prop_unsafe(expr: &N, key: &str, obj: Option<Lit>, ev: Ev) -> Option<Lit
         if name == "hasOwnProperty" && key == "call" {
             return None;
         }
-        if !crate::natives::is_pure_native_static_property(name, key, eval_opts().features) {
+        if !crate::natives::is_pure_native_static_property(name, key) {
             return None;
         }
         return crate::natives::static_property(name, key);
@@ -4130,7 +4176,6 @@ fn eval_call_unsafe(callee: &N, args: &[N], ev: Ev, depth: u32) -> Option<Lit> {
         },
         _ => return None,
     };
-    let features = eval_opts().features;
     let eval_args = || -> Option<Vec<Lit>> {
         let mut out = Vec::with_capacity(args.len());
         for arg in args {
@@ -4145,7 +4190,7 @@ fn eval_call_unsafe(callee: &N, args: &[N], ev: Ev, depth: u32) -> Option<Lit> {
         if name == "hasOwnProperty" && key == "call" {
             return None;
         }
-        if !crate::natives::is_pure_native_static_fn(name, &key, features) {
+        if !crate::natives::is_pure_native_static_fn(name, &key) {
             return None;
         }
         // `global_objs` is `{ Array, Math, Number, Object, String }`: another global
@@ -4160,7 +4205,7 @@ fn eval_call_unsafe(callee: &N, args: &[N], ev: Ev, depth: u32) -> Option<Lit> {
     if !val.truthy() {
         return None;
     }
-    if !crate::natives::is_pure_native_method(crate::natives::constructor_name(&val)?, &key, features) {
+    if !crate::natives::is_pure_native_method(crate::natives::constructor_name(&val)?, &key) {
         return None;
     }
     let values = eval_args()?;
@@ -4622,6 +4667,10 @@ fn apply_unary(op: &str, inner: Lit) -> Option<Lit> {
             "-" => Lit::BigInt(v.checked_neg()?),
             _ => return None,
         });
+            "+" => {
+                crate::throws("TypeError", "Cannot convert a BigInt value to a number");
+                return None;
+            }
     }
     Some(match op {
         "!" => Lit::Bool(!inner.truthy()),

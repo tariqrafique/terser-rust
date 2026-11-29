@@ -15,6 +15,16 @@ r(){
 # rm_: the same with mangling on (the full lwc-rollup options), for decisions that use mangled sizes.
 M='{"compress":true,"mangle":true,"sourceMap":false,"format":{"wrap_func_args":false},"module":true}'
 rm_(){ r "$1" "$2" "$M"; }
+# re ID 'js' ['options']: the input makes terser throw (a JavaScript exception out of minify); the port must fail
+# with the same name and message.
+re(){
+  echo "$1" | grep -qE "$PAT" || return 0
+  local o="${3:-$O}"
+  T="$(printf '%s' "$2" | node --input-type=module -e 'import fs from "fs"; const { minify } = await import(process.argv[1]); try { await minify(fs.readFileSync(0, "utf8"), JSON.parse(process.argv[2])); console.log("no error") } catch (e) { console.log(e.name + ": " + e.message) }' "$PWD/oracle/node_modules/terser/main.js" "$o")"
+  R="$(printf '%s' "$2" | target/fast/examples/try "$o" | sed -n 's/^ERROR MinifyError { name: "\([A-Za-z]*\)", message: "\(.*\)", line: None, col: None }$/\1: \2/p')"
+  [ -n "$R" ] || R="no error"
+  if [ "$T" = "$R" ]; then same=$((same+1)); echo "SAME $1"; else diff=$((diff+1)); echo "DIFF $1"; echo "  T: $T"; echo "  R: $R"; fi
+}
 r C1a-inlined-flag-const 'let impl = () => { g() };
 const san = () => impl();
 export function shc(){ return san(); }'
@@ -143,4 +153,24 @@ r J1-join-object-in-inlined-lambda 'var a={};(function(global){function fail(o){
 # value are compared by object identity there, so equal-looking branches holding one do not merge (W2).
 r W1-switch-branches-equal-but-for-comment 'switch(x){case 1:/*! a */f();break;case 2:f();break;case 3:g(/*! k */1);break;case 4:/* @license z */g(1);break;default:h()}'
 r W2-switch-branches-equal-text-not-equivalent 'switch(x){case 1:for(var i=0;i<n;i++)f();break;case 2:for(var i=0;i<n;i++)f();break;case 3:try{a()}catch(e){b()}break;case 4:try{a()}catch(e){b()}break;case 5:f(class extends B{});break;case 6:f(class extends B{});break;case 7:var q=1;break;case 8:var q=1;break;default:g()}'
+# Where terser 5.46.2 differs from later versions (V).
+# `??` is a boolean operator for `in_boolean_context`: `typeof`, `[]` and a nullish test in its operands fold when the result is tested.
+r V1a-nullish-in-boolean-context 'x = (a == null ? null : a.x) ?? b ? "A" : "B"; y = typeof b ?? c ? 1 : 2; if ((p == null ? null : p.q) ?? r) f()'
+r V1b-nullish-negated 'export function f(a) { return !((a == null ? null : a.x) ?? 0) }'
+# BigInt `**` folds; `% 0n`, a negative exponent, a result too large and unary `+` throw out of `minify`.
+r V2a-bigint-pow-folds 'console.log(2n ** 10n, (-1n) ** 5n + 1n, 0n ** 0n)'
+re V2b-bigint-mod-zero-throws 'console.log(1n % 0n)'
+re V2c-bigint-negative-exponent-throws 'console.log(2n ** -1n)'
+re V2d-bigint-unary-plus-throws 'console.log(+1n)'
+re V2e-bigint-shift-too-large-throws 'x = 1n << 100000000000n'
+r V2f-bigint-div-zero-and-unsigned-shift-kept 'console.log(1n / 0n, 1n >>> 0n)'
+# The pure natives of `unsafe` are the 5.46.2 lists (`at`, `flat`, `includes`, `padStart`, ... without `builtins_ecma`, `Date.now` and `new Map` not pure).
+# `builtins_pure` and `builtins_ecma` are rejected options there.
+U='{"compress":{"unsafe":true,"passes":2},"mangle":true}'
+r V3a-unsafe-natives-es2015 'x = [1, [2]].flat().includes(2); y = "abc".at(1) + "abc".padStart(5, "-") + "ab".repeat(2) + "abc".startsWith("a"); z = Number.isNaN(NaN) + Object.keys({a: 1}).length; w = Math.max(1, 2)' "$U"
+r V3b-unsafe-pure-calls 'Number.isNaN(a); Object.keys(b); Object.hasOwn(c, "d"); Date.now(); Number.isInteger(2); new Map(); new Uint8Array(2); Math.trunc(x)' "$U"
+re V3c-builtins-pure-is-not-an-option 'x()' '{"compress":{"builtins_pure":true}}'
+re V3d-builtins-ecma-is-not-an-option 'x()' '{"compress":{"builtins_ecma":2020}}'
+# `hoist_vars` keeps a `var` for a default or a rest parameter: `args_as_names` lists those as the node itself, with no `name`.
+r V4-hoist-vars-default-and-rest-params 'function f(a = 1, ...r) { var a; var r; var b; var c; g(a, r, b, c) } f()' '{"compress":{"hoist_vars":true,"unused":false}}'
 echo "$same same, $diff differ"

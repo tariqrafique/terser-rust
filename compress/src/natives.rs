@@ -13,179 +13,92 @@ use ast::{Data, N, SymKind};
 use crate::eval::Lit;
 use crate::Cx;
 
-/// terser `feature_variables(compressor)`: `sloppy` is `unsafe`, `es` is `builtins_ecma`.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Features {
-    pub sloppy: bool,
-    pub es: f64,
-}
-
-/// terser `pure_access_globals`.
-pub(crate) fn pure_access_global(name: &str, f: Features) -> bool {
-    matches!(
-        name,
-        "Array"
-            | "Boolean"
-            | "clearInterval"
-            | "clearTimeout"
-            | "console"
-            | "Date"
-            | "decodeURI"
-            | "decodeURIComponent"
-            | "encodeURI"
-            | "encodeURIComponent"
-            | "Error"
-            | "escape"
-            | "eval"
-            | "EvalError"
-            | "Function"
-            | "isFinite"
-            | "isNaN"
-            | "JSON"
-            | "Math"
-            | "Number"
-            | "parseFloat"
-            | "parseInt"
-            | "RangeError"
-            | "ReferenceError"
-            | "RegExp"
-            | "Object"
-            | "setInterval"
-            | "setTimeout"
-            | "String"
-            | "SyntaxError"
-            | "TypeError"
-            | "unescape"
-            | "URIError"
-    ) || (name == "globalThis" && f.es >= 2020.0)
-}
-
 /// terser `pure_prop_access_globals`.
 pub(crate) fn pure_prop_access_global(name: &str) -> bool {
     matches!(name, "Number" | "String" | "Array" | "Object" | "Function" | "Promise")
 }
 
-/// terser `is_pure_native_fn`.
-pub(crate) fn is_pure_native_fn(name: &str, f: Features) -> bool {
-    let (s, es) = (f.sloppy, f.es);
-    match name {
-        "AggregateError" => s && es >= 2021.0,
-        "Array" | "ArrayBuffer" | "Boolean" | "Date" | "Error" | "escape" | "EvalError" | "Float32Array" | "Float64Array" | "Int16Array"
-        | "Int32Array" | "Int8Array" | "isFinite" | "isNaN" | "Number" | "parseFloat" | "parseInt" | "RangeError" | "ReferenceError"
-        | "String" | "SyntaxError" | "TypeError" | "Uint16Array" | "Uint32Array" | "Uint8Array" | "Uint8ClampedArray" | "URIError" => true,
-        "BigInt" | "BigInt64Array" | "BigUint64Array" => es >= 2020.0,
-        "decodeURI" | "decodeURIComponent" | "encodeURI" | "encodeURIComponent" | "RegExp" | "unescape" => s,
-        "FinalizationRegistry" => es >= 2021.0,
-        "Float16Array" | "Iterator" => es >= 2026.0,
-        "Map" | "Promise" | "Proxy" | "Set" | "Symbol" => es >= 2015.0,
-        "WeakMap" | "WeakSet" => s && es >= 2015.0,
-        "WeakRef" => s && es >= 2021.0,
-        _ => false,
-    }
-}
-
 /// terser `is_pure_native_method`.
-pub(crate) fn is_pure_native_method(global: &str, fname: &str, f: Features) -> bool {
-    let (s, es) = (f.sloppy, f.es);
+pub(crate) fn is_pure_native_method(global: &str, fname: &str) -> bool {
     let object_method = matches!(fname, "constructor" | "toString" | "valueOf");
     match global {
-        "Array" => {
-            object_method
-                || match fname {
-                    "at" => es >= 2022.0,
-                    "flat" => es >= 2019.0,
-                    "includes" => es >= 2016.0,
-                    "indexOf" | "join" | "lastIndexOf" | "slice" => true,
-                    _ => false,
-                }
-        }
+        "Array" => object_method || matches!(fname, "at" | "flat" | "includes" | "indexOf" | "join" | "lastIndexOf" | "slice"),
         "Boolean" | "Function" | "Object" => object_method,
         "Number" => object_method || matches!(fname, "toExponential" | "toFixed" | "toPrecision"),
         "RegExp" => object_method || fname == "test",
+        // `charPointAt`, `fromCharCode` and `fromCodePoint` are not methods of a string: the
+        // call throws and `evaluate` leaves the node.
         "String" => {
             object_method
-                || match fname {
-                    "at" => es >= 2022.0,
-                    "charAt" | "charCodeAt" | "concat" | "indexOf" | "italics" | "lastIndexOf" | "match" | "replace" | "search" | "slice"
-                    | "split" | "substr" | "substring" | "toLocaleLowerCase" | "toLocaleUpperCase" | "toLowerCase" | "toUpperCase"
-                    | "trim" => true,
-                    "codePointAt" | "includes" | "normalize" | "startsWith" | "repeat" => es >= 2015.0,
-                    "endsWith" => es >= 2025.0,
-                    "localeCompare" | "matchAll" => es >= 2020.0,
-                    "padStart" | "padEnd" => es >= 2017.0,
-                    "replaceAll" => es >= 2021.0,
-                    "trimEnd" | "trimStart" | "trimLeft" | "trimRight" => es >= 2019.0,
-                    _ => false,
-                }
+                || matches!(
+                    fname,
+                    "at" | "charAt"
+                        | "charCodeAt"
+                        | "charPointAt"
+                        | "concat"
+                        | "endsWith"
+                        | "fromCharCode"
+                        | "fromCodePoint"
+                        | "includes"
+                        | "indexOf"
+                        | "italics"
+                        | "lastIndexOf"
+                        | "localeCompare"
+                        | "match"
+                        | "matchAll"
+                        | "normalize"
+                        | "padStart"
+                        | "padEnd"
+                        | "repeat"
+                        | "replace"
+                        | "replaceAll"
+                        | "search"
+                        | "slice"
+                        | "split"
+                        | "startsWith"
+                        | "substr"
+                        | "substring"
+                        | "toLocaleLowerCase"
+                        | "toLocaleUpperCase"
+                        | "toLowerCase"
+                        | "toUpperCase"
+                        | "trim"
+                        | "trimEnd"
+                        | "trimStart"
+                )
         }
-        _ => {
-            let _ = s;
-            false
-        }
-    }
-}
-
-/// terser `is_pure_native_static_fn`.
-pub(crate) fn is_pure_native_static_fn(global: &str, fname: &str, f: Features) -> bool {
-    let (s, es) = (f.sloppy, f.es);
-    let e15 = es >= 2015.0;
-    match global {
-        "Array" => fname == "isArray" || (fname == "of" && e15),
-        "ArrayBuffer" => fname == "isView",
-        "BigInt" => es >= 2020.0 && s && matches!(fname, "asIntN" | "asUintN"),
-        "BigInt64Array" | "BigUint64Array" => s && es >= 2020.0 && fname == "of",
-        "Date" => matches!(fname, "now" | "parse" | "UTC"),
-        "Error" => fname == "isError" && es >= 2026.0,
-        "Float16Array" => s && es >= 2026.0 && fname == "of",
-        "Float32Array" | "Float64Array" | "Int16Array" | "Int32Array" | "Int8Array" => s && fname == "of",
-        "Math" => match fname {
-            "abs" | "acos" | "asin" | "atan" | "atan2" | "ceil" | "cos" | "exp" | "floor" | "log" | "max" | "min" | "pow" | "round" | "sin"
-            | "sqrt" | "tan" => true,
-            "acosh" | "asinh" | "atanh" | "cbrt" | "clz32" | "cosh" | "expm1" | "fround" | "hypot" | "imul" | "log10" | "log1p" | "log2"
-            | "sign" | "sinh" | "tanh" | "trunc" => e15,
-            "f16round" => es >= 2026.0,
-            _ => false,
-        },
-        "Number" => e15 && matches!(fname, "isFinite" | "isInteger" | "isSafeInteger" | "isNaN" | "parseFloat" | "parseInt"),
-        "Object" => match fname {
-            "create" | "getOwnPropertyDescriptor" | "getOwnPropertyNames" | "getPrototypeOf" => s,
-            "getOwnPropertyDescriptors" => es >= 2017.0 && s,
-            "getOwnPropertySymbols" | "keys" => e15 && s,
-            "hasOwn" => es >= 2022.0 && s,
-            "is" => e15,
-            "isExtensible" | "isFrozen" | "isSealed" => true,
-            _ => false,
-        },
-        "Promise" => e15 && fname == "withResolvers" && es >= 2024.0,
-        "Proxy" => e15 && s && fname == "revocable",
-        "Reflect" => e15 && s && matches!(fname, "has" | "isExtensible" | "ownKeys"),
-        "RegExp" => fname == "escape" && es >= 2026.0 && s,
-        "String" => fname == "fromCharCode" || (fname == "fromCodePoint" && s && es >= 2025.0),
-        "Uint16Array" | "Uint32Array" | "Uint8Array" | "Uint8ClampedArray" => fname == "of",
         _ => false,
     }
 }
 
-/// terser `is_pure_native_static_property`.
-pub(crate) fn is_pure_native_static_property(global: &str, name: &str, f: Features) -> bool {
-    let e15 = f.es >= 2015.0;
+/// terser `is_pure_native_fn`: the static functions of the globals `unsafe` calls.
+pub(crate) fn is_pure_native_static_fn(global: &str, fname: &str) -> bool {
+    match global {
+        "Array" => fname == "isArray",
+        "Math" => matches!(
+            fname,
+            "abs" | "acos" | "asin" | "atan" | "ceil" | "cos" | "exp" | "floor" | "log" | "round" | "sin" | "sqrt" | "tan" | "atan2" | "pow" | "max" | "min"
+        ),
+        "Number" => matches!(fname, "isFinite" | "isNaN"),
+        "Object" => matches!(
+            fname,
+            "create" | "getOwnPropertyDescriptor" | "getOwnPropertyNames" | "getPrototypeOf" | "isExtensible" | "isFrozen" | "isSealed" | "hasOwn" | "keys"
+        ),
+        "String" => fname == "fromCharCode",
+        _ => false,
+    }
+}
+
+/// terser `is_pure_native_value`: known numeric values.
+pub(crate) fn is_pure_native_static_property(global: &str, name: &str) -> bool {
     match global {
         "Math" => matches!(name, "E" | "LN10" | "LN2" | "LOG2E" | "LOG10E" | "PI" | "SQRT1_2" | "SQRT2"),
-        "Number" => match name {
-            "EPSILON" | "MAX_SAFE_VALUE" | "MIN_SAFE_VALUE" => e15,
-            "MAX_VALUE" | "MIN_VALUE" | "NaN" | "NEGATIVE_INFINITY" | "POSITIVE_INFINITY" => true,
-            _ => false,
-        },
-        "RegExp" => matches!(
-            name,
-            "$_" | "$0" | "$1" | "$2" | "$3" | "$4" | "$5" | "$6" | "$7" | "$8" | "$9" | "input" | "lastMatch" | "lastParen" | "leftContext" | "rightContext"
-        ),
+        "Number" => matches!(name, "MAX_VALUE" | "MIN_VALUE" | "NaN" | "NEGATIVE_INFINITY" | "POSITIVE_INFINITY"),
         _ => false,
     }
 }
 
 /// `global_objs[name][key]` for a static property terser lists: `Math` and `Number`.
-/// `RegExp` is not in `global_objs`: terser throws reading it, the port leaves it.
 pub(crate) fn static_property(global: &str, name: &str) -> Option<Lit> {
     use std::f64::consts;
     Some(Lit::Num(match (global, name) {
@@ -197,100 +110,13 @@ pub(crate) fn static_property(global: &str, name: &str) -> Option<Lit> {
         ("Math", "PI") => consts::PI,
         ("Math", "SQRT1_2") => consts::FRAC_1_SQRT_2,
         ("Math", "SQRT2") => consts::SQRT_2,
-        ("Number", "EPSILON") => f64::EPSILON,
         ("Number", "MAX_VALUE") => f64::MAX,
         ("Number", "MIN_VALUE") => 5e-324,
         ("Number", "NaN") => f64::NAN,
         ("Number", "NEGATIVE_INFINITY") => f64::NEG_INFINITY,
         ("Number", "POSITIVE_INFINITY") => f64::INFINITY,
-        // `MAX_SAFE_VALUE` / `MIN_SAFE_VALUE` are not `Number` properties.
-        ("Number", "MAX_SAFE_VALUE" | "MIN_SAFE_VALUE") => return Some(Lit::Undef),
         _ => return None,
     }))
-}
-
-/// terser `native-objects.js` `is_pure_builtin_call`.
-pub(crate) fn is_pure_builtin_call(cx: &Cx, call: &N, f: Features) -> bool {
-    let Data::Call { expr, args, is_new, .. } = &call.data else {
-        return false;
-    };
-    let undeclared = |n: &N| match &n.data {
-        Data::Symbol { name, kind: SymKind::Ref, .. } => !cx.declared_ref(n, name),
-        _ => false,
-    };
-    let sym = |n: &N| match &n.data {
-        Data::Symbol { name, .. } => name.clone(),
-        _ => String::new(),
-    };
-    let builtin: String;
-    let mut method = String::new();
-    if undeclared(expr) {
-        builtin = sym(expr);
-    } else if let Data::Dot { expr: inner, prop, .. } = &expr.data {
-        method = prop.clone();
-        if undeclared(inner) {
-            if sym(inner) == "globalThis" && f.es >= 2020.0 {
-                builtin = std::mem::take(&mut method);
-            } else {
-                builtin = sym(inner);
-            }
-        } else if let Data::Dot { expr: inner2, prop: prop2, .. } = &inner.data {
-            if undeclared(inner2) && sym(inner2) == "globalThis" && f.es >= 2020.0 {
-                builtin = prop2.clone();
-            } else {
-                return false;
-            }
-        } else {
-            return false;
-        }
-    } else {
-        return false;
-    }
-    if method.is_empty() {
-        if is_pure_native_fn(&builtin, f) {
-            let should_be_new = builtin.starts_with(|c: char| c.is_ascii_uppercase());
-            if *is_new != should_be_new {
-                return false;
-            }
-            return builtin_pure_with_these_args(&builtin, args, cx);
-        }
-        return false;
-    }
-    is_pure_native_static_fn(&builtin, &method, f)
-}
-
-/// terser `is_builtin_pure_with_these_args`.
-fn builtin_pure_with_these_args(builtin: &str, args: &[N], cx: &Cx) -> bool {
-    let Some(first) = args.first() else {
-        return true;
-    };
-    let fixed;
-    let arg1: &N = if matches!(first.data, Data::Symbol { kind: SymKind::Ref, .. }) {
-        match crate::eval::fixed_value(first, cx) {
-            Some(v) => {
-                fixed = v;
-                &fixed
-            }
-            None => return false,
-        }
-    } else {
-        first
-    };
-    let in_range = |n: &N| matches!(n.data, Data::Number { value, .. } if (0.0..=4294967295.0).contains(&value));
-    if builtin == "Array" && !(args.len() > 1 || in_range(arg1)) {
-        return false;
-    }
-    if matches!(
-        builtin,
-        "ArrayBuffer" | "Float32Array" | "Float64Array" | "Int16Array" | "Int32Array" | "Int8Array" | "Uint16Array" | "Uint32Array" | "Uint8Array" | "Uint8ClampedArray"
-    ) && !(matches!(arg1.data, Data::Array { .. }) || in_range(arg1))
-    {
-        return false;
-    }
-    if matches!(builtin, "Map" | "Set" | "WeakMap" | "WeakSet") && !matches!(arg1.data, Data::Array { .. }) {
-        return false;
-    }
-    true
 }
 
 // ----- JavaScript conversions -----
@@ -1792,15 +1618,10 @@ pub(crate) fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
 
 // ----- purity (`inference.js`) -----
 
-/// `feature_variables(compressor)` from the options.
-pub(crate) fn features_of(cx: &Cx) -> Features {
-    Features { sloppy: cx.opts.unsafe_opt, es: cx.opts.builtins_ecma }
-}
-
-/// The `unsafe` / `builtins_pure` half of `AST_SymbolRef.is_declared`: an undeclared
-/// name that `pure_access_globals` lists.
+/// The `unsafe` half of `AST_SymbolRef.is_declared`: an undeclared name that `global_names`
+/// lists.
 pub(crate) fn declared_global(name: &str, cx: &Cx) -> bool {
-    (cx.opts.unsafe_opt || cx.opts.builtins_pure) && pure_access_global(name, features_of(cx))
+    cx.opts.unsafe_opt && crate::pure_access_global(name)
 }
 
 /// terser `global_pure_fns` (`is_callee_pure` with `unsafe`).
@@ -1833,13 +1654,12 @@ fn global_pure_fn(name: &str) -> bool {
 }
 
 /// The parts of terser `AST_Call.is_callee_pure` that come from options: `unsafe`
-/// (`global_pure_fns`, `is_pure_builtin_call`), `builtins_pure` and `pure_new`.
+/// (`global_pure_fns`, the static functions of `is_pure_native_fn`) and `pure_new`.
 /// The `@__PURE__` annotation and `pure_funcs` are the call site's.
 pub(crate) fn callee_pure_by_options(call: &N, cx: &Cx) -> bool {
     let Data::Call { expr, args, is_new, .. } = &call.data else {
         return false;
     };
-    let f = features_of(cx);
     if cx.opts.unsafe_opt {
         // `expr.expression.name === "hasOwnProperty"` with a missing, nullish or
         // undeclared first argument.
@@ -1863,11 +1683,15 @@ pub(crate) fn callee_pure_by_options(call: &N, cx: &Cx) -> bool {
         if matches!(&expr.data, Data::Symbol { name, kind: SymKind::Ref, .. } if !cx.declared_ref(expr, name) && global_pure_fn(name)) {
             return true;
         }
-        if is_pure_builtin_call(cx, call, f) {
-            return true;
+        if let Data::Dot { expr: inner, prop, .. } = &expr.data {
+            let name = match &inner.data {
+                Data::Symbol { name, kind: SymKind::Ref, .. } if !cx.declared_ref(inner, name) => Some(name),
+                _ => None,
+            };
+            if name.is_some_and(|name| is_pure_native_static_fn(name, prop)) {
+                return true;
+            }
         }
-    } else if cx.opts.builtins_pure && is_pure_builtin_call(cx, call, f) {
-        return true;
     }
     *is_new && cx.opts.pure_new
 }
@@ -1895,7 +1719,7 @@ pub(crate) fn is_call_pure(dot: &N, cx: &Cx) -> bool {
     } else {
         return false;
     };
-    is_pure_native_method(native, prop, features_of(cx))
+    is_pure_native_method(native, prop)
 }
 
 // ----- `unsafe_Function` -----

@@ -306,7 +306,8 @@ fn bool_stop(p: &N, self_n: &N) -> bool {
 
 fn bool_propagate(p: &N, self_n: &N) -> bool {
     match &p.data {
-        Data::Binary { op, .. } if op == "&&" || op == "||" => true,
+        // terser 5.46.2 treats `??` as a boolean operator here (later versions do not).
+        Data::Binary { op, .. } if op == "&&" || op == "||" || op == "??" => true,
         Data::Cond { .. } => true,
         Data::Seq { exprs } => exprs.last().is_some_and(|e| e.id() == self_n.id()),
         _ => false,
@@ -506,7 +507,7 @@ pub(crate) fn may_side_effect(n: &N, cx: &Cx) -> bool {
         }
         Data::Spread { expr } | Data::Chain { expr } => may_side_effect(expr, cx),
         // `AST_Call`: a pure callee (annotation, `pure_funcs`, or by `unsafe` /
-        // `builtins_pure` / `pure_new`) or a pure native method leaves the arguments.
+        // `pure_new`) or a pure native method leaves the arguments.
         Data::Call { expr, args, .. }
             if crate::call::is_callee_pure(n) || crate::natives::callee_pure_by_options(n, cx) || (crate::natives::is_call_pure(expr, cx) && !may_side_effect(expr, cx)) =>
         {
@@ -565,7 +566,7 @@ fn symbol_read_is_pure(n: &N, cx: &Cx) -> bool {
     if cx.is_declared(n, name) || matches!(name.as_str(), "Number" | "String" | "Array" | "Object" | "Function" | "Promise") {
         return true;
     }
-    // `is_declared`: `(unsafe || builtins_pure) && pure_access_globals(name)`.
+    // `is_declared`: `unsafe && global_names(name)`.
     if crate::natives::declared_global(name, cx) {
         return true;
     }
@@ -787,7 +788,7 @@ fn drop_call(n: &N, expr: &N, cx: &Cx, first: bool) -> Option<N> {
     let Data::Call { args, .. } = &n.data else {
         return Some(Rc::clone(n));
     };
-    // `is_callee_pure` by `unsafe` / `builtins_pure` / `pure_new`: the arguments' effects.
+    // `is_callee_pure` by `unsafe` / `pure_new`: the arguments' effects.
     if crate::natives::callee_pure_by_options(n, cx) {
         return seq_from_parts(n, trim_list(args, cx, first));
     }

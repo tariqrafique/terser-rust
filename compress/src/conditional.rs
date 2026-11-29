@@ -756,7 +756,8 @@ fn bool_root(parent: &N, node: &N) -> bool {
 
 fn bool_bubble(parent: &N, node: &N) -> bool {
     match &parent.data {
-        Data::Binary { op, .. } if op == "&&" || op == "||" => true,
+        // terser 5.46.2 treats `??` as a boolean operator here (later versions do not).
+        Data::Binary { op, .. } if op == "&&" || op == "||" || op == "??" => true,
         Data::Cond { .. } => true,
         Data::Seq { exprs } => exprs.last().is_some_and(|e| e.id() == node.id()),
         _ => false,

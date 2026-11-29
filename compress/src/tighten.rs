@@ -442,7 +442,7 @@ pub(crate) fn clear_summaries() {
 /// `AST_Call.has_side_effects` / `may_throw`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PureCall {
-    /// `is_callee_pure` by the `unsafe` / `builtins_pure` natives or `pure_new`:
+    /// `is_callee_pure` by the `unsafe` natives or `pure_new`:
     /// the arguments only.
     Callee,
     /// `this.expression.is_call_pure(compressor)`: a native method of a typed

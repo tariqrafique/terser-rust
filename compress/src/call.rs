@@ -297,8 +297,8 @@ pub(crate) fn set_pure_options(opts: PureOptions) {
 }
 
 /// terser `inference.js` `AST_Call.is_callee_pure` (an `AST_New` too): an annotated
-/// call under `side_effects`, or a callee `pure_funcs` names. The `unsafe` /
-/// `builtins_pure` natives and `pure_new` are not here.
+/// call under `side_effects`, or a callee `pure_funcs` names. The `unsafe` natives
+/// and `pure_new` are not here.
 pub(crate) fn is_callee_pure(n: &N) -> bool {
     if !matches!(n.data, Data::Call { .. }) {
         return false;

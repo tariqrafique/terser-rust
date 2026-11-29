@@ -94,6 +94,16 @@ impl MinifyError {
         }
     }
 
+    /// An exception thrown by JavaScript in terser (`RangeError`, `TypeError`): no position.
+    pub fn thrown(name: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            message: message.into(),
+            line: None,
+            col: None,
+        }
+    }
+
     pub fn syntax(message: impl Into<String>, line: u32, col: u32) -> Self {
         Self {
             name: "SyntaxError".into(),
@@ -156,6 +166,10 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
         ast::prof::time("drop", || drop(ast));
         compressed
     };
+    // An exception terser's evaluator throws (`1n % 0n`) leaves `minify`.
+    if let Some((name, message)) = compress::take_error() {
+        return Err(MinifyError::thrown(name, message));
+    }
     let format = codegen::OutputOptions::from_minify(opts.as_value());
     // The comments read since the parse began (in the source, in a `global_defs` expression)
     // are all that the tree can hold: the prints need not look for more.
