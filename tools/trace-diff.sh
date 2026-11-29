@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/trace-diff.sh <input.js> ['<options JSON>'] [--opt] [--all] [-C N]
 # Trace the compressor decisions of terser and of the port on one input and print
-# the first divergent decision. Options default to lwc-rollup with mangle off.
+# the first divergent decision. Options default to the lwc-rollup options (the sfdc compiler's, no `module`) with mangle off.
 #   --opt  also trace every def_optimize result (chatty, slow on big inputs)
 #   --all  also compare candidates and single-use reads that changed nothing
 #   -C N   events of context (default 4)
@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/tools/.out"; mkdir -p "$OUT"
 IN="$1"; shift
 [ -f "$IN" ] || { echo "usage: tools/trace-diff.sh <input.js> ['<opts JSON>'] [--opt] [--all] [-C N]" >&2; exit 2; }
-O='{"compress":true,"mangle":false,"sourceMap":false,"format":{"wrap_func_args":false},"module":true}'
+O='{"compress":true,"mangle":false,"sourceMap":false,"format":{"wrap_func_args":false}}'
 case "$1" in "{"*) O="$1"; shift ;; esac
 OPT=""; PYARGS=()
 while [ $# -gt 0 ]; do

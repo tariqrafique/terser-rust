@@ -687,8 +687,7 @@ fn named_options(set: &str) -> Value {
             "compress": true,
             "mangle": true,
             "sourceMap": false,
-            "format": { "wrap_func_args": false },
-            "module": true
+            "format": { "wrap_func_args": false }
         }),
         other => panic!("unknown option set {other}"),
     }
@@ -1146,8 +1145,7 @@ mod tests {
                 "compress": true,
                 "mangle": true,
                 "sourceMap": false,
-                "format": { "wrap_func_args": false },
-                "module": true
+                "format": { "wrap_func_args": false }
             })
         );
     }

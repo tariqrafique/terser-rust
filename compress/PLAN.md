@@ -7,7 +7,7 @@ Goal: byte-exact terser 5.46.2 output, the lwc-rollup options first. (The target
 ## Status (2026-11-28, measured against terser 5.51.4 before the retarget to 5.46.2; run the board for the current state)
 
 - Every compress board set is 100%: default, fixture (each terser test with its own options), mangle and roundtrip, each compress 2671/2671, lwc 339/339, bundles 3/3.
-- lwc-rollup: all 779 inputs match terser byte for byte (`tools/rollup-check.py 100000000`, mangling on).
+- lwc-rollup: all 779 inputs match terser byte for byte (`tools/rollup-check.py 100000000`, mangling on), under the options `@lwc/sfdc-lwc-compiler` passes (no `module`). Until the check was moved to those options it ran with `module: true`, and the figures in the notes below are from that time.
 - Next: performance (the port is still several times slower than terser on large inputs) and the rest of terser outside test/compress: source maps, the minify API, the CLI, terser's mocha tests (`GAPS.md`, in progress).
 
 ## Why a restructure

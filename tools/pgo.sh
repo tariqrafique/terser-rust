@@ -1,7 +1,8 @@
 #!/bin/bash
 # tools/pgo.sh : build `try` and `bench` with profile-guided optimisation into target/pgo/release/examples.
 # 1. an instrumented release `try` (target/pgo-gen), 2. run on a training set: every 8th lwc-rollup input
-# over 20 KB under the lwc-rollup options, without the four `tools/bench.sh` inputs, 3. merge the counts,
+# over 20 KB under the `tools/bench.sh` options (`module: true`, what `@rollup/plugin-terser` passes), without the four
+# `tools/bench.sh` inputs, 3. merge the counts,
 # 4. the release build again with them. `tools/bench.sh --pgo` then measures that build.
 # Needs llvm-profdata of the toolchain's LLVM: `rustup component add llvm-tools`.
 # The profile is tied to the code it was collected on: run this again after changing the port.

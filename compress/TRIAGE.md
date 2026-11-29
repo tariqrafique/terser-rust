@@ -1,6 +1,6 @@
 # lwc-rollup triage (2026-11-28)
 
-The failing lwc-rollup inputs grouped by cause. Each cluster has a small repro in `tools/repros.sh`.
+The failing lwc-rollup inputs grouped by cause. Each cluster has a small repro in `tools/repros.sh`. The triage was done with the options `@rollup/plugin-terser` passes (`module: true`), which the check has since replaced by the ones `@lwc/sfdc-lwc-compiler` passes (no `module`); the repros keep the older object.
 - Run `tools/repros.sh [PATTERN]` to see the repros.
 - For a whole input, run `tools/trace-diff.sh <input>`.
 

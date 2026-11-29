@@ -57,14 +57,14 @@ const NAMED = {
     roundtrip: { compress: false, mangle: false },
     mangle: { compress: false, mangle: true },
     default: {},
-    // What @rollup/plugin-terser passes into minify for an es bundle.
-    // The stated plugin options are the four keys. The plugin adds module:true.
+    // What @lwc/sfdc-lwc-compiler 15.0.11 passes into minify (dist/compiler/plugins/minify.js,
+    // minifyWithTerser): no module, no toplevel. sourceMap is the compiler's `sourcemap`
+    // output option, false by default.
     "lwc-rollup": {
         compress: true,
         mangle: true,
         sourceMap: false,
         format: { wrap_func_args: false },
-        module: true,
     },
 };
 

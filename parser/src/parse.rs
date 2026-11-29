@@ -2618,6 +2618,8 @@ impl<'a> Parser<'a> {
 
     /// terser `_yield_expression`, called after `yield` was read: `start` is the token after it.
     fn yield_expr(&mut self) -> Result<N, ParseError> {
+        // terser's `_yield_expression` reads its start after `yield` is consumed, so the node starts
+        // at the token after the keyword and a comment before `yield` belongs to no node.
         let start = self.token;
         let mut star = false;
         let expr = if self.can_asi()
