@@ -156,4 +156,6 @@ r NEW1-new-in-computed-property 'x=a[new c];y=a?.[new d];new (a[new c].d);new (a
 r UNI1-id-start-from-newer-unicode 'var ᲀ=1' "$RT"
 r UNI2-id-continue-escape-from-newer-unicode 'var a\u1c80=1' "$RT"
 r UNI3-astral-id-no-space-before-keyword 'var 𐊀=1;if(𐊀 in x)y;z=𐊀 instanceof w' "$RT"
+# Property mangling keeps the names of terser 5.46.2's domprops, not those added by 5.47 to 5.49 (year, hour, box, ...).
+r DOM1-domprops-5-46-2 'var o={year:1,hour:2,box:3,calendar:4,weekday:5,timeZone:6,foo:7};console.log(o.year,o.hour,o.box,o.calendar,o.weekday,o.timeZone,o.foo)' '{"compress":false,"mangle":{"properties":true}}'
 echo "$same same, $diff differ"
