@@ -2962,7 +2962,8 @@ fn fixed_of<'a>(n: &N, cx: &'a Cx) -> Option<&'a N> {
 pub(crate) fn contains_this(root: &N) -> bool {
     fn rec(n: &N) -> bool {
         match &n.data {
-            Data::This => return true,
+            // `AST_Super` is an `AST_This`.
+            Data::This | Data::Super => return true,
             Data::Func { kind, .. } if *kind != FuncKind::Arrow => return false,
             Data::Class { .. } => return false,
             _ => {}
@@ -2970,7 +2971,8 @@ pub(crate) fn contains_this(root: &N) -> bool {
         any_child(n, rec)
     }
     match &root.data {
-        Data::Func { body, .. } => body.iter().any(rec),
+        // `walk(this, ..)` reaches the parameters: a default value can read `this`.
+        Data::Func { args, body, .. } => args.iter().any(rec) || body.iter().any(rec),
         Data::Class { .. } => false,
         _ => rec(root),
     }
@@ -4017,12 +4019,12 @@ fn eval_at(n: &N, ev: Ev, depth: u32) -> Option<Lit> {
                     "void" => Some(Lit::Undef),
                     "~" => Some(Lit::BigInt(!v)),
                     "-" => v.checked_neg().map(Lit::BigInt),
-                    _ => None,
-                };
                     "+" => {
                         crate::throws("TypeError", "Cannot convert a BigInt value to a number");
                         None
                     }
+                    _ => None,
+                };
             }
             match op.as_str() {
                 "!" => Some(Lit::Bool(!inner.truthy())),
@@ -4665,12 +4667,12 @@ fn apply_unary(op: &str, inner: Lit) -> Option<Lit> {
             "void" => Lit::Undef,
             "~" => Lit::BigInt(!v),
             "-" => Lit::BigInt(v.checked_neg()?),
-            _ => return None,
-        });
             "+" => {
                 crate::throws("TypeError", "Cannot convert a BigInt value to a number");
                 return None;
             }
+            _ => return None,
+        });
     }
     Some(match op {
         "!" => Lit::Bool(!inner.truthy()),

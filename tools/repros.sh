@@ -173,4 +173,31 @@ re V3c-builtins-pure-is-not-an-option 'x()' '{"compress":{"builtins_pure":true}}
 re V3d-builtins-ecma-is-not-an-option 'x()' '{"compress":{"builtins_ecma":2020}}'
 # `hoist_vars` keeps a `var` for a default or a rest parameter: `args_as_names` lists those as the node itself, with no `name`.
 r V4-hoist-vars-default-and-rest-params 'function f(a = 1, ...r) { var a; var r; var b; var c; g(a, r, b, c) } f()' '{"compress":{"hoist_vars":true,"unused":false}}'
+# Parameters, default values and the closures in them (D), the same in terser 5.46.2 and later versions.
+# A parameter a default value reads is in use: its reassignment stays (drop_unused scanned the body only; the output of
+# D1a printed 1 where the source prints 2). The scan covers the parameters' defaults, computed keys and patterns.
+r D1a-default-closure-reads-reassigned-param-MISCOMPILE 'function f(a,b=function(){return a}){a=2;return b()} console.log(f(1))'
+r D1b-default-arrow-reads-reassigned-param-MISCOMPILE 'function resetState(state, snapshot = () => state) { state = {}; return snapshot(); } console.log(resetState(1))'
+r D1c-default-reads-reassigned-param-MISCOMPILE 'function f(a, b = a) { a = 5; return b } console.log(f(1))'
+r D1d-default-closure-reads-param-reassigned-in-if-MISCOMPILE 'function f(a, b = function() { return a }) { if (x) a = 2; return b() } console.log(f(1))'
+r D1e-default-closure-and-update-MISCOMPILE 'function f({a}, b = function() { return a }) { a++; return b() } console.log(f({a: 1}))'
+r D1f-assignment-inside-a-default 'function f(a, b = (a = 3)) { return a + b } console.log(f(1)); function g(a, b = h(a = 3)) { return b } g(1)'
+# A default value is resolved in the function's own scope, where the body's `var`, `let`, `const` and functions are
+# declared: terser's output reads the body's name (`t`, before its `const`). The compressor's binder did the same.
+rm_ D2a-default-reads-name-the-body-declares 'const easeOut = e => e; function animate(easing = easeOut) { const easeOut = easing(.5); return easeOut } console.log(animate())'
+rm_ D2b-default-closure-and-body-var 'function f1(x, f = function() { return x }) { var x; x = "FAIL"; return f() } console.log(f1(1))'
+rm_ D2c-default-reads-body-var-let-function 'var x = 1; function f(a = x) { var x = 2; return a + x } function g(a = function() { return y }) { let y = 2; return a() + y } function h(a = z) { function z() {} return a } console.log(f(), g(), h())'
+rm_ D2d-pattern-default-reads-body-const 'var x = 1; function f({a = x}) { const x = 2; return a + x } var k = (a = x) => { const x = 2; return a + x }; console.log(f({}), k())'
+rm_ D2f-default-arrow-and-body-var 'function f1(x, f=()=>x){var x; x="FAIL"; return f()} console.log(f1(1))'
+r D2e-default-reads-body-var-without-value 'function f(a = b) { var b; return [a, x] } g(f); (function(a = b) { var b; return [a, x] })(5)'
+# `fn.uses_arguments` and `fn.pinned()` come from the scope analysis at the start of the pass: an `arguments` in code
+# that is dropped later still counts (the arguments are not trimmed, the call not flattened, the method not an arrow).
+r D3a-arguments-in-dropped-code-keeps-the-parameter '(function(x) { g(); var c = arguments.length })(1); (function(b) { g([a, b ? 1 : 1]); var c = arguments.length })([1], 2)'
+r D3b-method-with-arguments-in-dead-code-stays-a-method 'var o = { m(a = 1) { return h(), [a, 1]; g(() => arguments[0]) } }; console.log(o.m())'
+r D3c-this-in-a-default-keeps-the-method 'var o = { m(a = this.k) { return a } }; console.log(o.m())'
+# The `UNUSED` flag of a parameter is the one `drop_unused` set when it ran on the function: a read that goes later does
+# not make the parameter unused for the call that is optimized after (an IIFE with default, rest or plain parameters).
+r D4a-iife-default-param-read-by-dropped-code '(function(x = 1) { return a + x })(1); (function(x = function() { return b }) { return [a, x] })(1); (function(...x) { g(); return function() { return x } })(1, 2, 3)'
+r D4b-iife-default-void-0-is-a-plain-parameter '(function(a = void 0) { return [a, x] })(5)'
+r D4c-iife-default-reads-body-var '(function(a = b) { var b; return [a, x] })(1, 2, 3)'
 echo "$same same, $diff differ"

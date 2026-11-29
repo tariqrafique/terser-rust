@@ -983,17 +983,19 @@ fn walk_node(n: &N, scope: usize, scopes: &mut Vec<Scope>, table: &mut SymTable)
                     define_pattern(table, scopes, id, arg, SymKind::Funarg);
                 }
             }
-            // Default values and computed keys in the parameters are uses.
-            for arg in args {
-                if sym(arg).is_none() {
-                    walk(arg, id, scopes, table);
-                }
-            }
             // `var` and `function` declarations are hoisted to the function scope
             // before any reference is resolved. terser `figure_out_scope`.
             hoist(body, id, scopes, table);
             // `let`/`const` in the body are in scope before any reference is resolved.
             hoist_lexical(body, id, scopes, table);
+            // Default values and computed keys in the parameters are uses. terser resolves
+            // them in the function's own scope, so a name the body declares (`var`, `let`,
+            // `const`, a function) is what `(a = x) => { const x = 1 }` reads.
+            for arg in args {
+                if sym(arg).is_none() {
+                    walk(arg, id, scopes, table);
+                }
+            }
             for stmt in body {
                 walk(stmt, id, scopes, table);
             }

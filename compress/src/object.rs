@@ -60,7 +60,13 @@ fn optimize_concise_method(n: &N, cx: &Cx) -> Option<N> {
     if body.len() != 1 || !matches!(body[0].data, Data::Return { value: Some(_) }) {
         return None;
     }
-    if crate::eval::contains_this(value) || mentions_arguments_or_pinned(value) {
+    // `uses_arguments` and `pinned()` are the scope analysis's, taken before this pass:
+    // an `arguments` in dead code that is gone by now still counts.
+    let pinned = match cx.syms.as_ref().and_then(|t| t.scope_of(value).map(|s| (t, s))) {
+        Some((t, s)) => t.scope_uses_arguments.get(s).copied().unwrap_or(false) || t.scope_pinned.get(s).copied().unwrap_or(false),
+        None => mentions_arguments_or_pinned(value),
+    };
+    if pinned || crate::eval::contains_this(value) {
         return None;
     }
     let arrow = atom(value, Data::Func {

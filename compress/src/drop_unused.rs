@@ -137,6 +137,46 @@ pub(crate) fn clear_caches() {
 }
 
 thread_local! {
+    /// Parameter symbols (by id) that `drop_unused` of their own function found in use. A
+    /// parameter is `UNUSED` only once `drop_unused` has flagged it: a function whose body
+    /// lost the read after that keeps the flag it had (`has_flag(sym, UNUSED)` stays false).
+    static SEEN_USED: std::cell::RefCell<ast::IdSet> = std::cell::RefCell::new(ast::IdSet::default());
+}
+
+/// `reset_opt_flags` clears `UNUSED` at the start of a pass.
+pub(crate) fn clear_param_flags() {
+    SEEN_USED.with(|s| s.borrow_mut().clear());
+}
+
+/// `drop_unused` found this parameter symbol in use (a plain parameter, or the `left` of a
+/// default, or the expression of a rest parameter).
+pub(crate) fn param_seen_used(sym: &N) -> bool {
+    SEEN_USED.with(|s| s.borrow().contains(&sym.id()))
+}
+
+/// du 262-285 for the root function: the parameters in use keep an unflagged symbol.
+fn note_params(params: &[N], table: &SymTable, in_use: &InUse) {
+    SEEN_USED.with(|s| {
+        let mut s = s.borrow_mut();
+        for p in params {
+            let mut sym = p;
+            if let Data::Spread { expr } = &sym.data {
+                sym = expr;
+            }
+            if let Data::DefaultAssign { left, .. } = &sym.data {
+                sym = left;
+            }
+            if matches!(sym.data, Data::Destructuring { .. }) {
+                continue;
+            }
+            if def_id(table, sym).is_some_and(|id| in_use.contains(&id)) {
+                s.insert(sym.id());
+            }
+        }
+    });
+}
+
+thread_local! {
     /// The compress options this pass reads off the compressor: `unused` matching
     /// `/keep_assign/`, and `top_retain` (set by `compress_pass`).
     static OPTIONS: std::cell::RefCell<(bool, Option<crate::TopRetain>)> = const { std::cell::RefCell::new((false, None)) };
@@ -204,7 +244,7 @@ fn scope_node(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Op
                 _ => Vec::new(),
             });
             RETAINED.with(|r| *r.borrow_mut() = retained);
-            let out = passes(body, original, &[], table, scope_id, drop_vars, drop_funcs, true, cx);
+            let (out, _) = passes(None, body, original, &[], table, scope_id, drop_vars, drop_funcs, true, cx);
             RETAINED.with(|r| r.borrow_mut().clear());
             if same_list(&out, original) {
                 return Rc::clone(n);
@@ -239,13 +279,18 @@ fn scope_node(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Op
                     }) => None,
                 _ => name.clone(),
             };
+            let mut params: Option<Vec<N>> = None;
             let body: Option<Vec<N>> = if is_root {
                 let stmts: &[N] = mapped.as_deref().unwrap_or(original);
-                let out = passes(stmts, original, args, table, table.scope_of(n).as_ref().copied(), true, true, true, cx);
+                let (out, rewritten) = passes(Some(n), stmts, original, args, table, table.scope_of(n).as_ref().copied(), true, true, true, cx);
+                params = rewritten;
                 (!same_list(&out, original)).then_some(out)
             } else {
                 mapped
             };
+            if is_root {
+                LAST_IN_USE.with(|l| note_params(args, table, &l.borrow()));
+            }
             // du 262: `!keep_fargs` trims the root lambda's own unused trailing
             // parameters too (not an accessor's: a method's function).
             let mut args2: Option<Vec<N>> = None;
@@ -253,13 +298,14 @@ fn scope_node(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Op
                 let accessor = cx.is_some_and(|cx| cx.parent().is_some_and(|p| matches!(p.data, Data::Prop { method: Some(_), .. })));
                 if !accessor {
                     let in_use = LAST_IN_USE.with(|l| std::mem::take(&mut *l.borrow_mut()));
-                    let mut trimmed = args.clone();
+                    let mut trimmed = params.clone().unwrap_or_else(|| args.clone());
                     pop_unused_params(&mut trimmed, table, &in_use);
                     if trimmed.len() != args.len() {
                         args2 = Some(trimmed);
                     }
                 }
             }
+            let args2 = args2.or(params);
             if body.is_none() && args2.is_none() && same_opt(&name2, name) {
                 return Rc::clone(n);
             }
@@ -285,7 +331,7 @@ fn scope_node(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Op
             }
             let body: Option<Vec<N>> = if is_root {
                 let stmts: &[N] = mapped.as_deref().unwrap_or(original);
-                let out = passes(stmts, original, &[], table, table.scope_of(n).as_ref().copied(), true, true, true, cx);
+                let (out, _) = passes(None, stmts, original, &[], table, table.scope_of(n).as_ref().copied(), true, true, true, cx);
                 (!same_list(&out, original)).then_some(out)
             } else {
                 mapped
@@ -308,7 +354,7 @@ fn scope_node(n: &N, table: &SymTable, drop_vars: bool, drop_funcs: bool, cx: Op
                     None
                 } else {
                     let stmts: &[N] = mapped.as_deref().unwrap_or(original);
-                    let out = passes(stmts, original, &[], table, Some(id), true, drop_funcs, false, cx);
+                    let (out, _) = passes(None, stmts, original, &[], table, Some(id), true, drop_funcs, false, cx);
                     let changed = !same_list(&out, original);
                     debug_assert!(!(idle && changed), "drop_unused: a block pass that was to be skipped changed the block");
                     if !idle {
@@ -431,7 +477,7 @@ struct Use<'a> {
 /// `original` is the body before nested scopes were rewritten: its loop nodes still have their scope ids.
 /// `lambdas`: `stmts` is the body of the scope itself (not a block in it), whose lambdas
 /// have their parameters trimmed (du 262-285).
-fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id: Option<usize>, drop_vars: bool, drop_funcs: bool, lambdas: bool, cx: Option<&crate::Cx>) -> Vec<N> {
+fn passes(func: Option<&N>, stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id: Option<usize>, drop_vars: bool, drop_funcs: bool, lambdas: bool, cx: Option<&crate::Cx>) -> (Vec<N>, Option<Vec<N>>) {
     // `self.pinned()`: `drop_unused_in` returned before any scope walk for a root holding a
     // `with`, so there is none under `stmts`.
     debug_assert!(!contains_with(stmts));
@@ -483,8 +529,14 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
     u.strict.set(strict_body(stmts));
     if lambdas && !u.strict.get() {
         if let Some(s) = scope_id {
-            uses_arguments_params(params, s, table, &mut u);
+            let sticky = func.is_some_and(|f| sticky_uses_arguments(f, cx));
+            uses_arguments_params(params, s, table, sticky, &mut u);
         }
+    }
+    // `self.walk(tw)` walks the parameters before the body: a default value, a computed
+    // key or a default inside a pattern reads names (`(a, b = () => a)` uses `a`).
+    for p in params {
+        scan_ref_scoped(p, table, &mut u, true);
     }
     for stmt in stmts {
         scan_ref_scoped(stmt, table, &mut u, true);
@@ -539,13 +591,17 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
             table.defs.iter().enumerate().all(|(id, d)| d.undeclared || !d.droppable || u.in_use.contains(&id) || !chain_reaches(table, d.scope, s))
         });
     let mut out = Vec::new();
+    // The parameters are transformed too (`argnames = do_list(argnames, tw)`): a default
+    // value or a computed key can write a name nothing reads.
+    let mut new_params: Option<Vec<N>> = None;
     if idle && !cfg!(debug_assertions) {
         out.extend(stmts.iter().cloned());
     } else {
+        new_params = map_same(params, |p| rewrite_expr(p, table, &u, scope_id, drop_vars, false).unwrap_or_else(|| num0(p)));
         for stmt in stmts {
             rewrite_stmt(stmt, table, &u, scope_id, drop_vars, drop_funcs, &mut out);
         }
-        debug_assert!(!idle || same_list(&out, stmts), "drop_unused: pass 3 changed a scope that was to be left alone");
+        debug_assert!(!idle || (same_list(&out, stmts) && new_params.is_none()), "drop_unused: pass 3 changed a scope that was to be left alone");
     }
     LAST_IN_USE.with(|l| *l.borrow_mut() = u.in_use.clone());
     if lambdas {
@@ -559,7 +615,7 @@ fn passes(stmts: &[N], original: &[N], params: &[N], table: &SymTable, scope_id:
             out = trimmed;
         }
     }
-    out
+    (out, new_params)
 }
 
 /// drop-unused.js 262-285, for the lambdas in this scope (`scope === self`, so not in a
@@ -802,7 +858,8 @@ fn scan_node(n: &N, table: &SymTable, u: &mut Use, record_inits: bool) {
         let strict = u.strict.get() || strict_body(body);
         if record_inits && !strict {
             if let Some(s) = table.scope_of(n) {
-                uses_arguments_params(args, s, table, u);
+                let sticky = sticky_uses_arguments(n, u.cx);
+                uses_arguments_params(args, s, table, sticky, u);
             }
         }
         if !(record_inits && matches!(n.data, Data::Func { kind: ast::FuncKind::Decl, .. })) {
@@ -1751,9 +1808,15 @@ fn mark_names(n: &N, table: &SymTable, u: &mut Use) {
     ast::walk_children(n, &mut |c| mark_names(c, table, u));
 }
 
+/// `node.uses_arguments` as the pass's scope analysis set it: dead code that read
+/// `arguments` and is gone by the time `drop_unused` runs still counts.
+fn sticky_uses_arguments(func: &N, cx: Option<&crate::Cx>) -> bool {
+    cx.and_then(|cx| cx.lambda_uses_arguments(func)).unwrap_or(false)
+}
+
 /// `node.uses_arguments`: the plain parameters (`AST_SymbolDeclaration`) are in use.
-fn uses_arguments_params(args: &[N], scope: usize, table: &SymTable, u: &mut Use) {
-    if !table.scope_uses_arguments.get(scope).copied().unwrap_or(false) {
+fn uses_arguments_params(args: &[N], scope: usize, table: &SymTable, sticky: bool, u: &mut Use) {
+    if !sticky && !table.scope_uses_arguments.get(scope).copied().unwrap_or(false) {
         return;
     }
     for a in args {

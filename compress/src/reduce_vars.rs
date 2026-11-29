@@ -1688,7 +1688,13 @@ fn bind_iife_params(tw: &mut Tw, func: &N) {
     if name.is_some() || matches!(kind, FuncKind::Decl) {
         return;
     }
-    if func_scope_pinned(tw.table, func) || uses_arguments(kind, body) {
+    // `this.uses_arguments`: the scope analysis's flag (the nested arrows count, dead code
+    // already gone does not matter), the body as written when the function is new.
+    let uses_args = match tw.table.scope_of(func) {
+        Some(s) => !matches!(kind, FuncKind::Arrow) && tw.table.scope_uses_arguments.get(s).copied().unwrap_or(false),
+        None => uses_arguments(kind, body),
+    };
+    if func_scope_pinned(tw.table, func) || uses_args {
         return;
     }
     let Some(parent) = tw.parents.iter().rev().nth(1).cloned() else { return };

@@ -35,7 +35,7 @@ pub(crate) fn optimize(n: &N, cx: &Cx) -> Option<N> {
     let resolved = resolve_callee(expr, cx, ann.noinline);
     // Unused-argument trimming runs before `inline_into_call`, including for globals.
     let (func, args, trimmed) = match &resolved.func {
-        Some(func) if cx.opts.unused && !uses_arguments(func) => trim_unused(func, &args, resolved.direct, cx),
+        Some(func) if cx.opts.unused && !uses_arguments(func, cx) => trim_unused(func, &args, resolved.direct, cx),
         _ => (resolved.func, args, false),
     };
     // `console.assert(c, ..)` with a condition that evaluates to `1` or `true`
@@ -71,7 +71,7 @@ pub(crate) fn optimize(n: &N, cx: &Cx) -> Option<N> {
         return Some(rewritten);
     }
     let loop_blocked = cx.in_loop() && !ann.inline_;
-    if resolved.stop || loop_blocked || func.as_ref().is_some_and(fn_pinned) {
+    if resolved.stop || loop_blocked || func.as_ref().is_some_and(|f| fn_pinned(f, cx)) {
         let callee = trimmed_callee(expr, func.as_ref(), trimmed, resolved.direct);
         return finish_call(n, callee, &args, trimmed, spread);
     }
@@ -413,7 +413,7 @@ fn flatten_call_inner(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: b
     let Data::Func { kind, name, args: params, body, .. } = &func.data else {
         return None;
     };
-    if args.iter().any(|a| matches!(a.data, Data::Spread { .. })) || uses_arguments(func) || cx.parent_is_class() {
+    if args.iter().any(|a| matches!(a.data, Data::Spread { .. })) || uses_arguments(func, cx) || cx.parent_is_class() {
         return None;
     }
     if name.is_some() && matches!(kind, FuncKind::Expr) {
@@ -460,7 +460,7 @@ fn flatten_call_inner(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: b
         let p = &params[i];
         let value = args.get(i).cloned();
         let pname = match &p.data {
-            Data::Symbol { name, .. } if !param_unused(p, body) => Some(name.clone()),
+            Data::Symbol { name, .. } if !param_unused(p, params, body) => Some(name.clone()),
             _ => None,
         };
         // `scope.conflicting_def(name.name)`: `scope.variables` holds what `append_var`
@@ -669,12 +669,13 @@ fn append_var(decls: &mut Vec<N>, exprs: &mut Vec<N>, declared: &mut HashSet<Str
     }
 }
 
-/// A parameter terser's `drop_unused` would flag `UNUSED`: never read in the body.
+/// A parameter terser's `drop_unused` would flag `UNUSED`: never read in the body or in
+/// a parameter's default value or pattern.
 /// terser `has_flag(sym, UNUSED)`: `drop_unused` flags a parameter symbol it
 /// found no use of, never a destructuring pattern.
-fn param_unused(p: &N, body: &[N]) -> bool {
+fn param_unused(p: &N, params: &[N], body: &[N]) -> bool {
     match &p.data {
-        Data::Symbol { name, .. } => !refs_name(body, name),
+        Data::Symbol { name, .. } => !refs_name(body, name) && !refs_name(params, name) && !crate::drop_unused::param_seen_used(p),
         _ => false,
     }
 }
@@ -907,21 +908,21 @@ fn can_inject_symbols<'a>(func: &N, params: &[N], body: &[N], cx: &'a Cx) -> Opt
     for p in params {
         match &p.data {
             Data::DefaultAssign { left, .. } => {
-                if param_unused(left, body) {
+                if param_unused(left, params, body) {
                     continue;
                 }
                 return None;
             }
             Data::Destructuring { .. } => return None,
             Data::Spread { expr } => {
-                if param_unused(expr, body) {
+                if param_unused(expr, params, body) {
                     continue;
                 }
                 return None;
             }
             _ => {}
         }
-        if param_unused(p, body) {
+        if param_unused(p, params, body) {
             continue;
         }
         let Some(pn) = sym_str(p) else { return None };
@@ -1219,7 +1220,7 @@ fn inline_array_like_spread(args: &[N]) -> (Vec<N>, bool) {
 
 fn trim_unused(func: &N, args: &[N], direct: bool, cx: &Cx) -> (Option<N>, Vec<N>, bool) {
     // `def_optimize(AST_Call)` returns before trimming when the function is pinned.
-    if fn_pinned(func) || args.iter().any(|a| matches!(a.data, Data::Spread { .. })) {
+    if fn_pinned(func, cx) || args.iter().any(|a| matches!(a.data, Data::Spread { .. })) {
         return (Some(Rc::clone(func)), args.to_vec(), false);
     }
     let Data::Func { args: params, body, .. } = &func.data else {
@@ -1239,7 +1240,12 @@ fn trim_unused(func: &N, args: &[N], direct: bool, cx: &Cx) -> (Option<N>, Vec<N
     // the expression of a rest parameter. A default or a pattern (the flag is
     // on its `left`, not on `argnames[i]`) is never trimmed. A read in another
     // parameter's default keeps a parameter in use.
-    let unused_sym = |p: &N| !inside_callee && is_simple_funarg(p) && sym_str(p).is_some_and(|name| !func_fact(func, Rc::as_ptr(p) as usize, || refs_name(body, name) || refs_name(params, name)));
+    let unused_sym = |p: &N| {
+        !inside_callee
+            && is_simple_funarg(p)
+            && !crate::drop_unused::param_seen_used(p)
+            && sym_str(p).is_some_and(|name| !func_fact(func, Rc::as_ptr(p) as usize, || refs_name(body, name) || refs_name(params, name)))
+    };
     let mut kept = Vec::new();
     let mut last = 0usize;
     let mut i = 0;
@@ -1315,7 +1321,12 @@ fn func_fact(func: &N, question: usize, f: impl FnOnce() -> bool) -> bool {
     v
 }
 
-fn fn_pinned(func: &N) -> bool {
+/// `fn.pinned()`: the scope analysis's `uses_eval || uses_with`, which every enclosing scope
+/// of a direct `eval` or a `with` has.
+fn fn_pinned(func: &N, cx: &Cx) -> bool {
+    if let Some(p) = cx.lambda_pinned(func) {
+        return p;
+    }
     let Data::Func { body, .. } = &func.data else {
         return false;
     };
@@ -1331,12 +1342,17 @@ fn pinned_node(n: &N) -> bool {
     }
 }
 
-fn uses_arguments(func: &N) -> bool {
+/// `fn.uses_arguments`, as the scope analysis found it when the pass began: dead code
+/// that read `arguments` and is gone by now still counts.
+fn uses_arguments(func: &N, cx: &Cx) -> bool {
     let Data::Func { kind, body, .. } = &func.data else {
         return false;
     };
     if matches!(kind, FuncKind::Arrow) {
         return false;
+    }
+    if let Some(u) = cx.lambda_uses_arguments(func) {
+        return u;
     }
     func_fact(func, 1, || body.iter().any(mentions_arguments))
 }
@@ -1381,15 +1397,17 @@ fn is_prop_access(n: &N) -> bool {
 }
 
 fn contains_this(func: &N) -> bool {
-    let Data::Func { body, .. } = &func.data else {
+    let Data::Func { args, body, .. } = &func.data else {
         return false;
     };
-    func_fact(func, 2, || body.iter().any(has_this))
+    // `walk(this, ..)` reaches the parameters too (a default value reads `this`).
+    func_fact(func, 2, || args.iter().any(has_this) || body.iter().any(has_this))
 }
 
 fn has_this(n: &N) -> bool {
     match &n.data {
-        Data::This => true,
+        // `AST_Super` is an `AST_This`.
+        Data::This | Data::Super => true,
         // terser `contains_this`: an arrow is walked into, any other scope is not.
         Data::Func { kind: FuncKind::Arrow, .. } => kids_any(&n.data, has_this, true),
         Data::Func { .. } | Data::Class { .. } => false,

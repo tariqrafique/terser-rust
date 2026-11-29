@@ -1740,7 +1740,11 @@ fn iife_context(cx: &Cx) -> Option<crate::tighten::Iife> {
             }
         }
     }
-    if !arrow && (params.iter().any(mentions_arguments) || body.iter().any(mentions_arguments)) {
+    let uses_arguments = match cx.lambda_uses_arguments(me) {
+        Some(u) => u,
+        None => params.iter().any(mentions_arguments) || body.iter().any(mentions_arguments),
+    };
+    if !arrow && uses_arguments {
         return None;
     }
     // `fn.pinned()`: a direct `eval` or a `with` in it.

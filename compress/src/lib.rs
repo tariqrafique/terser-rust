@@ -819,6 +819,7 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdBi
     let evaluate = opts.evaluate;
     let module = opts.module;
     drop_unused::set_options(opts.keep_assign, opts.top_retain.clone());
+    drop_unused::clear_param_flags();
     eval::set_options(opts.unsafe_opt, opts.unsafe_regexp, opts.typeofs);
     drop_unused::set_keep(opts.keep_fargs, opts.keep_fnames.clone(), opts.keep_classnames.clone());
     let mut cx = Cx {
@@ -1056,6 +1057,21 @@ impl Cx {
             }
         }
         self.shadowed(name)
+    }
+
+    /// `lambda.uses_arguments` from this pass's scope analysis; `None` for a function it
+    /// has not seen (made during the pass).
+    pub(crate) fn lambda_uses_arguments(&self, func: &N) -> Option<bool> {
+        let t = self.syms.as_ref()?;
+        let s = t.scope_of(func)?;
+        Some(!matches!(func.data, Data::Func { kind: ast::FuncKind::Arrow, .. }) && t.scope_uses_arguments.get(s).copied().unwrap_or(false))
+    }
+
+    /// `lambda.pinned()` (`uses_eval || uses_with`) from this pass's scope analysis.
+    pub(crate) fn lambda_pinned(&self, func: &N) -> Option<bool> {
+        let t = self.syms.as_ref()?;
+        let s = t.scope_of(func)?;
+        Some(t.scope_pinned.get(s).copied().unwrap_or(false))
     }
 
     /// terser `AST_SymbolRef.is_declared`: declared, or (with `unsafe`) one of
@@ -2112,7 +2128,17 @@ fn after_descend(n: N, orig: &N, cx: &mut Cx) -> N {
             }
         }
         Data::Func { kind, name, args, body, async_, generator } => {
+            // The parent stack holds the node as it was before the descends; the collapse of
+            // an IIFE's arguments reads the parameters the descends left (`a = void 0` is
+            // `a` by now), as terser's in-place edits give it.
+            let top_before = cx.parents.last().filter(|t| t.id() == n.id() && !Rc::ptr_eq(t, &n)).cloned();
+            if top_before.is_some() {
+                *cx.parents.last_mut().unwrap() = Rc::clone(&n);
+            }
             let mut next = body::tighten_body(body.clone(), cx);
+            if let Some(top) = top_before {
+                *cx.parents.last_mut().unwrap() = top;
+            }
             let original = match &orig.data {
                 Data::Func { body, .. } => body.as_slice(),
                 _ => body.as_slice(),
