@@ -158,4 +158,9 @@ r UNI2-id-continue-escape-from-newer-unicode 'var a\u1c80=1' "$RT"
 r UNI3-astral-id-no-space-before-keyword 'var 𐊀=1;if(𐊀 in x)y;z=𐊀 instanceof w' "$RT"
 # Property mangling keeps the names of terser 5.46.2's domprops, not those added by 5.47 to 5.49 (year, hour, box, ...).
 r DOM1-domprops-5-46-2 'var o={year:1,hour:2,box:3,calendar:4,weekday:5,timeZone:6,foo:7};console.log(o.year,o.hour,o.box,o.calendar,o.weekday,o.timeZone,o.foo)' '{"compress":false,"mangle":{"properties":true}}'
+# `const {a};` has no initializer check, a `var import` is refused only after its value is read, a name list needs no comma.
+r VAR1-destructuring-without-initializer 'const {a};const [b];let {c};for(const {d} of e);' "$RT"
+r VAR2-var-import-error-after-value 'var import = 1' "$RT"
+r VAR3-const-import-missing-initializer 'const import' "$RT"
+r VAR4-named-imports-without-commas 'import {a b} from "x";import {c as d e} from "y";export {a b};export {f as g h}' "$RT"
 echo "$same same, $diff differ"

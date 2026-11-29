@@ -1096,32 +1096,38 @@ impl<'a> Parser<'a> {
         let mut defs = Vec::new();
         loop {
             let start = self.token;
-            let name = if self.is(TT::Punc, Some("{")) || self.is(TT::Punc, Some("[")) {
-                self.binding(sym, &mut Tracker::new(false, self.tz.has_directive("use strict"), kind == DefKind::Var))?
-            } else {
-                self.symbol(sym)?
-            };
-            if matches!(&name.data, Data::Symbol { name, .. } if name == "import") {
-                return Err(self.croak("Unexpected token: import"));
-            }
-            if self.is(TT::Punc, Some(":")) {
-                self.typescript_type_annotation()?;
-            }
-            let value = if self.is(TT::Operator, Some("=")) {
-                self.bump()?;
-                Some(self.expression(false, no_in)?)
-            } else {
-                None
-            };
-            if value.is_none() && !no_in && matches!(kind, DefKind::Const | DefKind::Using) {
-                let label = match kind {
-                    DefKind::Const => "const",
-                    DefKind::Using => "using",
-                    _ => "const",
+            if self.is(TT::Punc, Some("{")) || self.is(TT::Punc, Some("[")) {
+                // `var { a } = b`: no check of the name, none of the initializer.
+                let name = self.binding(sym, &mut Tracker::new(false, self.tz.has_directive("use strict"), kind == DefKind::Var))?;
+                let value = if self.is(TT::Operator, Some("=")) {
+                    self.bump()?;
+                    Some(self.expression(false, no_in)?)
+                } else {
+                    None
                 };
-                return Err(self.croak(format!("Missing initializer in {label} declaration")));
+                defs.push(self.mk(Data::VarDef { name, value }, start, self.prev.unwrap_or(start)));
+            } else {
+                let name = self.symbol(sym)?;
+                let value = if self.is(TT::Operator, Some("=")) {
+                    self.bump()?;
+                    Some(self.expression(false, no_in)?)
+                } else if !no_in && matches!(kind, DefKind::Const | DefKind::Using) {
+                    let label = match kind {
+                        DefKind::Const => "const",
+                        DefKind::Using => "using",
+                        _ => "const",
+                    };
+                    return Err(self.croak(format!("Missing initializer in {label} declaration")));
+                } else {
+                    None
+                };
+                let def = self.mk(Data::VarDef { name, value }, start, self.prev.unwrap_or(start));
+                // Checked once the definition is built, after its value.
+                if matches!(&def.data, Data::VarDef { name, .. } if matches!(&name.data, Data::Symbol { name, .. } if name == "import")) {
+                    return Err(self.croak("Unexpected token: import"));
+                }
+                defs.push(def);
             }
-            defs.push(self.mk(Data::VarDef { name, value }, start, self.prev.unwrap_or(start)));
             if !self.is(TT::Punc, Some(",")) {
                 break;
             }
@@ -2748,18 +2754,9 @@ impl<'a> Parser<'a> {
             self.bump()?;
             let mut names = Vec::new();
             while !self.is(TT::Punc, Some("}")) {
-                let type_only = if self.is(TT::Name, Some("type")) {
-                    let pk = self.peek_tok()?;
-                    !(self.is_at(pk, TT::Name, Some("as")) || self.is_at(pk, TT::Punc, Some(",")) || self.is_at(pk, TT::Punc, Some("}")))
-                        && self.typescript_import_named_type()?
-                } else {
-                    false
-                };
-                if !type_only {
-                    names.push(self.map_name(is_import)?);
-                }
-                if !self.is(TT::Punc, Some("}")) {
-                    self.expect_punc(",")?;
+                names.push(self.map_name(is_import)?);
+                if self.is(TT::Punc, Some(",")) {
+                    self.bump()?;
                 }
             }
             self.bump()?;
