@@ -365,7 +365,6 @@ pub enum Data {
     Break { label: Option<N> },
     Continue { label: Option<N> },
     Import {
-        phase: Option<String>,
         imported_name: Option<N>,
         imported_names: Option<Vec<N>>,
         module_name: N,
@@ -454,7 +453,6 @@ pub enum Data {
     Template { segments: Vec<Seg> },
     TaggedTemplate { tag: N, template: N },
     ImportMeta,
-    DynImport { args: Vec<N>, phase: Option<String> },
     PrivateIn { key: N, value: N },
 }
 

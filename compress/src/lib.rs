@@ -1823,7 +1823,7 @@ fn child_refs(data: &Data) -> Vec<&N> {
         Data::Break { label } | Data::Continue { label } => {
             if let Some(l) = label { out.push(l); }
         }
-        Data::Array { elements } | Data::Seq { exprs: elements } | Data::DynImport { args: elements, .. } => {
+        Data::Array { elements } | Data::Seq { exprs: elements } => {
             out.extend(elements.iter());
         }
         Data::Object { props } => out.extend(props.iter()),
@@ -2362,7 +2362,7 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             };
             finish_with(n, c, || data)
         }
-        Data::Import { phase, imported_name, imported_names, module_name, attributes } => {
+        Data::Import { imported_name, imported_names, module_name, attributes } => {
             let (imported_name, c1) = map_opt(imported_name, cx);
             let (imported_names, c2) = match imported_names {
                 Some(list) => {
@@ -2374,7 +2374,7 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let module_m = transform(module_name, cx);
             let (attributes, c4) = map_opt(attributes, cx);
             let c = c1 || c2 || !Rc::ptr_eq(&module_m, module_name) || c4;
-            finish_with(n, c, || Data::Import { phase: phase.clone(), imported_name, imported_names, module_name: module_m, attributes })
+            finish_with(n, c, || Data::Import { imported_name, imported_names, module_name: module_m, attributes })
         }
         Data::Export { is_default, names, value, definition, module_name, attributes } => {
             let (names, c1) = match names {
@@ -2557,12 +2557,6 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let template_m = transform(template, cx);
             let c = !Rc::ptr_eq(&tag_m, tag) || !Rc::ptr_eq(&template_m, template);
             finish_with(n, c, || Data::TaggedTemplate { tag: tag_m, template: template_m })
-        }
-        Data::DynImport { args, phase } => {
-            match map_list_opt(args, cx) {
-                Some(args) => n.rebuild(Data::DynImport { args, phase: phase.clone() }),
-                None => Rc::clone(n),
-            }
         }
         Data::PrivateIn { key, value } => {
             let key_m = transform(key, cx);

@@ -1560,10 +1560,6 @@ fn kid_visit(data: &Data, mut f: impl FnMut(&N) -> bool) -> Option<bool> {
             for k in args.iter() { if f(k) { return Some(true); } }
             true
         }
-        Data::DynImport { args, .. } => {
-            for k in args.iter() { if f(k) { return Some(true); } }
-            true
-        }
         Data::Array { elements } | Data::Seq { exprs: elements } | Data::Block { body: elements } | Data::Default { body: elements } | Data::StaticBlock { body: elements } | Data::Toplevel { body: elements } => {
             for k in elements.iter() { if f(k) { return Some(true); } }
             true

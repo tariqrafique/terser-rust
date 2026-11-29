@@ -1029,11 +1029,6 @@ impl<'a> Analyzer<'a> {
                 self.walk(tag);
                 self.walk(template);
             }
-            Data::DynImport { args, .. } => {
-                for x in args {
-                    self.walk(x);
-                }
-            }
             Data::NameMap { foreign, name } => {
                 self.walk(foreign);
                 self.walk(name);

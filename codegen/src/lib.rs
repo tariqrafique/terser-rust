@@ -782,13 +782,9 @@ impl<'a> Out<'a> {
                 }
                 self.semicolon();
             }
-            Data::Import { phase, imported_name, imported_names, module_name, attributes } => {
+            Data::Import { imported_name, imported_names, module_name, attributes } => {
                 self.print("import");
                 self.space();
-                if let Some(phase) = phase {
-                    self.print(phase);
-                    self.space();
-                }
                 if let Some(n) = imported_name {
                     self.print_node(n, false);
                 }
@@ -1181,22 +1177,6 @@ impl<'a> Out<'a> {
                 self.print_node(template, false);
             }
             Data::ImportMeta => self.print("import.meta"),
-            Data::DynImport { args, phase } => {
-                if let Some(phase) = phase {
-                    self.print("import.");
-                    self.print(phase);
-                } else {
-                    self.print("import");
-                }
-                self.print("(");
-                for (i, arg) in args.iter().enumerate() {
-                    if i > 0 {
-                        self.comma();
-                    }
-                    self.print_node(arg, false);
-                }
-                self.print(")");
-            }
             Data::PrivateIn { key, value } => {
                 self.print_node(key, false);
                 self.space();

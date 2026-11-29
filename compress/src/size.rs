@@ -221,10 +221,6 @@ impl Walk<'_> {
                 size
             }
             Data::ImportMeta => 11,
-            Data::DynImport { args, phase } => match phase {
-                Some(p) => 9 + p.len() + overhead(args.len()),
-                None => 8 + overhead(args.len()),
-            },
             Data::Export { is_default, names, value, module_name, .. } => {
                 let mut size = 7 + if *is_default { 8 } else { 0 };
                 if let Some(v) = value {

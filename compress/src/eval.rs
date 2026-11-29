@@ -2604,10 +2604,9 @@ fn shallow_cmp(a: &N, b: &N) -> bool {
         (Data::Catch { arg: a1, .. }, Data::Catch { arg: a2, .. }) => same(a1, a2),
         (Data::VarDef { value: v1, .. }, Data::VarDef { value: v2, .. }) => same(v1, v2),
         (
-            Data::Import { phase: p1, imported_name: n1, imported_names: l1, attributes: t1, .. },
-            Data::Import { phase: p2, imported_name: n2, imported_names: l2, attributes: t2, .. },
-        ) => p1 == p2 && same(n1, n2) && same_list(l1, l2) && same(t1, t2),
-        (Data::DynImport { phase: p1, args: a1 }, Data::DynImport { phase: p2, args: a2 }) => p1 == p2 && a1.len() == a2.len(),
+            Data::Import { imported_name: n1, imported_names: l1, attributes: t1, .. },
+            Data::Import { imported_name: n2, imported_names: l2, attributes: t2, .. },
+        ) => same(n1, n2) && same_list(l1, l2) && same(t1, t2),
         (
             Data::Export { is_default: d1, names: n1, value: v1, definition: f1, module_name: m1, attributes: t1 },
             Data::Export { is_default: d2, names: n2, value: v2, definition: f2, module_name: m2, attributes: t2 },
@@ -3014,7 +3013,7 @@ fn any_child(n: &N, mut f: impl FnMut(&N) -> bool) -> bool {
             if let Some(e) = extends { go(e); }
             props.iter().for_each(&mut go);
         }
-        Data::Array { elements } | Data::Seq { exprs: elements } | Data::DynImport { args: elements, .. } => {
+        Data::Array { elements } | Data::Seq { exprs: elements } => {
             elements.iter().for_each(&mut go);
         }
         Data::Object { props } => props.iter().for_each(&mut go),
@@ -3566,7 +3565,6 @@ fn walk_children(data: &Data, mut f: impl FnMut(&N) -> bool) -> bool {
             go(expr);
             args.iter().for_each(&mut go);
         }
-        Data::DynImport { args, .. } => args.iter().for_each(&mut go),
         Data::Array { elements } | Data::Seq { exprs: elements } => elements.iter().for_each(&mut go),
         Data::Object { props } => props.iter().for_each(&mut go),
         Data::Prop { key, value, .. } => {

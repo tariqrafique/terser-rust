@@ -287,8 +287,6 @@ fn data_children_of<F: FnMut(&N) + ?Sized>(data: &Data, f: &mut F) {
             f(tag);
             f(template)
         }
-        // AST_DynamicImport: args
-        Data::DynImport { args, .. } => l(args, f),
         // AST_PrivateIn: key, value
         Data::PrivateIn { key: k, value } => {
             f(k);
@@ -399,8 +397,7 @@ fn map_data(n: &N, f: &mut dyn FnMut(&N) -> N) -> Data {
         Data::Throw { value } => Data::Throw { value: f(value) },
         Data::Break { label } => Data::Break { label: o(label, f) },
         Data::Continue { label } => Data::Continue { label: o(label, f) },
-        Data::Import { phase, imported_name, imported_names, module_name, attributes } => Data::Import {
-            phase: phase.clone(),
+        Data::Import { imported_name, imported_names, module_name, attributes } => Data::Import {
             imported_name: o(imported_name, f),
             imported_names: imported_names.as_ref().map(|v| l(v, f)),
             module_name: f(module_name),
@@ -451,7 +448,6 @@ fn map_data(n: &N, f: &mut dyn FnMut(&N) -> N) -> Data {
                 .collect(),
         },
         Data::TaggedTemplate { tag, template } => Data::TaggedTemplate { tag: f(tag), template: f(template) },
-        Data::DynImport { args, phase } => Data::DynImport { args: l(args, f), phase: phase.clone() },
         Data::PrivateIn { key: k, value } => Data::PrivateIn { key: f(k), value: f(value) },
         Data::Directive { .. }
         | Data::Empty
@@ -656,7 +652,6 @@ pub fn terser_type(n: &Node) -> &'static str {
         Data::Template { .. } => "TemplateString",
         Data::TaggedTemplate { .. } => "PrefixedTemplateString",
         Data::ImportMeta => "ImportMeta",
-        Data::DynImport { .. } => "DynamicImport",
         Data::PrivateIn { .. } => "PrivateIn",
     }
 }

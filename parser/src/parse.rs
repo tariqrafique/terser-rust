@@ -1698,8 +1698,8 @@ impl<'a> Parser<'a> {
         if self.is(TT::Operator, Some("new")) {
             return self.new_expr(true);
         }
-        if self.is(TT::Name, Some("import")) {
-            return self.import_expr();
+        if self.is(TT::Name, Some("import")) && self.peek_is_dot()? {
+            return self.import_meta(true);
         }
         let start = self.token;
         let mut async_node = None;
@@ -1893,6 +1893,9 @@ impl<'a> Parser<'a> {
     fn expr_atom_limited(&mut self) -> Result<N, ParseError> {
         if self.is(TT::Operator, Some("new")) {
             return self.new_expr(false);
+        }
+        if self.is(TT::Name, Some("import")) && self.peek_is_dot()? {
+            return self.import_meta(false);
         }
         let start = self.token;
         if self.is(TT::Punc, Some("(")) {
@@ -2682,45 +2685,24 @@ impl<'a> Parser<'a> {
         Ok(self.mk(Data::Template { segments }, start, self.prev.unwrap_or(start)))
     }
 
-    fn import_expr(&mut self) -> Result<N, ParseError> {
+    /// `is_token(peek(), "punc", ".")`.
+    fn peek_is_dot(&mut self) -> Result<bool, ParseError> {
+        let pk = self.peek_tok()?;
+        Ok(self.is_at(pk, TT::Punc, Some(".")))
+    }
+
+    /// `import.meta`. Any other `import` in an expression is a name.
+    fn import_meta(&mut self, allow_calls: bool) -> Result<N, ParseError> {
         let start = self.token;
         self.expect(TT::Name, "import")?;
-        if self.is(TT::Punc, Some("(")) {
-            self.bump()?;
-            let args = self.expr_list(")", true, false)?;
-            let node = self.mk(Data::DynImport { args, phase: None }, start, self.prev.unwrap_or(start));
-            return self.subscripts(node, true);
-        }
         self.expect_punc(".")?;
-        if self.is(TT::Name, Some("source")) || self.is(TT::Name, Some("defer")) {
-            let phase = self.sval();
-            self.bump()?;
-            if !self.is(TT::Punc, Some("(")) {
-                return Err(self.croak(format!("'import.{phase}' can only be used in a dynamic import")));
-            }
-            self.bump()?;
-            let args = self.expr_list(")", true, false)?;
-            let node = self.mk(Data::DynImport { args, phase: Some(phase) }, start, self.prev.unwrap_or(start));
-            return self.subscripts(node, true);
-        }
         self.expect(TT::Name, "meta")?;
         let node = self.mk(Data::ImportMeta, start, self.prev.unwrap_or(start));
-        self.subscripts(node, true)
+        self.subscripts(node, allow_calls)
     }
 
     fn import_statement(&mut self) -> Result<N, ParseError> {
         let start = self.prev.unwrap_or(self.token);
-        let mut phase = None;
-        if self.is(TT::Name, Some("source")) || self.is(TT::Name, Some("defer")) {
-            let pk = self.peek_tok()?;
-            if !self.is_at(pk, TT::Name, Some("from")) && !self.is_at(pk, TT::Punc, Some(",")) {
-                phase = Some(self.sval());
-                self.bump()?;
-            }
-        }
-        if self.is(TT::Name, Some("type")) && self.typescript_import_type_statement()? {
-            return Ok(self.mk(Data::Empty, start, self.prev.unwrap_or(start)));
-        }
         let imported_name = if self.is(TT::Name, None) { Some(self.symbol(SymKind::Import)?) } else { None };
         if self.is(TT::Punc, Some(",")) {
             self.bump()?;
@@ -2735,7 +2717,7 @@ impl<'a> Parser<'a> {
         let module_name = self.atom_node()?;
         let attributes = self.maybe_attributes()?;
         Ok(self.mk(
-            Data::Import { phase, imported_name, imported_names, module_name, attributes },
+            Data::Import { imported_name, imported_names, module_name, attributes },
             start,
             self.prev.unwrap_or(start),
         ))

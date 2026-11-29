@@ -166,4 +166,13 @@ r VAR4-named-imports-without-commas 'import {a b} from "x";import {c as d e} fro
 # A template tag that is `await` or `yield` is not parenthesized, and `new (a()`b`)` loses its parentheses.
 r TPL1-await-yield-template-tag 'async function f(){(await x)`a`}function*g(){(yield x)`a`}' "$RT"
 r TPL2-new-callee-tagged-template 'new (a()`b`);new (a`b`);new (a.b()`c`.d);new a`b`' "$RT"
+# `import(...)` is an `AST_Call` of the name `import`: a call that can be pure, is a name in any other position, and is
+# not `import.source(...)` / `import.defer(...)` / `import source x from ...`, which do not parse.
+r IMP1-dynamic-import-await-no-parens 'export async function f(a){const{default:L}=await import("./x.js");return L(a)}export function g(){return import("./y.js").then(m=>m.x)}'
+r IMP2-dynamic-import-pure-annotation '/*@__PURE__*/import("x");f(/*@__PURE__*/import("y"))'
+r IMP3-import-as-a-name 'x=import;y=import+1;import(a,b);new import("c");z=import.meta.url;import.meta' "$RT"
+r IMP4-import-source-statement-error 'import source x from "y"' "$RT"
+r IMP5-import-defer-statement-error 'import defer * as ns from "y"' "$RT"
+r IMP6-import-source-call-error 'x=import.source("a")' "$RT"
+r IMP7-import-defer-call-error 'x=import.defer("a")' "$RT"
 echo "$same same, $diff differ"
