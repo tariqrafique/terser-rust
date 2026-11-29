@@ -1793,7 +1793,7 @@ impl<'a> Parser<'a> {
             self.bump()?;
             self.expect(TT::Name, "target")?;
             let node = self.mk(Data::NewTarget, start, self.prev.unwrap_or(start));
-            return self.subscripts(node, true);
+            return self.subscripts(node, allow_calls);
         }
         let expr = self.expr_atom_no_call()?;
         let args = if self.is(TT::Punc, Some("(")) {
