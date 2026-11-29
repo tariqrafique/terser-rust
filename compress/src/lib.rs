@@ -654,6 +654,7 @@ pub fn take_error() -> Option<(&'static str, &'static str)> {
 pub fn compress(root: &N, minify_opts: &Value) -> N {
     if COMPRESS_DEPTH.with(|d| d.get()) == 0 {
         EVAL_ERROR.with(|e| e.set(None));
+        drop_unused::clear_unused_flags();
     }
     COMPRESS_DEPTH.with(|d| d.set(d.get() + 1));
     let out = compress_passes(root, minify_opts);

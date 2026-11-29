@@ -261,6 +261,27 @@ r E2-fixed-nan-replaces-the-reads 'var f = (a) => { a = "s"; a++; let c = [typeo
 # `unsafe`: an undeclared `global_names` name (`console`) is declared, so `console.warn` has no side effects and
 # `if (c) console.warn(a); else console.warn(b)` becomes `console.warn(c ? a : b)`.
 r U2-unsafe-global-name-callee-in-a-condition 'function f(t, m) { if (t === 1) console.warn(m + "x"); else if (t === 2) console.warn(m + "y"); else console.warn(m + "z"); return false }' '{"compress":{"unsafe":true,"passes":2},"mangle":true}'
+# `UNUSED` is not in `CLEAR_BETWEEN_PASSES`: a parameter the first pass flagged lets the second pass trim the argument of a call
+# inside its own function (`o({})` becomes `o()`).
+r D6-unused-flag-outlives-the-pass '(function() { function f1(a) { f2(); --x >= 0 && f1({}); } f1(a++); function f2() { a++; } })(); console.log(a)' '{"compress":{"passes":2},"mangle":true}'
+# collapse `extract_args`: scanning the arguments after a parameter stops at the `...rest` definition when the rest symbol has more than
+# one reference, so `a` keeps its argument.
+r D7-rest-read-twice-stops-the-collapse-into-an-earlier-parameter 'console.log(function(a, ...b) { c = b || a; return b }(1, 2, 3)); console.log(function(a, ...b) { c = [b] || a }(1, 2, 3))'
+# drop_unused pass 1 only holds back a definition's value in the root scope (`in_root_scope`): in a function below it the
+# reads in a `const` initializer are uses, so the rest parameter the closure reads stays (the port dropped it: a free `a`).
+r D8-nested-const-initializer-reads-keep-the-parameter '((...a) => { const x = (function(){ return g(a) ?? this }); x = b; })(1, 2); ((a) => { let y = () => a; y = c })(1)'
+# handle_defined_after_hoist: `is_recursive_ref(walk_info, id)` takes an id where it wants a definition, so it is always false and a
+# hoisted function declaration is "read" at its own name: a variable it uses that is declared after it (and read before) is not fixed.
+r D9-hoisted-function-name-is-its-first-read 'function f() { var r = a ? g() : 1; function b() { return a } var a; return r } function h(c = a ? g() : 1) { function b() { return typeof a } var a } console.log(f(), h())'
+# a `let` in a `switch` branch, a loop head: `reset_block_variables` (AST_Block, AST_Switch, AST_Catch, AST_For, AST_ForIn, AST_While, AST_Do)
+# clears the references the scope pass made, or each read counts twice and `get_lhs` finds no lhs.
+r S1-block-scope-variables-are-reset 'function f(code, k) { switch (k) { case 1: let a = code + 1; g(a); break; case 2: y() } } function f2(c) { for (let a = c + 1; a < 5; a++) g(a) } f(1, 2), f2(1)'
+# `is_constant()` is false for a regular expression: `o` is `escaped` (a call argument), so `o.source` is not read through it.
+r E3-regexp-variable-escapes 'function f() { var o = /\s/; g(o); return o.source } console.log(f())' '{"compress":{"unsafe":true}}'
+# `unsafe`: `x.toString()` becomes `"" + x` before the call is evaluated; the binary is evaluated against its own size.
+r U4-unsafe-to-string-then-evaluate 'console.log(Infinity.toString(), (-Infinity).toString(), NaN.toString(), (123).toString())' '{"compress":{"unsafe":true}}'
+# `unsafe`: a unary operator is applied to an array, object or function value (`!function(){}`, `+[]`, `-{}`).
+r U5-unsafe-unary-of-an-object 'console.log(!function(){}, +[], -[], ~[], +{}, +[1], +function(){})' '{"compress":{"unsafe":true}}'
 # `x = x` is only dropped for a declared binding: an undeclared `console`/`Number` is not, with or without `unsafe`.
 r U3-self-assignment-of-an-undeclared-global 'function f(a) { Number = Number; console = console; Math = Math; return a }' '{"compress":{"unsafe":true}}'
 echo "$same same, $diff differ"

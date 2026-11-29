@@ -675,7 +675,9 @@ fn append_var(decls: &mut Vec<N>, exprs: &mut Vec<N>, declared: &mut HashSet<Str
 /// found no use of, never a destructuring pattern.
 fn param_unused(p: &N, params: &[N], body: &[N]) -> bool {
     match &p.data {
-        Data::Symbol { name, .. } => !refs_name(body, name) && !refs_name(params, name) && !crate::drop_unused::param_seen_used(p),
+        Data::Symbol { name, .. } => {
+            crate::drop_unused::param_flagged(p) || (!refs_name(body, name) && !refs_name(params, name) && !crate::drop_unused::param_seen_used(p))
+        }
         _ => false,
     }
 }
@@ -1189,7 +1191,7 @@ fn undeclared(expr: &N, cx: &Cx, names: &[&str]) -> bool {
     names.contains(&name.as_str()) && !cx.declared_ref(expr, name)
 }
 
-fn contains_optional(n: &N) -> bool {
+pub(crate) fn contains_optional(n: &N) -> bool {
     match &n.data {
         Data::Dot { optional, expr, .. } | Data::Sub { optional, expr, .. } | Data::Call { optional, expr, .. } => {
             *optional || contains_optional(expr)
@@ -1240,11 +1242,14 @@ fn trim_unused(func: &N, args: &[N], direct: bool, cx: &Cx) -> (Option<N>, Vec<N
     // the expression of a rest parameter. A default or a pattern (the flag is
     // on its `left`, not on `argnames[i]`) is never trimmed. A read in another
     // parameter's default keeps a parameter in use.
+    // The flag outlives the pass (`CLEAR_BETWEEN_PASSES` has no `UNUSED`): a parameter an
+    // earlier pass flagged is trimmed from a call that sits inside its own function.
     let unused_sym = |p: &N| {
-        !inside_callee
-            && is_simple_funarg(p)
-            && !crate::drop_unused::param_seen_used(p)
-            && sym_str(p).is_some_and(|name| !func_fact(func, Rc::as_ptr(p) as usize, || refs_name(body, name) || refs_name(params, name)))
+        is_simple_funarg(p)
+            && (crate::drop_unused::param_flagged(p)
+                || (!inside_callee
+                    && !crate::drop_unused::param_seen_used(p)
+                    && sym_str(p).is_some_and(|name| !func_fact(func, Rc::as_ptr(p) as usize, || refs_name(body, name) || refs_name(params, name)))))
     };
     let mut kept = Vec::new();
     let mut last = 0usize;

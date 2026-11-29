@@ -384,6 +384,16 @@ fn orig_of(name: &N) -> Option<usize> {
     }
 }
 
+/// `references.length` of the IIFE's rest parameter whose symbol this is.
+fn iife_rest_refs(expr: &N) -> Option<usize> {
+    IIFE.with(|i| {
+        let i = i.borrow();
+        let i = i.as_ref()?;
+        let k = i.params.iter().position(|p| matches!(&p.data, Data::Spread { expr: e } if Rc::ptr_eq(e, expr)))?;
+        i.rest_refs.get(k).copied().flatten()
+    })
+}
+
 fn spread_ref(expr: &N) -> Option<usize> {
     match on_demand(|f| crate::body::demand_spread_ref(expr, &f.table)) {
         Some(v) => v,
@@ -875,6 +885,9 @@ pub(crate) struct Iife {
     /// Per parameter: `def.references.length - def.replaced`, when the symbol table has
     /// it; `usize::MAX` when the name is not in `def.orig` (a `clone(true)` copy).
     pub referenced: Vec<Option<usize>>,
+    /// Per rest parameter: `def.references.length` (the scan of a later argument stops at the
+    /// `...rest` definition when it is read more than once).
+    pub rest_refs: Vec<Option<usize>>,
     pub changed: bool,
 }
 
@@ -1909,6 +1922,10 @@ fn immediate_abort(n: &N, parent: Option<&N>, st: &Scan<'_>) -> bool {
             Data::Symbol {
                 kind: SymKind::Ref, ..
             } => spread_ref(expr).is_none_or(|c| c > 1),
+            // The rest parameter in the `var ...rest = arg` that `extract_args` made.
+            Data::Symbol {
+                kind: SymKind::Funarg, ..
+            } => iife_rest_refs(expr).is_none_or(|c| c > 1),
             _ => false,
         },
         // terser `node instanceof AST_ObjectProperty && node.key instanceof AST_Node`: a

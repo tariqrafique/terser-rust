@@ -141,11 +141,32 @@ thread_local! {
     /// parameter is `UNUSED` only once `drop_unused` has flagged it: a function whose body
     /// lost the read after that keeps the flag it had (`has_flag(sym, UNUSED)` stays false).
     static SEEN_USED: std::cell::RefCell<ast::IdSet> = std::cell::RefCell::new(ast::IdSet::default());
+    /// Parameter symbols (by id) `drop_unused` has flagged `UNUSED`. `CLEAR_BETWEEN_PASSES` is
+    /// `SQUEEZED | OPTIMIZED | TOP`: the flag outlives the pass, so a call in the next pass
+    /// that sits inside its own callee (reached before that function's `drop_unused` runs)
+    /// already trims the arguments of the parameter.
+    static FLAGGED: std::cell::RefCell<ast::IdSet> = std::cell::RefCell::new(ast::IdSet::default());
 }
 
-/// `reset_opt_flags` clears `UNUSED` at the start of a pass.
+/// A pass starts with no parameter seen in use (`param_unused` is then the scan of the body).
 pub(crate) fn clear_param_flags() {
     SEEN_USED.with(|s| s.borrow_mut().clear());
+}
+
+/// A `compress` run starts with no flag set.
+pub(crate) fn clear_unused_flags() {
+    FLAGGED.with(|s| s.borrow_mut().clear());
+}
+
+/// `has_flag(sym, UNUSED)` for a parameter symbol an earlier `drop_unused` flagged.
+pub(crate) fn param_flagged(sym: &N) -> bool {
+    FLAGGED.with(|s| s.borrow().contains(&sym.id()))
+}
+
+/// `clear_flag(argname, UNUSED)`: `arguments[i]` became a read of the parameter.
+pub(crate) fn unflag_param(sym: &N) {
+    FLAGGED.with(|s| s.borrow_mut().remove(&sym.id()));
+    SEEN_USED.with(|s| s.borrow_mut().insert(sym.id()));
 }
 
 /// `drop_unused` found this parameter symbol in use (a plain parameter, or the `left` of a
@@ -170,10 +191,14 @@ fn note_params(params: &[N], table: &SymTable, in_use: &InUse) {
                 continue;
             }
             // `set_flag(sym, UNUSED)` for a parameter not in use, whatever an earlier run saw.
-            if def_id(table, sym).is_some_and(|id| in_use.contains(&id)) {
+            let id = def_id(table, sym);
+            if id.is_some_and(|id| in_use.contains(&id)) {
                 s.insert(sym.id());
             } else {
                 s.remove(&sym.id());
+                if id.is_some() {
+                    FLAGGED.with(|f| f.borrow_mut().insert(sym.id()));
+                }
             }
         }
     });
@@ -453,6 +478,9 @@ struct Use<'a> {
     strict: std::cell::Cell<bool>,
     /// Depth of nested scopes pass 3 is in (terser `scope !== self`).
     nested: std::cell::Cell<u32>,
+    /// Depth of the functions pass 1 is inside (terser `scope !== self` in `scan_ref_scoped`):
+    /// a definition there is not held back for its own use, its value is walked.
+    scanning: std::cell::Cell<u32>,
     /// The compressor, inside a compress pass.
     cx: Option<&'a crate::Cx>,
     in_use: InUse,
@@ -491,6 +519,7 @@ fn passes(func: Option<&N>, stmts: &[N], original: &[N], params: &[N], table: &S
     let mut u = Use {
         strict: Default::default(),
         nested: Default::default(),
+        scanning: Default::default(),
         cx,
         in_use: RETAINED.with(|r| r.borrow().iter().copied().collect()),
         inits: HashMap::default(),
@@ -701,6 +730,7 @@ fn scan_in_use(nodes: &[N], table: &SymTable) -> InUse {
     let mut u = Use {
         strict: Default::default(),
         nested: Default::default(),
+        scanning: Default::default(),
         cx: None,
         in_use: InUse::default(),
         inits: HashMap::default(),
@@ -871,7 +901,9 @@ fn scan_node(n: &N, table: &SymTable, u: &mut Use, record_inits: bool) {
         }
         if !(record_inits && matches!(n.data, Data::Func { kind: ast::FuncKind::Decl, .. })) {
             let saved = u.strict.replace(strict);
+            u.scanning.set(u.scanning.get() + 1);
             ast::walk_children(n, &mut |c| scan_ref_scoped(c, table, u, record_inits));
+            u.scanning.set(u.scanning.get() - 1);
             u.strict.set(saved);
             return;
         }
@@ -894,7 +926,9 @@ fn scan_node(n: &N, table: &SymTable, u: &mut Use, record_inits: bool) {
             let id = def_id(table, nm).unwrap();
             u.inits.entry(id).or_default().push(Rc::clone(n));
         }
-        Data::Defs { defs, .. } if record_inits => {
+        // `node instanceof AST_Definitions && in_root_scope`: below another function a
+        // definition is an ordinary node, and the reads in its value are uses.
+        Data::Defs { defs, .. } if record_inits && u.scanning.get() == 0 => {
             for def in defs {
                 let Data::VarDef { name, value } = &def.data else { continue };
                 if let Some(id) = def_id(table, name) {

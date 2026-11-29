@@ -1874,6 +1874,13 @@ fn iife_context(cx: &Cx) -> Option<crate::tighten::Iife> {
             def_of(p).map(|_| table.unwrap().referenced(sym).unwrap_or(usize::MAX))
         })
         .collect();
+    let rest_refs = params
+        .iter()
+        .map(|p| match &p.data {
+            Data::Spread { expr } => table.and_then(|t| t.def_of(expr).map(|d| t.defs[d].ref_count())),
+            _ => None,
+        })
+        .collect();
     Some(crate::tighten::Iife {
         call: parent.id(),
         args: args.clone(),
@@ -1881,6 +1888,7 @@ fn iife_context(cx: &Cx) -> Option<crate::tighten::Iife> {
         params: params.clone(),
         reassigned,
         referenced,
+        rest_refs,
         changed: false,
     })
 }

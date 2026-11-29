@@ -1058,6 +1058,8 @@ pub(crate) fn opt_arguments(n: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
     };
     // `make_node(AST_SymbolRef, self, argname)` and `sym.reference({})`.
     let sym = atom(n, Data::Symbol { name: pname.clone(), kind: SymKind::Ref, quote: None });
+    // `clear_flag(argname, UNUSED)`.
+    crate::drop_unused::unflag_param(param);
     if let Some(id) = table.def_of(param) {
         table.copy_binding(param, &sym);
         table.defs[id].clone_refs.set(table.defs[id].clone_refs.get() + 1);
