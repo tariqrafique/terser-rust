@@ -137,6 +137,12 @@ impl MinifyError {
         }
     }
 
+    /// The error of a parse that has no file (an option's expression): `filename` is null.
+    fn without_filename(mut self) -> Self {
+        self.filename = None;
+        self
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -198,18 +204,27 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     }
     let comments = ast::comments_noted();
     let ast = ast::prof::time("parse", || parser::parse_with(src, &parser::ParseOptions::from_minify(opts.as_value())))
-        .map_err(|err| {
-            if err.name == parser::SYNTAX {
-                MinifyError::syntax(err.message, err.line, err.col, err.pos)
-            } else {
-                MinifyError::thrown(err.name, err.message)
-            }
-        })?;
+        .map_err(parse_error)?;
     let resolved = resolve_options(opts.as_value());
     // terser's `figure_out_scope` throws on a name declared twice where a scope may not hold it,
     // on an `import` or `export` below the top level, and on a label out of scope. The compressor
     // runs it first, `mangle` otherwise; with neither it does not run at all.
     let compress_on = !matches!(resolved.get("compress"), Some(Value::Bool(false)));
+    // The `Compressor` constructor parses the `@` values of `compress.global_defs` as expressions
+    // (a parse of its own: no file) and throws what the parser throws.
+    if compress_on {
+        if let Some(Value::Object(defs)) = resolved.get("compress").and_then(|c| c.get("global_defs")) {
+            for (key, value) in defs.iter().filter(|(k, _)| k.starts_with('@')) {
+                let src = match value {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                if let Err(err) = parser::parse_expression(&src) {
+                    return Err(parse_error(err).without_filename());
+                }
+            }
+        }
+    }
     let section_module = |section: &str| resolved.get(section).and_then(Value::as_object).is_some_and(|m| m.get("module").is_some_and(truthy));
     if !compress_on && mangle_on(opts) {
         scope::check_early_errors(&ast, section_module("mangle")).map_err(scope_error)?;
@@ -256,6 +271,15 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     let (all, some) = ast::comments_noted();
     let code = codegen::with_comment_counts(all - comments.0, some - comments.1, || minify_print(opts, &resolved, ast, props, annotated, &format))?;
     Ok(Output { code })
+}
+
+/// A `ParseError` as terser throws it: a `JS_Parse_Error`, or the JavaScript error its own code raised.
+fn parse_error(err: parser::ParseError) -> MinifyError {
+    if err.name == parser::SYNTAX {
+        MinifyError::syntax(err.message, err.line, err.col, err.pos)
+    } else {
+        MinifyError::thrown(err.name, err.message)
+    }
 }
 
 /// A `ScopeError` as terser throws it: a `JS_Parse_Error` or a plain `Error`.

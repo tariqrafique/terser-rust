@@ -2707,10 +2707,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn token_index_of_lost(&self) -> usize {
-        self.prev.unwrap_or(self.token)
-    }
-
     /// terser `_yield_expression`, called after `yield` was read: `start` is the token after it.
     fn yield_expr(&mut self) -> Result<N, ParseError> {
         // terser's `_yield_expression` reads its start after `yield` is consumed, so the node starts
@@ -3144,32 +3140,6 @@ fn split_regexp(raw: &str) -> Option<(String, String)> {
         return None;
     }
     Some((raw[1..end].to_string(), flags.to_string()))
-}
-
-/// Arrow parameters are parsed as expressions, then turned into a binding
-/// pattern. Identifiers inside that pattern are parameters, not references.
-fn retag_param(node: N) -> N {
-    let data = match node.data.clone() {
-        Data::Symbol { name, .. } => Data::Symbol { name, kind: SymKind::Funarg, quote: None },
-        Data::Destructuring { array, names } => Data::Destructuring {
-            array,
-            names: names.into_iter().map(retag_param).collect(),
-        },
-        Data::Prop { method, key, value, static_, private, generator, async_ } => Data::Prop {
-            method,
-            key,
-            value: retag_param(value),
-            static_,
-            private,
-            generator,
-            async_,
-        },
-        Data::Spread { expr } => Data::Spread { expr: retag_param(expr) },
-        Data::DefaultAssign { left, right } => Data::DefaultAssign { left: retag_param(left), right },
-        Data::Assign { left, right, .. } => Data::DefaultAssign { left: retag_param(left), right },
-        other => other,
-    };
-    Node::make(&node, data)
 }
 
 fn js_key(n: f64) -> String {

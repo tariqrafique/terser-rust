@@ -4571,7 +4571,35 @@ async function* g(){ yield⏎\`a\` }
 async function* g(){ await⏎\`a\` }
 `);
 
+// Characters and escape sequences in each place the tokenizer reads them differently.
+const char_pool = [
+    "a", "$", "_", "é", "ǅ", "\u00aa", "\u02b0", "\u0300", "\u200c", "\u200d", "\u2118", "\u212e", "\u309b", "\u1c80", "\u{1e900}", "😀", "𐊀", "𝒜",
+    "\u0000", "\u0001", "\u001f", "\u007f", "\u0080", "\u00a0", "\u180e", "\u1680", "\u2000", "\u200b", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000", "\ufeff", "\ufffe", "\uffff",
+    "\n", "\r", "\r\n", "\t", "\v", "\f", " ", "'", '"', "`", "\\", "/", "*", "{", "}", "$", "${", "#", "@", "<!--", "-->", "-", "+", ".", "..", "...", "0", "1", "9", "_", "e", "E", "n", "x", "X", "b", "o", "u", "ud800", "u{", "u{}",
+    "\\a", "\\n", "\\r", "\\v", "\\0", "\\00", "\\01", "\\07", "\\08", "\\1", "\\8", "\\9", "\\x", "\\x4", "\\x41", "\\xg1", "\\u", "\\u4", "\\u0041", "\\u00g1", "\\u{", "\\u{}", "\\u{41}", "\\u{110000}", "\\u{10ffff}", "\\u{0000000041}", "\\ud800", "\\udc00", "\\ud83d\\ude00", "\\u{d800}", "\\\n", "\\\r\n", "\\\u2028", "\\\u2029", "\\\\", "\\'", '\\"', "\\`", "\\$", "\\/", "\\é", "\\😀",
+];
+const char_ctx = [
+    (c) => `'${c}'`, (c) => `"${c}"`, (c) => `\`${c}\``, (c) => `\`a\${${c}}\``, (c) => `a\`${c}\``, (c) => `/${c}/`, (c) => `/[${c}]/`, (c) => `/a/${c}`, (c) => `/*${c}*/`, (c) => `//${c}\nx`,
+    (c) => `var ${c}`, (c) => `var a${c}`, (c) => `var a${c}b`, (c) => `x.${c}`, (c) => `x.a${c}`, (c) => `({${c}: 1})`, (c) => `({a${c}})`, (c) => `0${c}`, (c) => `1${c}`, (c) => `1.${c}`, (c) => `.5${c}`, (c) => `0x${c}`, (c) => `1e${c}`,
+    (c) => `a${c}b`, (c) => `a ${c} b`, (c) => `${c}`, (c) => `x = ${c}`, (c) => `class A { ${c} }`, (c) => `class A { #${c} }`, (c) => `class A { #a${c} }`, (c) => `<!--${c}\nx`, (c) => `x\n-->${c}`, (c) => `#!${c}\nx`, (c) => `"use strict"; '${c}'`,
+    (c) => `import {${c}} from 'a'`, (c) => `import {a as ${c}} from 'a'`, (c) => `export {${c}}`, (c) => `export {a as ${c}}`, (c) => `import a from '${c}'`, (c) => `"${c}"; "use strict"`, (c) => `'use ${c}strict'`,
+];
+const chars = char_pool.flatMap((c) => char_ctx.map((f) => f(c)));
+
+// A switch with two `default` branches: the parser accepts it, terser's compressor does not always.
+const dup_bodies = ["", "x();", "break;", "x(); break;", "return 1;"];
+const dupdefault = dup_bodies.flatMap((b1) =>
+    dup_bodies.flatMap((b2) => [
+        `switch (a) { default: ${b1} default: ${b2} }`,
+        `switch (a) { case 1: y(); default: ${b1} default: ${b2} }`,
+        `switch (a) { default: ${b1} case 1: y(); default: ${b2} }`,
+        `function f(){ switch (a) { default: ${b1} default: ${b2} } }`,
+    ]),
+);
+
 export const classes = {
+    chars,
+    dupdefault,
     sensitive: sensitive.flatMap((s) => contexts.map((c) => c(s))),
     arrows: arrows.flatMap((s, i) => (i % 3 === 0 ? contexts : contexts.slice(0, 6)).map((c) => c(s))),
     syntax: syntax.flatMap((s, i) => contexts.slice(0, 3).map((c) => c(s))),

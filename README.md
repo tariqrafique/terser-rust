@@ -39,10 +39,9 @@ Where terser 5.46.2 has a bug that changes the output, the port has it too, so t
 
 Known differences from 5.46.2, none of them in the checks above:
 
-- `let x; function x() {}` in a function body: the port reports a redeclaration under `mangle`, where terser mangles it.
 - With `compress.unsafe`: collapsing a value that holds a pure native call (2 of the 779 rollup chunks with `unsafe` and `passes: 2`), `localeCompare` folding (the port has no ICU collation), and three smaller cases listed in `GAPS.md`.
 - Options the checks above do not use. With the options `@lwc/sfdc-lwc-compiler` passes, terser's `test/compress` inputs, the LWC modules, the three bundles and the default-parameter inputs (2973 inputs) all match terser. Run with `module: true` instead of each case's own options, 40 of the `test/compress` inputs differ: class static fields, top-level collapse, and a function declaration in a strict-mode `if`. With `toplevel: true`, 36 differ (most of the same ones, and also top-level `arguments`, a redeclaration that terser rejects and the port accepts, and `import o` next to `function o(){}`). `node tools/sweep-compress.mjs` runs this.
-- Invalid input: `([a.b]) => 1` is accepted, and a few error messages differ.
+- Invalid input: the port accepts and rejects the same programs as terser 5.46.2, with the same error (`name`, `message`, `line`, `col`, `pos`, `filename`), for the `parse` options `module`, `bare_returns`, `html5_comments`, `shebang` and `strict`, and for the redeclarations, misplaced `import` / `export` and labels that the scope pass throws on. A differential fuzz (`tools/fuzz-errors.mjs`, about 7 million runs of a program under an option set: hand-written classes of early errors, and token deletions, insertions, swaps and truncations of the `test/compress` and `test/mocha` inputs) and the 105 invalid-input entries of `tools/repros.sh` found, besides what is left, no difference in what is accepted or in an error's text and position. What is left (`GAPS.md`, "Invalid input"): lone surrogates in a module export name or in the token an error message quotes, programs on which terser's compressor throws an internal `TypeError` or compresses differently (two `default` branches in a `switch`, `this` or `super` as a binding name), and the compressor's output for some other programs that are invalid but parse (`super;`, `for (;;) let x`, a `let` and a `class` of one name).
 
 `harness/sfdc` runs the Salesforce compiler comparison; `GAPS.md` has the commits between 5.46.2 and 5.51.4 and what the port does about each.
 
@@ -82,7 +81,6 @@ Every `compress`, `mangle`, `mangle.properties`, `parse` and `format` option of 
 | --- | --- | --- |
 | `sourceMap` (`content`, `includeSources`, `filename`, `root`, `url`, `asObject`), `format.source_map`, `decoded_map` | Generates a source map, optionally composed with an input map | No source maps at all |
 | Multi-file input, `parse.toplevel`, `parse.filename` | `minify` takes an array or object of files | One source string |
-| `parse.strict` | Rejects ASI and trailing commas | Ignored |
 | `enclose` | Wraps the output in a function with given arguments | Ignored |
 | `wrap` | Wraps the output as a CommonJS-style module | Ignored |
 | `nameCache` written back | Returns the updated mangle cache | The cache is read but not returned |
@@ -90,9 +88,7 @@ Every `compress`, `mangle`, `mangle.properties`, `parse` and `format` option of 
 | `timings` | Returns per-phase times | Not returned |
 | Function-valued options: `compress.pure_funcs`, `compress.top_retain`, `format.comments`, `nth_identifier` | Calls the JS function | Needs a Rust callback API; only three functions from terser's tests are recognised |
 | Regular-expression options (`keep_fnames`, `keep_classnames`, `top_retain`, `unsafe_methods`, `mangle.properties.regex`, `format.comments`) | Any JS RegExp | Work, except patterns with look-around or back-references, which are dropped silently |
-| `compress.global_defs` `"@key"` with an unparseable value | Throws | Ignored silently |
 | Unknown option keys; `output` and `format` given together | Throws | Accepted |
-| Parser errors | | 12 cases from terser's tests differ: 7 invalid programs are accepted, 3 have a different message, 2 a different column. The error has no `filename` or `pos`. |
 
 `GAPS.md` has the detail behind each row.
 

@@ -11,7 +11,7 @@ same=0; diff=0
 # TERSER_ERROR_FULL=1 makes `try` and tools/terser.mjs print an error's pos and filename too:
 # `ERROR SyntaxError: <message> @<line>:<col> pos=<pos> filename=<file>` on both sides.
 export TERSER_ERROR_FULL=1
-canon(){ sed -E -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: Some\(([0-9]+)\), col: Some\(([0-9]+)\) \} pos=Some\(([0-9]+)\) filename=Some\("([^"]*)"\)$/ERROR \1: \2 @\3:\4 pos=\5 filename=\6/' -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: None, col: None \} pos=None filename=None$/ERROR \1: \2/' -e 's/\\"/"/g' -e 's/\\\\/\\/g'; }
+canon(){ sed -E -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: Some\(([0-9]+)\), col: Some\(([0-9]+)\) \} pos=Some\(([0-9]+)\) filename=Some\("([^"]*)"\)$/ERROR \1: \2 @\3:\4 pos=\5 filename=\6/' -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: Some\(([0-9]+)\), col: Some\(([0-9]+)\) \} pos=Some\(([0-9]+)\) filename=None$/ERROR \1: \2 @\3:\4 pos=\5 filename=null/' -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: None, col: None \} pos=None filename=None$/ERROR \1: \2/' -e 's/\\"/"/g' -e 's/\\\\/\\/g'; }
 r(){
   echo "$1" | grep -qE "$PAT" || return 0
   local o="${3:-$O}"
@@ -430,4 +430,10 @@ r STR1-strict-no-asi $'a\nb' "$ST"
 r STR2-strict-no-trailing-comma-in-an-array '[1,2,]' "$ST"
 r STR3-strict-no-trailing-comma-in-an-object '({a:1,})' "$ST"
 r STR4-strict-still-parses-valid-code 'function f(){return 1}if(a){b()}else{c();}' "$ST"
+# An `@` value of `compress.global_defs` is parsed as an expression by the `Compressor` constructor: its error has no file.
+GD='{"compress":{"global_defs":{"@alert":"debugger"}},"mangle":false}'
+r GDF1-global-defs-statement-as-a-value 'alert(1)' "$GD"
+r GDF2-global-defs-incomplete-expression 'alert(1)' '{"compress":{"global_defs":{"@alert":"1 +"}},"mangle":false}'
+r GDF3-global-defs-reads-one-expression 'alert(1)' '{"compress":{"global_defs":{"@alert":"a b"}},"mangle":false}'
+r GDF4-global-defs-error-after-a-parse-error 'alert(' "$GD"
 echo "$same same, $diff differ"

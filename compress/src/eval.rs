@@ -3972,7 +3972,7 @@ fn eval_at(n: &N, ev: Ev, depth: u32) -> Option<Lit> {
         Data::Hole => Some(Lit::Undef),
         Data::BigInt { value } => parse_bigint(value).map(Lit::BigInt),
         // terser `def_eval(AST_RegExp)`: a `RegExp` when `regexp_is_safe(source)`.
-        Data::RegExp { source, flags } if regexp_is_safe(source) => Some(Lit::RegExp(source.clone(), canonical_flags(flags))),
+        Data::RegExp { source, flags } if regexp_is_safe(source) && regexp_flags_valid(flags) => Some(Lit::RegExp(source.clone(), canonical_flags(flags))),
         // terser `def_eval(AST_TemplateString)`: one segment is its value.
         Data::Template { segments } if segments.len() == 1 => match &segments[0] {
             Seg::Cooked { value, units: None, .. } => Some(Lit::Str(value.clone())),
@@ -4252,6 +4252,20 @@ pub(crate) fn regexp_is_safe(source: &str) -> bool {
 /// JavaScript `\s`: white space and line terminators.
 fn is_js_space(c: char) -> bool {
     crate::natives::is_js_space(c)
+}
+
+/// Whether `new RegExp(source, flags)` accepts the flags: each one is of `dgimsuvy`, none twice, and not
+/// `u` and `v` together. The constructor throws otherwise and `evaluate` leaves the regexp as it is.
+fn regexp_flags_valid(flags: &str) -> bool {
+    let mut seen = 0u8;
+    for c in flags.chars() {
+        let Some(i) = "dgimsuvy".find(c) else { return false };
+        if seen & (1 << i) != 0 {
+            return false;
+        }
+        seen |= 1 << i;
+    }
+    !(flags.contains('u') && flags.contains('v'))
 }
 
 /// `RegExp.prototype.flags`: the flags in the order `dgimsuvy`.

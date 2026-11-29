@@ -8,13 +8,44 @@ Sources of the probes: terser cloned at tag `v5.51.4` (`bd270d0`) into `oracle/.
 
 - The core pipeline (parse, compress, mangle, property mangling, print) is ported, with every `format` option except `source_map` and function-valued `comments`.
 - Missing outright: source maps (generation, input maps, `includeSources`, `url`, `asObject`, `decoded_map`), the CLI (`bin/terser`, `lib/cli.js`), multi-file input, `enclose`, `wrap`, `timings`, `format.ast` / `format.code`, writing `nameCache` back, and `DefaultsError` (terser throws on every unknown option key).
-- Parser: 12 error cases from `test/mocha` are wrong. The port accepts 7 invalid programs, gives 3 a different message and 2 a different column. `parse.strict` and `parse.filename` are not implemented, and the error has no `filename` or `pos`.
+- Parser: every error case of `test/mocha` matches, and so do the rest of what the differential fuzz of invalid programs reached (see [Invalid input](#invalid-input)). `parse.strict` is implemented; `parse.filename` and `parse.toplevel` are not, and `MinifyError` carries `pos` and `filename` (`"0"`, as for a string input in terser).
 - Printer: the 2 roundtrip bugs no board caught (`[x,y=z=2]=a` for terser's `[x,y=(z=2)]=a`, and a dropped comment before a parenthesised function) are fixed; `tools/repros.sh` `P0a`, `P1a`-`P1c` cover them.
-- `test/mocha` as byte cases: 2508 unique replayable records. The port passes 2475. 4 more are probe artifacts, 1 is multi-file input (unsupported), and the 28 left fail for real (list in [Mocha probe failures](#mocha-probe-failures)). The 29 `sourceMap` records only compared `code`, so their maps are untested.
+- `test/mocha` as byte cases: 2508 unique replayable records. The port passes 2488. 4 more are probe artifacts, 1 is multi-file input (unsupported), and the 15 left fail for real (list in [Mocha probe failures](#mocha-probe-failures)). The 29 `sourceMap` records only compared `code`, so their maps are untested.
 - Coverage outside mocha is larger: `test/compress.js` `reminify` runs 9 option sets over the 1307 cases with `expect_stdout`. That is about 9,100 new byte cases for sets the board does not run.
+
+## Invalid input
+
+What `minify` does with a program terser 5.46.2 rejects, or accepts although it is not valid JavaScript, against the oracle: accept or reject, and for an error its `name`, `message`, `line`, `col`, `pos` and `filename`; for an accepted program the output.
+
+Method. `tools/fuzz-errors.mjs` builds programs and runs each through the oracle (in process) and through `target/fast/examples/errcheck` (the port, one JSON case in and one result out, restarted after a hang or an abort):
+
+- hand-written classes (`tools/fuzz-errors-classes.mjs`, 46,684 programs): destructuring and arrow parameters, duplicate parameters, `await` / `yield` in each context, labels, `new.target`, `super`, class bodies (constructors, accessors, static blocks, private names), optional chaining with templates, numeric separators and BigInt, regexps, octal escapes, `import` / `export` placement, `using`, strict mode and the contexts they sit in (function, generator, async, class, static block, arrow, method, block, `if`, loop, `switch`, `try`, template), and every character and escape of a pool in each place the tokenizer reads;
+- mutants: token deletion, insertion, duplication, swap, replacement and truncation, of the `harness/corpus/compress` inputs, of the strings in terser's `test/mocha` files and of the classes (runs of 0.3 to 3 million programs under the option sets, seven seeds), and every prefix of the short inputs;
+- option sets: `A` parse and print, `B` with `module`, `C` mangle, `D` terser's defaults (the last two on what `A` accepts, for the errors of `figure_out_scope`), `E` `bare_returns`, `F` no HTML comments and no shebang, `H` `parse.strict`.
+
+Each difference was read, then fixed or kept. The known differences of this file's earlier version (12 cases from `test/mocha`, `([a.b]) => 1`, the text of `new ()=>1`, `new (a b)` and `yield` / `await` in a template, `let x; function x(){}`) are all gone, with what the first runs found: about 40 more (the details are the entries `ERR3` to `STR4` of `tools/repros.sh`). What the port had wrong was mostly the error paths of the parser: the port's `binding_element`, `to_fun_args`, `to_destructuring`, `object_or_class_property`, `class_`, `map_name`, `export_statement`, `template_string` and `_yield_expression` were rewritten as terser's code, quirks included (`var [..., a] = 1` is `var [,...a] = 1`; a template segment is whatever token follows an expression; `export {a b}` takes two names; `get async a(){}` has a function named `a`).
+
+The scope pass: terser's `figure_out_scope` throws on a redeclaration (a `let`, `const`, `using`, catch parameter or class meeting a name that is not a function expression's, or a `var` meeting a lexical name; `arguments` is a parameter of every function but an arrow), on an `import` or `export` whose scope is not the top level, and on a label outside the closest function, class or static block. The compressor throws it before it changes the tree, `mangle` when `compress` is off, and with both off nothing does. The port checks it in `scope::check_early_errors`, a walk with terser's scopes; `minify` calls it where terser would have thrown: always without `compress` and with `mangle`, and with `compress` only when the parser or the compressor's binder noted a sign that the program can fail (`ast::note_early_check`: an `import` / `export` that is not a top-level statement, a label out of a static block, a `using`, an `arguments` as a `let`, a function as the body of an `if`, a `let` meeting a non-function name in the binder, a catch parameter meeting a `let` of the clause). A valid program never carries a sign except by a `using` or an `if` with a function body, so the compressor's path costs one flag read.
+
+Differences kept, each reproducible with `node tools/fuzz-errors.mjs --src '<program>' --opts A,B,C,D`:
+
+| Case | terser | Port | Why it stays |
+| --- | --- | --- | --- |
+| A lone surrogate in a module export or import name (`export {"\ud800"}`) or in a string token an error message quotes (`) "\ud83d@\ude00"`) | prints `\ud800` / quotes the character | `U+FFFD` | A `Symbol` name and an error message are a Rust `String`; a string literal keeps its UTF-16 units (`Data::String.units`), the others do not. A lone surrogate in an export name is also an error in the specification. |
+| `switch (a) { default: ... default: ... }` with the compressor | a `TypeError` from inside the compressor (`Cannot read properties of undefined (reading 'has_side_effects')`, `'transform'`, `'_size'`, by the bodies) for 75 of the 100 shapes of the class `dupdefault`; for the other 25 it keeps both branches | compresses all 100, and the 25 come out different (`a,y();` for `switch (a) { default: case 1: y(); default: }`, which terser leaves) | The messages come from terser's `tighten_body` on a switch that has two `default` branches; matching them, and the 25 outputs, means porting that failure. |
+| `let this`, `class super extends a() {}`: `this` or `super` as a binding name | a `TypeError` (`reading 'escaped'`, `'id'`) | accepts | Same: the node terser makes is an `AST_This`, which later passes cannot read. |
+| `1E5n` (and other `BigInt` literals the tokenizer lets through) with the compressor's evaluator | `SyntaxError: Cannot convert 1E5 to a BigInt` from `BigInt("1E5")` | prints it | The port has no `BigInt` text conversion in `evaluate`. |
+| An untagged template with a number as a segment (`` `${a 1 2}` ``) | `TypeError: str.replace is not a function` when it prints | the same error, when the parse ends | Another error found between the parse and the print would be reported first by terser. |
+| `if (false) export var b`, `a: try {} finally { break a }` with the compressor | the first throws the `Export` error, apparently from a scope pass after the dead `if` became a block; the second prints nothing | `{export var b}`, `a:{break a}` | Compressor decisions on invalid code. |
+| `super;`, `for (;;) let x`, `for (const a;;);`, `let a; class a {} g(a)` with the compressor | `super` and the loop body are dropped, `class{}` is inlined | kept as a statement, a block, `void 0` | Same. `for (;;) let x` is not valid; the others are the invalid programs of the class. |
+| `try {} catch (arguments) {}` with `mangle` | `catch(c){}` | `catch(arguments){}` | The port never renames `arguments`. |
+
+Differences found on valid programs on the way are in [Known output differences](#known-output-differences); four were fixed here: `function* g(){ a += yield }` prints `a+=(yield)` (the printer treated an assignment as no binary), `delete delete {}` and the like overflowed the compressor's stack (`optimize_sequence` re-optimized the `(0, x)` it had made for `delete`), a template used as a tag keeps its newlines (`` `a\nb``c` `` printed `\n`), and a regexp with a repeated or unknown flag is no longer folded by `evaluate` (`/a/gg + 1`).
 
 ## Known output differences
 
+- Valid programs, with terser's default options (found by the invalid-input fuzz; not changed): `for (let a;;);` and `for (const a = 1;;);` at the top level (terser drops the unused declaration, `for(;;);`; the port keeps it: `for(let e;;);`); `a?.#a;` and `this?.#a;` as a statement (terser keeps them, the port drops the access); `a = - NaN` and `a = -(-/c/)` (terser `a=NaN`, the port `a=-NaN`); `export var a; var a` (terser prints `export;var a;`, a second declaration having taken the first one's definitions; the port keeps `export var a;`).
+- A regexp the tokenizer accepts and `new RegExp` does not (`/(/ + 1`): terser leaves it, the port folds the string concatenation, as `evaluate` has no check of the source beyond `regexp_is_safe`.
 - `compress.ie8`: `drop_unused` leaves unused definitions in place. `function f(){var a=g(); return 2}` with `{"compress":{"ie8":true}}` gives `function f(){var n=g();return 2}`; terser gives `function f(){g();return 2}`. Under `ie8` the scope bind takes no notes, so pass 3's idle test always holds (`compress/src/syms.rs`). No board case covers it.
 
 ## Feature table
@@ -39,12 +70,12 @@ Status: **ported** (matches terser on the boards or in the probes), **partial**,
 | `nameCache` out | written back as `{vars:{props:{$name: mangled}}, props:{props:{…}}}` | not returned | missing | `scope` keeps an updated cache internally (`scope/src/lib.rs` 1221) but does not return it; `propmangle` likewise. |
 | `mangle.cache` / `mangle.properties.cache` directly | | | ported | |
 | `parse.*` | `bare_returns`, `html5_comments`, `module`, `shebang`, `experimental_typescript` | | ported | |
-| `parse.strict` | no ASI, no trailing comma in arrays / objects | ignored | missing | `minify("function f(){ return 1 }", {parse:{strict:true}})` throws in terser. |
-| `parse.filename` | on every token and on `JS_Parse_Error` | — | missing | |
+| `parse.strict` | no ASI, no trailing comma in arrays / objects | `ParseOptions.strict` | ported | The fuzz option set `H` of `tools/fuzz-errors.mjs`; `tools/repros.sh` `STR1`-`STR4`. |
+| `parse.filename` | on every token and on `JS_Parse_Error` | the error's `filename` is `"0"` | partial | Tokens have no `file`; a string input is file `"0"`. |
 | `parse.toplevel` | append to an existing toplevel | — | missing | Multi-file input. |
 | `parse.expression` | single expression; `minify` then throws `TypeError` | `parser::parse_expression` | partial | Used by the CLI option parser and by `global_defs` `@` keys. |
 | `parse.ecma` | legacy, ignored | ignored | ported | |
-| `compress.global_defs` `"@key"` strings | parsed with `parse(…, {expression:true})`; a parse error is thrown from `minify` | an unparseable value is silently ignored | partial | probe: `{"@alert":"debugger"}` throws `Unexpected token: keyword (debugger)`. |
+| `compress.global_defs` `"@key"` strings | parsed with `parse(…, {expression:true})`; a parse error is thrown from `minify` (its `filename` is null) | the same error, after the parse of the input and before the compressor | ported | `tools/repros.sh` `GDF1`-`GDF4`. |
 | Function-valued options | `compress.pure_funcs` fn, `compress.top_retain` fn, `format.comments` fn, `mangle[.properties].nth_identifier` object | three known functions recognised by source text (`harness/src/board.rs` `KNOWN_FUNCTIONS`) | partial | Needs a Rust callback API (closures over the port AST). |
 | RegExp-valued options | `keep_fnames`, `keep_classnames`, `top_retain`, `unsafe_methods`, `mangle.properties.regex`, `format.comments` | JS regex → `regex` crate (`scope::js_regex`, `codegen` `js_regex`) | partial | The `regex` crate has no look-around or back-references, and `\d`, `\w`, `$` differ in Unicode mode. An option a JS RegExp accepts can fail to compile and be dropped silently. |
 | `enclose` | `wrap_enclose("args:values")`: parse `(function(args){"$ORIG"})(values)` and splice the body in | — | missing | probe: 3 cases in `minify.js` |
@@ -56,7 +87,7 @@ Status: **ported** (matches terser on the boards or in the probes), **partial**,
 | `TERSER_DEBUG_DIR` | writes `terser-debug-<random>.log` with options and inputs | — | missing | Low value. One CLI test. |
 | `spidermonkey` / `parse.spidermonkey` / `format.spidermonkey` | ESTree in and out | — | out of scope | |
 | `"no source file given"` | thrown for `minify({})` | — | missing | Only reachable with object input. |
-| Error shape | `JS_Parse_Error {message, filename, line, col, pos}`, `DefaultsError {message, defs}`, plain `Error` | `MinifyError {name, message, line, col}` | partial | No `filename`, `pos` or `defs`. |
+| Error shape | `JS_Parse_Error {message, filename, line, col, pos}`, `DefaultsError {message, defs}`, plain `Error` | `MinifyError {name, message, line, col, pos, filename}` (accessors) | partial | No `defs`. `Debug` prints `name`, `message`, `line` and `col` only, which `tools/rollup-check.py` reads. |
 | Options and input not mutated | `no-mutate-input.js`, `minify.js` | `&Options` | ported | Rust borrows. `nameCache` is the one input terser does mutate (see above). |
 | Annotations | `/*@__PURE__*/`, `/*#__INLINE__*/`, `/*#__NOINLINE__*/`, `/*@__KEY__*/`, `/*@__MANGLE_PROP__*/`; `format.preserve_annotations` | | ported | |
 | Property mangling (`propmangle.js`, `tools/domprops.js`) | | `scope/src/propmangle.rs` | ported | |
@@ -106,8 +137,9 @@ The port has no binary. Every row is missing.
 | Feature | Status | Notes |
 | --- | --- | --- |
 | Syntax accepted by `test/compress` (2681 inputs, 77 `bad_input`) | ported | Every message, line and col matches on the board. |
-| Syntax in `test/mocha` | partial | 1127 parse records (901 accepted, 226 rejected), plus the `minify` records that expect a `SyntaxError`. 12 are wrong, by message: `export;` and `function f(import){}` are accepted (terser: `Unexpected token: punc (;)`, `Unexpected token: name (import)`); `function super(){}`, `function this(){}` are accepted (`Unexpected token: name (super)` / `(this)`); `[...a, ...b] = …` is accepted (`Spread must the be last element in destructuring array`); `let {...x, a} = o` and `let {a, ...x, ...y} = o` are accepted (`Rest element must be last element`); an unterminated `${…}` expression in a template (``` `${123 456}` ```, ``` `${123;}` ```, ``` `${a b}` ```) reports the inner token, where terser reports `Unexpected token: template_cont ()` at a later column; `for await (… in …)` and `for await (;;)` report `` `for await` invalid in this context`` at col 40 / 32 where terser says 25. |
-| `strict`, `filename`, `toplevel` options | missing | See the minify table. |
+| Syntax in `test/mocha` | ported | 1127 parse records (901 accepted, 226 rejected), plus the `minify` records that expect a `SyntaxError`: every message, line, column and pos matches. The 12 that did not are fixed (`tools/repros.sh` `ERR3`-`ERR19`). |
+| `strict` option | ported | |
+| `filename`, `toplevel` options | missing | See the minify table. |
 | `tokenizer()` as a public API, `S.directives` | N/A | `directives.js` drives the tokenizer by hand. |
 | AST shape (start/end tokens, `AST_Destructuring` vs `AST_Array`, `AST_DefaultAssign`, `uses_arguments`, `uses_with`) | ported internally | Tests that assert on terser's JS objects (`arguments.js`, `destructuring.js`, `lhs-expressions.js`, `tokens.js`, `class.js` tokens) cannot run as is. Their inputs still serve as parse-and-print cases. |
 
@@ -158,7 +190,7 @@ The behaviour-changing commits between `v5.46.2` and `v5.51.4` (`git log v5.46.2
 | `707c9782` | 5.51.4 | BigInt modulo by zero is not evaluated |
 | `8fa44c8f` | 5.51.4 | parentheses kept around `yield` and `await` used as a template tag |
 
-State of the compressor rows (the parser, printer and scope rows are in their own notes): `be36c87c` (the `builtins` tables and options), `54252bef`, `707c9782` (BigInt), `9fc8a85a` (`??`) and the `args_as_names` change that is all of `18db852c` / `053a8f3e` that survived are reverted in `compress/` (`compress/PORT.md` "Retarget to 5.46.2"); `builtins_pure` and `builtins_ecma` raise `DefaultsError`. Left as differences from 5.46.2, all under `unsafe` or on inputs the corpora do not hold: a fold of `localeCompare` (the port has no ICU collation); the string value of a function expression inside `||` (`function () {} + null || 1`); collapse of a value holding an `unsafe` pure native call (2 of the 779 rollup inputs with `unsafe`, `passes: 2`); `var arguments = arguments` (terser counts the implicit `arguments` in `def.orig.length`, the binder defines it on the first read); an IIFE whose `catch (a) { var a }` is gone keeps its `var a` in terser at `passes: 2` (`compress/dead-code/try_catch_finally`); `let x; function x() {}` in a function body is a `SyntaxError` of the scope crate under `mangle` where terser mangles it. The other changes of 5.51.4 (`keep_fnames` with destructuring, unicode identifiers) are not the compressor's.
+State of the compressor rows (the parser, printer and scope rows are in their own notes): `be36c87c` (the `builtins` tables and options), `54252bef`, `707c9782` (BigInt), `9fc8a85a` (`??`) and the `args_as_names` change that is all of `18db852c` / `053a8f3e` that survived are reverted in `compress/` (`compress/PORT.md` "Retarget to 5.46.2"); `builtins_pure` and `builtins_ecma` raise `DefaultsError`. Left as differences from 5.46.2, all under `unsafe` or on inputs the corpora do not hold: a fold of `localeCompare` (the port has no ICU collation); the string value of a function expression inside `||` (`function () {} + null || 1`); collapse of a value holding an `unsafe` pure native call (2 of the 779 rollup inputs with `unsafe`, `passes: 2`); `var arguments = arguments` (terser counts the implicit `arguments` in `def.orig.length`, the binder defines it on the first read); an IIFE whose `catch (a) { var a }` is gone keeps its `var a` in terser at `passes: 2` (`compress/dead-code/try_catch_finally`). The other changes of 5.51.4 (`keep_fnames` with destructuring, unicode identifiers) are not the compressor's.
 
 `harness/corpus/sfdc-candidates` has one component per row where a component can show it, and `harness/sfdc/compare.mjs` runs them against the terser in `@lwc/sfdc-lwc-compiler`.
 
@@ -215,11 +247,9 @@ Totals: 2508 unique replayable records (1175 print, 901 parse ok, 226 parse erro
 | --- | --- | --- |
 | Source map `url` line missing | 8 | `minify.js` 3, `sourcemaps.js` 4, `input-sourcemaps.js` 1. Only `code` was compared. |
 | `enclose` / `wrap` | 4 | `minify.js` |
-| Parser accepts invalid input | 7 | `export;`, `function f(import){}`, `function super(){}`, `function this(){}`, `[...a, ...b] = …`, 2 × rest not last in an object pattern |
-| Parser message differs | 3 | template `${…}` errors: terser `Unexpected token: template_cont ()` |
-| Parser column differs | 2 | `for await` invalid: col 25 vs 40 / 32 |
+| Parser | 0 | The 12 cases of the first probe (7 accepted, 3 other message, 2 other column) are fixed. |
 | Printer | 0 | (default-assign parens and the comment before an IIFE paren are fixed) |
-| minify API | 2 | `format` + `output` error; `global_defs` `@` parse error |
+| minify API | 1 | `format` + `output` error (the `global_defs` `@` parse error is thrown now) |
 
 The 4 artifacts are `comments.js` comment-only programs that the test prints with `print_to_string()` and no options. That is terser's read-only stream, which prints no comments, while the probe ran them through `minify`. A harness `print` kind has to keep the two apart (see below).
 
