@@ -6,11 +6,14 @@ O='{"compress":true,"mangle":false,"sourceMap":false,"format":{"wrap_func_args":
 PAT="${1:-.}"
 echo "oracle: terser $(node -p "require('./oracle/node_modules/terser/package.json').version")"
 same=0; diff=0
+# `try` prints an error as `ERROR MinifyError { name: "..", message: "..", line: Some(1), col: Some(4) }`; tools/terser.mjs
+# prints `ERROR <name>: <message> @<line>:<col>` (without ` @..` when there is no position). Compare in the second form.
+canon(){ sed -E -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: Some\(([0-9]+)\), col: Some\(([0-9]+)\) \}$/ERROR \1: \2 @\3:\4/' -e 's/^ERROR MinifyError \{ name: "([^"]*)", message: "(.*)", line: None, col: None \}$/ERROR \1: \2/'; }
 r(){
   echo "$1" | grep -qE "$PAT" || return 0
   local o="${3:-$O}"
   T="$(printf '%s' "$2" | node tools/terser.mjs "$o")"
-  R="$(printf '%s' "$2" | target/fast/examples/try "$o")"
+  R="$(printf '%s' "$2" | target/fast/examples/try "$o" | canon)"
   if [ "$T" = "$R" ]; then same=$((same+1)); echo "SAME $1"; else diff=$((diff+1)); echo "DIFF $1"; echo "  T: $T"; echo "  R: $R"; fi
 }
 # rm_: the same with mangling on (the full lwc-rollup options), for decisions that use mangled sizes.

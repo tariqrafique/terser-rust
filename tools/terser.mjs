@@ -10,6 +10,6 @@ const opts = process.argv[2] && process.argv[2].length ? JSON.parse(process.argv
 try {
     console.log((await minify(src, opts)).code);
 } catch (e) {
-    // The form `target/*/examples/try` prints for an error, so that repros.sh can compare them.
+    // One line, the form repros.sh makes of the `ERROR MinifyError { .. }` that `try` prints.
     console.log("ERROR " + e.name + ": " + e.message + (Number.isInteger(e.line) ? " @" + e.line + ":" + e.col : ""));
 }
