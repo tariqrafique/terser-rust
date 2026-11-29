@@ -158,6 +158,8 @@ The behaviour-changing commits between `v5.46.2` and `v5.51.4` (`git log v5.46.2
 | `707c9782` | 5.51.4 | BigInt modulo by zero is not evaluated |
 | `8fa44c8f` | 5.51.4 | parentheses kept around `yield` and `await` used as a template tag |
 
+State of the compressor rows (the parser, printer and scope rows are in their own notes): `be36c87c` (the `builtins` tables and options), `54252bef`, `707c9782` (BigInt), `9fc8a85a` (`??`) and the `args_as_names` change that is all of `18db852c` / `053a8f3e` that survived are reverted in `compress/` (`compress/PORT.md` "Retarget to 5.46.2"); `builtins_pure` and `builtins_ecma` raise `DefaultsError`. Left as a difference from 5.46.2: an `unsafe` fold of `localeCompare` (the port has no ICU collation). The other changes of 5.51.4 (`keep_fnames` with destructuring, unicode identifiers) are not the compressor's.
+
 `harness/corpus/sfdc-candidates` has one component per row where a component can show it, and `harness/sfdc/compare.mjs` runs them against the terser in `@lwc/sfdc-lwc-compiler`.
 
 ## Mocha test inventory

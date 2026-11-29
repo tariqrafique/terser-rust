@@ -1,5 +1,7 @@
 # Fixture board triage
 
+This triage was written against terser 5.51.4. The target is now 5.46.2: the corpus lost the cases that need a later version (`typescript/*` and `parse.experimental_typescript` (F13), `harmony/import_phase_*`, `builtins_ecma/*`, the tagged-template parentheses cases), and `compress/evaluate/issue_2231_3` and `big_int/big_int_math` changed with it. Rows and lists below that name those are history of cases and code that no longer exist. The fixture set passes 2617/2617 on the 5.46.2 corpus.
+
 `--set fixture` runs every `test/compress` case with its own options, the way terser's `test/compress.js` does (`harness/lib/compress-runner.mjs`: `Compressor` with `false_by_default`, `figure_out_scope(mangle)`, `mangle_names`, `mangle_properties`, `OutputStream(format)`). The Rust board passes the case's `fixture` JSON (`{compress, mangle, format, parse, rename}`, `compress.defaults: false` written when the test omitted it) to `terser::minify`.
 
 Board at `e0d50d6`: **2109/2671, 562 failing.** After T3 (F2, F6, F8, F11 and the statement part of F12, with the default-board round merged): **2248/2671, 423 failing**; no other cluster moved. No failure is an error on the terser side; the port panics on 3 cases and fails to parse 11 TypeScript ones.
