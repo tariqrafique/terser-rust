@@ -10,3 +10,6 @@ ryu = "1"
 unicode-ident = "1"
 regex = "1"
 serde_json = "1"
+
+[dev-dependencies]
+parser = { path = "../parser" }

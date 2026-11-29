@@ -3361,3 +3361,47 @@ fn sort_flags(flags: &str) -> String {
 fn _symkind_touch(k: SymKind) -> bool {
     matches!(k, SymKind::Ref)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ast::Node;
+
+    /// `function f(){return /*c*/x}` with the `return` replaced by one without tokens, as
+    /// the compressor makes them: the comment list of `x` is then never marked as printed,
+    /// and the value is parenthesized.
+    fn tokenless_return() -> N {
+        let top = parser::parse("function f(){return /*c*/x}").ok().unwrap();
+        let Data::Toplevel { body } = &top.data else { panic!() };
+        let func = &body[0];
+        let Data::Func { kind, name, args, body: stmts, async_, generator } = &func.data else { panic!() };
+        let Data::Return { value } = &stmts[0].data else { panic!() };
+        let ret = Node::new(Data::Return { value: value.clone() });
+        let func = func.rebuild(Data::Func { kind: *kind, name: name.clone(), args: args.clone(), body: vec![ret], async_: *async_, generator: *generator });
+        top.rebuild(Data::Toplevel { body: vec![func] })
+    }
+
+    /// A print that leaves the comment lists alone gives what the print with them gives,
+    /// also where the lists decide the output.
+    #[test]
+    fn comment_counts() {
+        let top = tokenless_return();
+        let opts = OutputOptions::default();
+        let with_lists = print_with(&top, &opts);
+        assert_eq!(with_lists, "function f(){return(x)}");
+        // One comment, which `comments: "some"` does not keep.
+        assert_eq!(with_comment_counts(1, 0, || print_with(&top, &opts)), with_lists);
+        let defs = FxMap::default();
+        let template = with_comment_counts(1, 0, || print_template(&top, &opts, &defs)).unwrap();
+        assert_eq!(template.text(), with_lists);
+        // A comment that is kept is printed either way.
+        let kept = parser::parse("/*! a */f(/* b */);").ok().unwrap();
+        let printed = print_with(&kept, &opts);
+        assert_eq!(printed, "/*! a */f();");
+        assert_eq!(with_comment_counts(2, 1, || print_with(&kept, &opts)), printed);
+        // `comments: false` keeps none, whatever the counts.
+        let none = OutputOptions { comments: Comments::None, ..OutputOptions::default() };
+        assert_eq!(with_comment_counts(2, 1, || print_with(&kept, &none)), print_with(&kept, &none));
+        assert_eq!(print_with(&kept, &none), "f();");
+    }
+}
