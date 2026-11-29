@@ -869,6 +869,18 @@ fn fold_value(n: &N, cx: &Cx) -> Option<N> {
     if matches!(n.data, Data::Number { .. } | Data::String { .. } | Data::BigInt { .. } | Data::Null | Data::RegExp { .. }) {
         return None;
     }
+    // `def_optimize(AST_Call)` with `unsafe`: `x.toString()` becomes `"" + x` before the call
+    // is evaluated (`inline_into_call` ends with `evaluate`), and that binary is evaluated
+    // against its own, smaller, size.
+    if let Data::Call { expr, args, is_new: false, .. } = &n.data {
+        if cx.opts.unsafe_opt && args.is_empty() && !crate::call::contains_optional(expr) {
+            if let Data::Dot { expr: recv, prop, .. } = &expr.data {
+                if prop == "toString" && !may_throw_on_access(recv, cx) {
+                    return None;
+                }
+            }
+        }
+    }
     if let Some(folded) = fold_surrogate_concat(n, cx) {
         return Some(folded);
     }
@@ -4616,7 +4628,8 @@ pub(crate) fn prefix_constant(n: &N, skip_expr: &N, cx: &Cx) -> Option<N> {
     if op == "-" && matches!(skip_expr.data, Data::Number { .. } | Data::Infinity | Data::BigInt { .. }) {
         return None;
     }
-    let lit = if op == "typeof" { eval_typeof(expr, cx)? } else { apply_unary(op, eval_raw(expr, cx)?)? };
+    // `UnaryPrefix._eval` applies the operator to the operand's value, an object or a function (`unsafe`) too.
+    let lit = if op == "typeof" { eval_typeof(expr, cx)? } else { apply_unary(op, eval_any(expr, cx)?)? };
     finish_constant(n, lit, cx)
 }
 
