@@ -50,12 +50,18 @@ impl Default for Options {
 
 impl Options {
     pub fn new(value: Value) -> Self {
-        Self { value, pipeline: Pipeline::Minify }
+        Self {
+            value,
+            pipeline: Pipeline::Minify,
+        }
     }
 
     /// Options of a `test/compress` case (`{compress, mangle, format, parse, rename}`).
     pub fn compress_test(value: Value) -> Self {
-        Self { value, pipeline: Pipeline::CompressTest }
+        Self {
+            value,
+            pipeline: Pipeline::CompressTest,
+        }
     }
 
     pub fn as_value(&self) -> &Value {
@@ -204,12 +210,19 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     ast::take_early_check();
     // `parse` options are checked with `defaults(.., true)`, which throws on a key it does not
     // know. `experimental_typescript` (terser 5.50) is the one a caller of 5.46.2 might pass.
-    if opts.as_value().get("parse").and_then(Value::as_object).is_some_and(|p| p.contains_key("experimental_typescript")) {
+    if opts
+        .as_value()
+        .get("parse")
+        .and_then(Value::as_object)
+        .is_some_and(|p| p.contains_key("experimental_typescript"))
+    {
         return Err(MinifyError::not_supported("experimental_typescript"));
     }
     let comments = ast::comments_noted();
-    let ast = ast::prof::time("parse", || parser::parse_with(src, &parser::ParseOptions::from_minify(opts.as_value())))
-        .map_err(parse_error)?;
+    let ast = ast::prof::time("parse", || {
+        parser::parse_with(src, &parser::ParseOptions::from_minify(opts.as_value()))
+    })
+    .map_err(parse_error)?;
     let resolved = resolve_options(opts.as_value());
     // terser's `figure_out_scope` throws on a name declared twice where a scope may not hold it,
     // on an `import` or `export` below the top level, and on a label out of scope. The compressor
@@ -218,7 +231,9 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     // The `Compressor` constructor parses the `@` values of `compress.global_defs` as expressions
     // (a parse of its own: no file) and throws what the parser throws.
     if compress_on {
-        if let Some(Value::Object(defs)) = resolved.get("compress").and_then(|c| c.get("global_defs")) {
+        if let Some(Value::Object(defs)) =
+            resolved.get("compress").and_then(|c| c.get("global_defs"))
+        {
             for (key, value) in defs.iter().filter(|(k, _)| k.starts_with('@')) {
                 let src = match value {
                     Value::String(s) => s.clone(),
@@ -230,14 +245,23 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
             }
         }
     }
-    let section_module = |section: &str| resolved.get(section).and_then(Value::as_object).is_some_and(|m| m.get("module").is_some_and(truthy));
+    let section_module = |section: &str| {
+        resolved
+            .get(section)
+            .and_then(Value::as_object)
+            .is_some_and(|m| m.get("module").is_some_and(truthy))
+    };
     if !compress_on && mangle_on(opts) {
         scope::check_early_errors(&ast, section_module("mangle")).map_err(scope_error)?;
     } else if compress_on && ast::take_early_check() {
         // A sign in the parse: the check is made before the compressor reads the tree.
         scope::check_early_errors(&ast, section_module("compress")).map_err(scope_error)?;
     }
-    let mut props = if mangle_on(opts) { prop_options(&resolved) } else { None };
+    let mut props = if mangle_on(opts) {
+        prop_options(&resolved)
+    } else {
+        None
+    };
     if let Some(props) = props.as_mut() {
         if props.keep_quoted == KeepQuoted::On {
             propmangle::reserve_quoted_keys(&ast, &mut props.reserved);
@@ -250,7 +274,9 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     };
     // test/compress.js: `rename` runs `expand_names` before compress. Public
     // `minify()` has it behind `if (0 && options.rename)`.
-    let ast = if opts.pipeline() == Pipeline::CompressTest && resolved.get("rename").is_some_and(truthy) {
+    let ast = if opts.pipeline() == Pipeline::CompressTest
+        && resolved.get("rename").is_some_and(truthy)
+    {
         scope::expand_names(&ast, &mangle_options(&resolved)).map_err(scope_error)?
     } else {
         ast
@@ -273,28 +299,54 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     let format = codegen::OutputOptions::from_minify(opts.as_value());
     let source_map_value = opts.as_value().get("sourceMap");
     let source_map_enabled = source_map::enabled(source_map_value);
-    let source_map_options = source_map::SourceMapOptions::from_value(source_map_value.unwrap_or(&Value::Null));
+    let source_map_options =
+        source_map::SourceMapOptions::from_value(source_map_value.unwrap_or(&Value::Null));
     // The comments read since the parse began (in the source, in a `global_defs` expression)
     // are all that the tree can hold: the prints need not look for more.
     let (all, some) = ast::comments_noted();
-    let (mut code, mappings) = codegen::with_comment_counts(all - comments.0, some - comments.1, || {
-        minify_print(opts, &resolved, ast, props, annotated, &format, source_map_enabled)
-    })?;
+    let (mut code, mappings) =
+        codegen::with_comment_counts(all - comments.0, some - comments.1, || {
+            minify_print(
+                opts,
+                &resolved,
+                ast,
+                props,
+                annotated,
+                &format,
+                source_map_enabled,
+            )
+        })?;
     let (map, decoded_map) = if source_map_enabled {
         let (map_object, decoded_object, map_json) =
             source_map::encode(&mappings, &source_map_options, src).map_err(MinifyError::new)?;
         if let Some(url) = source_map_options.url.as_deref() {
-            let url = if url == "inline" { source_map::inline_url(&map_json) } else { url.to_owned() };
+            let url = if url == "inline" {
+                source_map::inline_url(&map_json)
+            } else {
+                url.to_owned()
+            };
             code.push_str("\n//# sourceMappingURL=");
             code.push_str(&url);
         }
-        let map = if source_map_options.as_object { map_object } else { Value::String(map_json) };
-        let decoded = opts.as_value().get("decoded_map").is_some_and(truthy).then_some(decoded_object);
+        let map = if source_map_options.as_object {
+            map_object
+        } else {
+            Value::String(map_json)
+        };
+        let decoded = opts
+            .as_value()
+            .get("decoded_map")
+            .is_some_and(truthy)
+            .then_some(decoded_object);
         (Some(map), decoded)
     } else {
         (None, None)
     };
-    Ok(Output { code, map, decoded_map })
+    Ok(Output {
+        code,
+        map,
+        decoded_map,
+    })
 }
 
 /// A `ParseError` as terser throws it: a `JS_Parse_Error`, or the JavaScript error its own code raised.
@@ -331,8 +383,9 @@ fn minify_print(
         // Without property mangling the tree printed is the tree mangled, so the mangler's
         // own print can be the output (`Mangled::code`).
         let fused = (props.is_none() && !collect_mappings).then_some(format);
-        let mut mangled = ast::prof::time("mangle", || scope::mangle_and_print(&ast, &mopts, fused))
-            .map_err(scope_error)?;
+        let mut mangled =
+            ast::prof::time("mangle", || scope::mangle_and_print(&ast, &mopts, fused))
+                .map_err(scope_error)?;
         let ast = match &props {
             Some(props) => {
                 let annotated = annotated.unwrap_or_else(|| propmangle::find_annotated_props(&ast));
@@ -341,23 +394,40 @@ fn minify_print(
                     mangled: &mangled.names,
                     base54: &mangled.base54,
                 };
-                ast::prof::time("properties", || propmangle::mangle_properties(&ast, props, &annotated, facts))
+                ast::prof::time("properties", || {
+                    propmangle::mangle_properties(&ast, props, &annotated, facts)
+                })
             }
             None => ast,
         };
         let printed = match mangled.code.take() {
             Some(code) => {
                 if std::env::var_os("TERSER_CHECK_FREQ").is_some() || cfg!(debug_assertions) {
-                    let twice = codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, format);
-                    assert!(twice == code, "print: the template with the new names differs from the print with them");
+                    let twice = codegen::print_mangled_with(
+                        &ast,
+                        &mangled.names,
+                        &mangled.privates,
+                        format,
+                    );
+                    assert!(
+                        twice == code,
+                        "print: the template with the new names differs from the print with them"
+                    );
                 }
                 (code, Vec::new())
             }
             None if collect_mappings => ast::prof::time("print", || {
-                codegen::print_mangled_with_mappings(&ast, &mangled.names, &mangled.privates, format)
+                codegen::print_mangled_with_mappings(
+                    &ast,
+                    &mangled.names,
+                    &mangled.privates,
+                    format,
+                )
             }),
             None => (
-                ast::prof::time("print", || codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, format)),
+                ast::prof::time("print", || {
+                    codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, format)
+                }),
                 Vec::new(),
             ),
         };
@@ -367,7 +437,10 @@ fn minify_print(
         let printed = if collect_mappings {
             ast::prof::time("print", || codegen::print_with_mappings(&ast, format))
         } else {
-            (ast::prof::time("print", || codegen::print_with(&ast, format)), Vec::new())
+            (
+                ast::prof::time("print", || codegen::print_with(&ast, format)),
+                Vec::new(),
+            )
         };
         ast::prof::time("drop", || drop(ast));
         printed
@@ -381,7 +454,9 @@ fn minify_print(
 /// `keep_classnames` defaults to `keep_fnames`.
 fn resolve_options(value: &Value) -> Value {
     let mut out = value.clone();
-    let Some(obj) = out.as_object_mut() else { return out };
+    let Some(obj) = out.as_object_mut() else {
+        return out;
+    };
     // `options.format = options.format || options.output || {}`
     let format = [obj.get("format"), obj.get("output")]
         .into_iter()
@@ -406,7 +481,9 @@ fn resolve_options(value: &Value) -> Value {
     ];
     for (key, sections) in SHORTHANDS {
         let key = *key;
-        let Some(flag) = obj.get(key).cloned() else { continue };
+        let Some(flag) = obj.get(key).cloned() else {
+            continue;
+        };
         if !truthy(&flag) {
             continue;
         }
@@ -462,7 +539,9 @@ fn known_function(v: &Value) -> Option<&str> {
 fn keep_name_option(v: Option<&Value>) -> scope::KeepName {
     match v {
         Some(Value::Bool(true)) => scope::KeepName::All,
-        Some(v) => regexp_option(v).map(scope::KeepName::Pattern).unwrap_or_default(),
+        Some(v) => regexp_option(v)
+            .map(scope::KeepName::Pattern)
+            .unwrap_or_default(),
         None => scope::KeepName::Off,
     }
 }
@@ -498,7 +577,9 @@ fn name_cache(v: &Value) -> HashMap<String, String> {
 /// `mangle.properties` (terser `minify.js` and `propmangle.js` defaults);
 /// `None` when off.
 fn prop_options(value: &Value) -> Option<PropOptions> {
-    let Some(Value::Object(m)) = value.get("mangle") else { return None };
+    let Some(Value::Object(m)) = value.get("mangle") else {
+        return None;
+    };
     let p = m.get("properties").filter(|p| truthy(p))?;
     let empty = serde_json::Map::new();
     let p = p.as_object().unwrap_or(&empty);
@@ -528,13 +609,20 @@ fn prop_options(value: &Value) -> Option<PropOptions> {
         None => None,
     };
     out.reserved = match p.get("reserved") {
-        Some(Value::Array(names)) => names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect(),
+        Some(Value::Array(names)) => names
+            .iter()
+            .filter_map(|n| n.as_str().map(str::to_string))
+            .collect(),
         Some(Value::String(s)) => vec![s.clone()],
         _ => Vec::new(),
     };
     let cache = match p.get("cache") {
         Some(c) => Some(c.clone()),
-        None => value.get("nameCache").filter(|c| truthy(c)).map(|c| c.get("props").cloned().unwrap_or(Value::Object(Default::default()))),
+        None => value.get("nameCache").filter(|c| truthy(c)).map(|c| {
+            c.get("props")
+                .cloned()
+                .unwrap_or(Value::Object(Default::default()))
+        }),
     };
     out.cache = cache.filter(truthy).map(|c| name_cache(&c));
     // An unknown `nth_identifier` falls back to the mangler's `base54`.
@@ -549,7 +637,9 @@ fn prop_options(value: &Value) -> Option<PropOptions> {
 /// `format_mangler_options`.
 fn mangle_options(value: &Value) -> scope::MangleOptions {
     let mut opts = scope::MangleOptions::default();
-    let Some(Value::Object(m)) = value.get("mangle") else { return opts };
+    let Some(Value::Object(m)) = value.get("mangle") else {
+        return opts;
+    };
     let flag = |k: &str| m.get(k).is_some_and(truthy);
     opts.toplevel = flag("toplevel") || flag("module");
     opts.module = flag("module");
@@ -559,12 +649,19 @@ fn mangle_options(value: &Value) -> scope::MangleOptions {
     opts.keep_fnames = keep_name_option(m.get("keep_fnames"));
     opts.keep_classnames = keep_name_option(m.get("keep_classnames"));
     if let Some(Value::Array(names)) = m.get("reserved") {
-        opts.reserved = names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
+        opts.reserved = names
+            .iter()
+            .filter_map(|n| n.as_str().map(str::to_string))
+            .collect();
     }
     let cache = match m.get("cache") {
         Some(c) => Some(c.clone()),
         // `cache: options.nameCache && (options.nameCache.vars || {})`
-        None => value.get("nameCache").filter(|c| truthy(c)).map(|c| c.get("vars").cloned().unwrap_or(Value::Object(Default::default()))),
+        None => value.get("nameCache").filter(|c| truthy(c)).map(|c| {
+            c.get("vars")
+                .cloned()
+                .unwrap_or(Value::Object(Default::default()))
+        }),
     };
     if let Some(cache) = cache.filter(truthy) {
         opts.cache = Some(name_cache(&cache));
@@ -603,9 +700,12 @@ mod tests {
         }));
         let out = minify("x()", &opts).unwrap();
         assert_eq!(out.code, "x();");
-        assert_eq!(out.map, Some(Value::String(
-            r#"{"version":3,"names":["x"],"sources":["0"],"mappings":"AAAAA"}"#.into()
-        )));
+        assert_eq!(
+            out.map,
+            Some(Value::String(
+                r#"{"version":3,"names":["x"],"sources":["0"],"mappings":"AAAAA"}"#.into()
+            ))
+        );
     }
 
     #[test]
@@ -628,7 +728,10 @@ mod tests {
         assert_eq!(map["file"], "bundle.js");
         assert_eq!(map["sourceRoot"], "/src");
         assert_eq!(map["sourcesContent"], serde_json::json!(["x()"]));
-        assert_eq!(out.decoded_map.unwrap()["mappings"], serde_json::json!([[[0, 0, 0, 0, 0]]]));
+        assert_eq!(
+            out.decoded_map.unwrap()["mappings"],
+            serde_json::json!([[[0, 0, 0, 0, 0]]])
+        );
     }
 
     #[test]
@@ -652,6 +755,105 @@ mod tests {
         let map = out.map.unwrap();
         assert_eq!(map["sources"], serde_json::json!(["src/original.js"]));
         assert_eq!(map["names"], serde_json::json!(["upstreamName"]));
-        assert_eq!(map["sourcesContent"], serde_json::json!(["original source"]));
+        assert_eq!(
+            map["sourcesContent"],
+            serde_json::json!(["original source"])
+        );
+    }
+
+    #[test]
+    fn source_map_composes_nested_indexed_input_maps_through_minify() {
+        let opts = Options::new(serde_json::json!({
+            "compress": false,
+            "mangle": false,
+            "sourceMap": {
+                "asObject": true,
+                "includeSources": true,
+                "content": {
+                    "version": 3,
+                    "sections": [{
+                        "offset": {"line": 0, "column": 0},
+                        "map": {
+                            "version": 3,
+                            "sections": [{
+                                "offset": {"line": 0, "column": 0},
+                                "map": {
+                                    "version": 3,
+                                    "sourceRoot": "src",
+                                    "sources": ["original.js"],
+                                    "names": ["originalName"],
+                                    "mappings": "AAAAA",
+                                    "sourcesContent": ["original source"]
+                                }
+                            }]
+                        }
+                    }]
+                }
+            }
+        }));
+        let out = minify("x()", &opts).unwrap();
+        let map = out.map.unwrap();
+        assert_eq!(map["sources"], serde_json::json!(["src/original.js"]));
+        assert_eq!(map["names"], serde_json::json!(["originalName"]));
+        assert_eq!(
+            map["sourcesContent"],
+            serde_json::json!(["original source"])
+        );
+    }
+
+    #[test]
+    fn source_map_inline_url_embeds_generated_map() {
+        let opts = Options::new(serde_json::json!({
+            "compress": false,
+            "mangle": false,
+            "sourceMap": {"url": "inline"}
+        }));
+        let out = minify("x()", &opts).unwrap();
+        assert!(out
+            .code
+            .starts_with("x();\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,"));
+        assert!(out.map.is_some());
+    }
+
+    #[test]
+    fn source_map_false_keeps_map_disabled() {
+        let opts = Options::new(serde_json::json!({
+            "compress": false,
+            "mangle": false,
+            "sourceMap": false,
+            "decoded_map": true
+        }));
+        let out = minify("x()", &opts).unwrap();
+        assert_eq!(out.code, "x();");
+        assert_eq!(out.map, None);
+        assert_eq!(out.decoded_map, None);
+    }
+
+    #[test]
+    fn source_map_tracks_multiline_original_positions_and_utf16_columns() {
+        let opts = Options::new(serde_json::json!({
+            "compress": false,
+            "mangle": false,
+            "decoded_map": true,
+            "sourceMap": true
+        }));
+        let out = minify("x=\"😀\";\ny();", &opts).unwrap();
+        assert_eq!(out.code, "x=\"😀\";y();");
+        let decoded_map = out.decoded_map.unwrap();
+        let segments = decoded_map["mappings"].as_array().unwrap()[0]
+            .as_array()
+            .unwrap();
+        let positions = segments
+            .iter()
+            .map(|segment| {
+                let segment = segment.as_array().unwrap();
+                (
+                    segment[0].as_u64().unwrap(),
+                    segment[2].as_u64().unwrap(),
+                    segment[3].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(positions, vec![(0, 0, 0), (2, 0, 2), (7, 1, 0)]);
     }
 }

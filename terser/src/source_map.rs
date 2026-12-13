@@ -172,6 +172,12 @@ pub(crate) fn encode(
     Ok((Value::Object(encoded_obj), Value::Object(decoded_obj), json))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Position {
+    line: u32,
+    column: u32,
+}
+
 #[derive(Clone, Debug)]
 struct InputSegment {
     generated_column: u32,
@@ -181,110 +187,371 @@ struct InputSegment {
     name: Option<usize>,
 }
 
+#[derive(Clone, Debug)]
+struct InputSource {
+    url: Option<String>,
+    content: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct InputSection {
+    offset: Position,
+    map: Box<InputMap>,
+}
+
+#[derive(Clone, Debug)]
+enum InputMap {
+    Basic {
+        sources: Vec<InputSource>,
+        names: Vec<String>,
+        lines: Vec<Vec<InputSegment>>,
+    },
+    Indexed {
+        sections: Vec<InputSection>,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct OriginalPosition {
+    source: String,
+    line: u32,
+    column: u32,
+    name: Option<String>,
+}
+
+impl InputMap {
+    fn parse(value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "sourceMap.content must be a version 3 source map object".to_owned())?;
+        if object.get("version").and_then(Value::as_u64) != Some(3) {
+            return Err("sourceMap.content must be a version 3 source map".into());
+        }
+        if object.contains_key("sections") {
+            Self::parse_indexed(object)
+        } else {
+            Self::parse_basic(object)
+        }
+    }
+
+    fn parse_basic(object: &Map<String, Value>) -> Result<Self, String> {
+        let source_root = optional_string(object, "sourceRoot")?.unwrap_or_default();
+        let source_values = object
+            .get("sources")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "sourceMap.content is missing its sources array".to_owned())?;
+        let source_contents = optional_string_array(object, "sourcesContent")?;
+        let sources = source_values
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                let source = match source {
+                    Value::Null => None,
+                    Value::String(source) => Some(resolve_source(&source_root, source)),
+                    _ => {
+                        return Err(
+                            "sourceMap.content sources entries must be strings or null".into()
+                        )
+                    }
+                };
+                let content = source_contents
+                    .as_ref()
+                    .and_then(|values| values.get(index))
+                    .cloned()
+                    .flatten();
+                Ok(InputSource {
+                    url: source,
+                    content,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let names = match object.get("names") {
+            None => Vec::new(),
+            Some(value) => value
+                .as_array()
+                .ok_or_else(|| "sourceMap.content `names` must be an array".to_owned())?
+                .iter()
+                .map(|name| {
+                    name.as_str().map(str::to_owned).ok_or_else(|| {
+                        "sourceMap.content `names` entries must be strings".to_owned()
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        let mapping_text = object
+            .get("mappings")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "sourceMap.content is missing its mappings string".to_owned())?;
+        let lines = decode_mappings(mapping_text)?;
+        for line in &lines {
+            for segment in line {
+                if segment.source.is_some_and(|index| index >= sources.len()) {
+                    return Err("sourceMap.content contains an out-of-range source index".into());
+                }
+                if segment.name.is_some_and(|index| index >= names.len()) {
+                    return Err("sourceMap.content contains an out-of-range name index".into());
+                }
+            }
+        }
+        Ok(Self::Basic {
+            sources,
+            names,
+            lines,
+        })
+    }
+
+    fn parse_indexed(object: &Map<String, Value>) -> Result<Self, String> {
+        let sections = object
+            .get("sections")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "sourceMap.content sections must be an array".to_owned())?;
+        let mut parsed = Vec::with_capacity(sections.len());
+        let mut previous_offset = None;
+        let mut previous_last_mapping = None;
+        for section in sections {
+            let section = section
+                .as_object()
+                .ok_or_else(|| "sourceMap.content section must be an object".to_owned())?;
+            let offset = section
+                .get("offset")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    "sourceMap.content section is missing its offset object".to_owned()
+                })?;
+            let offset = Position {
+                line: required_u32(offset, "line", "section offset")?,
+                column: required_u32(offset, "column", "section offset")?,
+            };
+            if previous_offset.is_some_and(|previous| offset <= previous) {
+                return Err("sourceMap.content section offsets must be strictly increasing".into());
+            }
+            if previous_last_mapping.is_some_and(|last| offset < last) {
+                return Err("sourceMap.content sections overlap".into());
+            }
+            let has_map = section.contains_key("map");
+            let has_url = section.contains_key("url");
+            if has_map && has_url {
+                return Err("sourceMap.content section cannot contain both `map` and `url`".into());
+            }
+            if has_url {
+                if section.get("url").and_then(Value::as_str).is_some() {
+                    return Err("URL-backed sourceMap.content sections are not supported; embed the section map with `map`".into());
+                }
+                return Err("sourceMap.content section `url` must be a string".into());
+            }
+            if !has_map {
+                return Err(
+                    "sourceMap.content section must contain an embedded `map` object".into(),
+                );
+            }
+            let map_value = section["map"]
+                .as_object()
+                .ok_or_else(|| "sourceMap.content section `map` must be an object".to_owned())?;
+            let map = Box::new(Self::parse(&Value::Object(map_value.clone()))?);
+            if let Some(last) = map.last_mapping_position()? {
+                let absolute_last = add_offset(last, offset)?;
+                if absolute_last < offset {
+                    return Err("sourceMap.content section mappings precede their offset".into());
+                }
+                previous_last_mapping = Some(absolute_last);
+            }
+            previous_offset = Some(offset);
+            parsed.push(InputSection { offset, map });
+        }
+        Ok(Self::Indexed { sections: parsed })
+    }
+
+    fn lookup(&self, position: Position) -> Option<OriginalPosition> {
+        match self {
+            Self::Basic {
+                sources,
+                names,
+                lines,
+            } => {
+                let line = lines.get(position.line as usize)?;
+                let segment = line
+                    .iter()
+                    .rev()
+                    .find(|segment| segment.generated_column <= position.column)?;
+                let source = sources.get(segment.source?)?;
+                Some(OriginalPosition {
+                    source: source.url.clone()?,
+                    line: segment.original_line?,
+                    column: segment.original_column?,
+                    name: segment.name.and_then(|index| names.get(index)).cloned(),
+                })
+            }
+            Self::Indexed { sections } => {
+                let section = sections
+                    .iter()
+                    .rev()
+                    .find(|section| section.offset <= position)?;
+                let relative = Position {
+                    line: position.line - section.offset.line,
+                    column: if position.line == section.offset.line {
+                        position.column - section.offset.column
+                    } else {
+                        position.column
+                    },
+                };
+                section.map.lookup(relative)
+            }
+        }
+    }
+
+    fn last_mapping_position(&self) -> Result<Option<Position>, String> {
+        match self {
+            Self::Basic { lines, .. } => Ok(lines
+                .iter()
+                .enumerate()
+                .flat_map(|(line, segments)| {
+                    segments.iter().map(move |segment| Position {
+                        line: line as u32,
+                        column: segment.generated_column,
+                    })
+                })
+                .max()),
+            Self::Indexed { sections } => {
+                let mut last = None;
+                for section in sections {
+                    if let Some(position) = section.map.last_mapping_position()? {
+                        let position = add_offset(position, section.offset)?;
+                        if last.map_or(true, |previous| position > previous) {
+                            last = Some(position);
+                        }
+                    }
+                }
+                Ok(last)
+            }
+        }
+    }
+
+    fn source_contents(&self, output: &mut Vec<(String, Option<String>)>) {
+        match self {
+            Self::Basic { sources, .. } => {
+                for source in sources {
+                    if let Some(url) = &source.url {
+                        if let Some((_, content)) =
+                            output.iter_mut().find(|(existing, _)| existing == url)
+                        {
+                            if content.is_none() {
+                                *content = source.content.clone();
+                            }
+                        } else {
+                            output.push((url.clone(), source.content.clone()));
+                        }
+                    }
+                }
+            }
+            Self::Indexed { sections } => {
+                for section in sections {
+                    section.map.source_contents(output);
+                }
+            }
+        }
+    }
+}
+
 fn compose(
     mappings: &[Mapping],
     input: &Value,
 ) -> Result<(Vec<Mapping>, Vec<(String, Option<String>)>), String> {
-    let object = input
-        .as_object()
-        .ok_or_else(|| "sourceMap.content must be a version 3 source map".to_owned())?;
-    if object.get("version").and_then(Value::as_u64) != Some(3) {
-        return Err("sourceMap.content must be a version 3 source map".into());
-    }
-    if object.contains_key("sections") {
-        return Err("sectioned source maps are not supported for sourceMap.content".into());
-    }
-    let sources = object
-        .get("sources")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "sourceMap.content is missing its sources array".to_owned())?;
-    let source_names: Vec<&str> = sources
-        .iter()
-        .map(|value| value.as_str().unwrap_or(""))
-        .collect();
-    let names = object
-        .get("names")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let name_values: Vec<&str> = names
-        .iter()
-        .map(|value| value.as_str().unwrap_or(""))
-        .collect();
-    let mapping_text = object
-        .get("mappings")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "sourceMap.content is missing its mappings string".to_owned())?;
-    let decoded = decode_mappings(mapping_text)?;
-    let root = object
-        .get("sourceRoot")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let source_contents = object.get("sourcesContent").and_then(Value::as_array);
-    let mut resolved_sources = Vec::with_capacity(source_names.len());
-    let mut contents = Vec::with_capacity(source_names.len());
-    for (index, source) in source_names.iter().enumerate() {
-        let resolved = if root.is_empty() || source.starts_with('/') || source.contains("://") {
-            (*source).to_owned()
-        } else {
-            format!(
-                "{}/{}",
-                root.trim_end_matches('/'),
-                source.trim_start_matches('/')
-            )
-        };
-        resolved_sources.push(resolved.clone());
-        contents.push((
-            resolved,
-            source_contents
-                .and_then(|values| values.get(index))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        ));
-    }
+    let input_map = InputMap::parse(input)?;
+    let mut contents = Vec::new();
+    input_map.source_contents(&mut contents);
     let mut composed = Vec::with_capacity(mappings.len());
     for mapping in mappings {
-        let Some(line) = decoded.get(mapping.original_line.unwrap_or(0) as usize) else {
+        let (Some(line), Some(column)) = (mapping.original_line, mapping.original_column) else {
             composed.push(unmapped(mapping));
             continue;
         };
-        let Some(segment) = line
-            .iter()
-            .rev()
-            .find(|segment| segment.generated_column <= mapping.original_column.unwrap_or(0))
-        else {
+        let position = Position { line, column };
+        let Some(original) = input_map.lookup(position) else {
             composed.push(unmapped(mapping));
             continue;
         };
-        let (Some(source_index), Some(original_line), Some(original_column)) = (
-            segment.source,
-            segment.original_line,
-            segment.original_column,
-        ) else {
-            composed.push(unmapped(mapping));
-            continue;
-        };
-        let Some(source) = resolved_sources.get(source_index) else {
-            composed.push(unmapped(mapping));
-            continue;
-        };
-        let upstream_name = segment
-            .name
-            .and_then(|index| name_values.get(index))
-            .copied();
         composed.push(Mapping {
             generated_line: mapping.generated_line,
             generated_column: mapping.generated_column,
-            source: Some(source.clone()),
-            original_line: Some(original_line),
-            original_column: Some(original_column),
-            name: upstream_name
+            source: Some(original.source),
+            original_line: Some(original.line),
+            original_column: Some(original.column),
+            name: original
+                .name
                 .filter(|name| !name.is_empty())
-                .or(mapping.name.as_deref())
-                .map(str::to_owned),
+                .or(mapping.name.clone()),
         });
     }
     Ok((composed, contents))
+}
+
+fn optional_string(object: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(format!("sourceMap.content `{key}` must be a string")),
+    }
+}
+
+fn optional_string_array(
+    object: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<Vec<Option<String>>>, String> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    let values = value
+        .as_array()
+        .ok_or_else(|| format!("sourceMap.content `{key}` must be an array"))?;
+    values
+        .iter()
+        .map(|value| match value {
+            Value::Null => Ok(None),
+            Value::String(value) => Ok(Some(value.clone())),
+            _ => Err(format!(
+                "sourceMap.content `{key}` entries must be strings or null"
+            )),
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+fn required_u32(object: &Map<String, Value>, key: &str, description: &str) -> Result<u32, String> {
+    object
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| {
+            format!("sourceMap.content {description} `{key}` must be a non-negative 32-bit integer")
+        })
+}
+
+fn resolve_source(root: &str, source: &str) -> String {
+    if root.is_empty() || source.starts_with('/') || source.contains("://") {
+        source.to_owned()
+    } else {
+        format!(
+            "{}/{}",
+            root.trim_end_matches('/'),
+            source.trim_start_matches('/')
+        )
+    }
+}
+
+fn add_offset(position: Position, offset: Position) -> Result<Position, String> {
+    let line = position
+        .line
+        .checked_add(offset.line)
+        .ok_or_else(|| "sourceMap.content section line offset overflow".to_owned())?;
+    let column = if position.line == 0 {
+        position
+            .column
+            .checked_add(offset.column)
+            .ok_or_else(|| "sourceMap.content section column offset overflow".to_owned())?
+    } else {
+        position.column
+    };
+    Ok(Position { line, column })
 }
 
 fn unmapped(mapping: &Mapping) -> Mapping {
@@ -314,9 +581,16 @@ fn decode_mappings(input: &str) -> Result<Vec<Vec<InputSegment>>, String> {
                 let bytes = encoded_segment.as_bytes();
                 let mut index = 0;
                 let generated_column = read_vlq(bytes, &mut index)?;
-                previous_generated_column += generated_column;
+                previous_generated_column = previous_generated_column
+                    .checked_add(generated_column)
+                    .ok_or_else(|| "sourceMap.content generated column overflow".to_owned())?;
                 if previous_generated_column < 0 || previous_generated_column > u32::MAX as i64 {
                     return Err("sourceMap.content has an invalid generated column".into());
+                }
+                if generated_column < 0 {
+                    return Err(
+                        "sourceMap.content mappings are not ordered by generated column".into(),
+                    );
                 }
                 if index == bytes.len() {
                     line.push(InputSegment {
@@ -328,28 +602,45 @@ fn decode_mappings(input: &str) -> Result<Vec<Vec<InputSegment>>, String> {
                     });
                     continue;
                 }
-                previous_source += read_vlq(bytes, &mut index)?;
-                previous_original_line += read_vlq(bytes, &mut index)?;
-                previous_original_column += read_vlq(bytes, &mut index)?;
+                previous_source = previous_source
+                    .checked_add(read_vlq(bytes, &mut index)?)
+                    .ok_or_else(|| "sourceMap.content source index overflow".to_owned())?;
+                previous_original_line = previous_original_line
+                    .checked_add(read_vlq(bytes, &mut index)?)
+                    .ok_or_else(|| "sourceMap.content original line overflow".to_owned())?;
+                previous_original_column = previous_original_column
+                    .checked_add(read_vlq(bytes, &mut index)?)
+                    .ok_or_else(|| "sourceMap.content original column overflow".to_owned())?;
                 if previous_source < 0 || previous_original_line < 0 || previous_original_column < 0
                 {
                     return Err("sourceMap.content has invalid original coordinates".into());
                 }
+                if previous_original_line > u32::MAX as i64
+                    || previous_original_column > u32::MAX as i64
+                {
+                    return Err("sourceMap.content has out-of-range original coordinates".into());
+                }
                 let name = if index < bytes.len() {
-                    previous_name += read_vlq(bytes, &mut index)?;
+                    previous_name = previous_name
+                        .checked_add(read_vlq(bytes, &mut index)?)
+                        .ok_or_else(|| "sourceMap.content name index overflow".to_owned())?;
                     if previous_name < 0 {
                         return Err("sourceMap.content has an invalid name index".into());
                     }
-                    Some(previous_name as usize)
+                    Some(usize::try_from(previous_name).map_err(|_| {
+                        "sourceMap.content has an out-of-range name index".to_owned()
+                    })?)
                 } else {
                     None
                 };
                 if index != bytes.len() {
                     return Err("sourceMap.content has an invalid mapping segment".into());
                 }
+                let source = usize::try_from(previous_source)
+                    .map_err(|_| "sourceMap.content has an out-of-range source index".to_owned())?;
                 line.push(InputSegment {
                     generated_column: previous_generated_column as u32,
-                    source: Some(previous_source as usize),
+                    source: Some(source),
                     original_line: Some(previous_original_line as u32),
                     original_column: Some(previous_original_column as u32),
                     name,
@@ -371,8 +662,15 @@ fn read_vlq(bytes: &[u8], index: &mut usize) -> Result<i64, String> {
         *index += 1;
         let digit = base64_value(byte)
             .ok_or_else(|| "sourceMap.content has an invalid Base64 VLQ".to_owned())?;
-        value |= ((digit & 31) as u64)
+        let payload = (digit & 31) as u64;
+        let shifted = payload
             .checked_shl(shift)
+            .ok_or_else(|| "sourceMap.content VLQ is too large".to_owned())?;
+        if shifted >> shift != payload {
+            return Err("sourceMap.content VLQ is too large".into());
+        }
+        value = value
+            .checked_add(shifted)
             .ok_or_else(|| "sourceMap.content VLQ is too large".to_owned())?;
         if digit & 32 == 0 {
             break;
@@ -596,8 +894,25 @@ fn base64_encode(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    fn mapping(
+        generated_line: u32,
+        generated_column: u32,
+        original_line: u32,
+        original_column: u32,
+        name: Option<&str>,
+    ) -> Mapping {
+        Mapping {
+            generated_line,
+            generated_column,
+            source: Some("0".into()),
+            original_line: Some(original_line),
+            original_column: Some(original_column),
+            name: name.map(str::to_owned),
+        }
+    }
+
     #[test]
-    fn encodes_vlq_names_and_utf16_positions() {
+    fn source_map_encodes_vlq_names_and_positions() {
         let mapping = Mapping {
             generated_line: 0,
             generated_column: 0,
@@ -619,7 +934,7 @@ mod tests {
     }
 
     #[test]
-    fn includes_file_root_and_sources_only_when_requested() {
+    fn source_map_includes_file_root_and_sources_only_when_requested() {
         let opts = SourceMapOptions {
             file: Some("out.js".into()),
             root: Some("/src".into()),
@@ -641,7 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_inline_data_url_maps() {
+    fn source_map_reads_inline_base64_data_url_maps() {
         let json = r#"{"version":3,"sources":["source.js"],"names":[],"mappings":""}"#;
         let input = format!("//# sourceMappingURL={}", inline_url(json));
         let options = SourceMapOptions {
@@ -652,5 +967,306 @@ mod tests {
             options.input_map(&input).unwrap(),
             Some(serde_json::from_str(json).unwrap())
         );
+    }
+
+    #[test]
+    fn source_map_reads_percent_encoded_inline_maps() {
+        let input = "//# sourceMappingURL=data:application/json,%7B%22version%22%3A3%2C%22sources%22%3A%5B%22source.js%22%5D%2C%22names%22%3A%5B%5D%2C%22mappings%22%3A%22%22%7D";
+        let options = SourceMapOptions {
+            content: Some(Value::String("inline".into())),
+            ..Default::default()
+        };
+        let map = options.input_map(input).unwrap().unwrap();
+        assert_eq!(map["sources"], serde_json::json!(["source.js"]));
+        assert_eq!(map["mappings"], "");
+    }
+
+    #[test]
+    fn source_map_encodes_and_decodes_multiple_vlq_segments() {
+        let mappings = [
+            mapping(0, 0, 0, 0, Some("foo")),
+            mapping(0, 5, 0, 10, Some("foo")),
+            Mapping {
+                source: Some("b.js".into()),
+                ..mapping(1, 2, 2, 1, Some("bar"))
+            },
+        ];
+        let options = SourceMapOptions::default();
+        let (encoded, decoded, json) = encode(&mappings, &options, "").unwrap();
+        assert_eq!(encoded["sources"], serde_json::json!(["0", "b.js"]));
+        assert_eq!(encoded["names"], serde_json::json!(["foo", "bar"]));
+        assert_eq!(encoded["mappings"], "AAAAA,KAAUA;ECETC");
+        assert_eq!(
+            decoded["mappings"],
+            serde_json::json!([[[0, 0, 0, 0, 0], [5, 0, 0, 10, 0]], [[2, 1, 2, 1, 1]]])
+        );
+        assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), encoded);
+        assert!(encoded.get("sourcesContent").is_none());
+    }
+
+    #[test]
+    fn source_map_composes_nested_sections_with_offsets_and_boundaries() {
+        let input = serde_json::json!({
+            "version": 3,
+            "sections": [{
+                "offset": {"line": 2, "column": 3},
+                "map": {
+                    "version": 3,
+                    "sections": [
+                        {
+                            "offset": {"line": 0, "column": 0},
+                            "map": {
+                                "version": 3,
+                                "sourceRoot": "../src/",
+                                "sources": ["first.js"],
+                                "names": ["firstName"],
+                                "mappings": "AAAAA;AACA",
+                                "sourcesContent": ["first source"]
+                            }
+                        },
+                        {
+                            "offset": {"line": 1, "column": 1},
+                            "map": {
+                                "version": 3,
+                                "sourceRoot": "/build",
+                                "sources": ["second.js"],
+                                "names": ["secondName"],
+                                "mappings": "AAAAA;AACA",
+                                "sourcesContent": ["second source"]
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+        let input_mappings = [
+            mapping(0, 0, 2, 3, Some("minified")),
+            mapping(0, 1, 2, 4, Some("minified")),
+            mapping(0, 2, 3, 0, Some("minified")),
+            mapping(0, 3, 3, 1, Some("minified")),
+            mapping(0, 4, 3, 8, Some("minified")),
+        ];
+        let (composed, contents) = compose(&input_mappings, &input).unwrap();
+        assert_eq!(
+            composed
+                .iter()
+                .map(|mapping| mapping.source.as_deref())
+                .collect::<Vec<_>>(),
+            vec![
+                Some("../src/first.js"),
+                Some("../src/first.js"),
+                Some("../src/first.js"),
+                Some("/build/second.js"),
+                Some("/build/second.js")
+            ]
+        );
+        assert_eq!(composed[0].name.as_deref(), Some("firstName"));
+        assert_eq!(composed[3].name.as_deref(), Some("secondName"));
+        assert_eq!(composed[2].original_line, Some(1));
+        assert_eq!(composed[4].original_line, Some(0));
+        assert_eq!(composed[4].original_column, Some(0));
+        assert_eq!(
+            contents,
+            vec![
+                ("../src/first.js".into(), Some("first source".into())),
+                ("/build/second.js".into(), Some("second source".into()))
+            ]
+        );
+        let (output_map, _, _) = encode(
+            &input_mappings,
+            &SourceMapOptions {
+                include_sources: true,
+                content: Some(input.clone()),
+                ..Default::default()
+            },
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            output_map["sourcesContent"],
+            serde_json::json!(["first source", "second source"])
+        );
+    }
+
+    #[test]
+    fn source_map_composes_flat_map_greatest_lower_bound_and_unmapped_segments() {
+        let input = serde_json::json!({
+            "version": 3,
+            "sourceRoot": "/src/",
+            "sources": ["input.js"],
+            "names": ["first", "second"],
+            "mappings": "AAAAA,EAACC,G",
+            "sourcesContent": ["original source"]
+        });
+        let input_mappings = [
+            mapping(0, 0, 0, 0, None),
+            mapping(0, 1, 0, 1, None),
+            mapping(0, 2, 0, 2, None),
+            mapping(0, 5, 0, 5, None),
+        ];
+        let (composed, contents) = compose(&input_mappings, &input).unwrap();
+        assert_eq!(composed[0].source.as_deref(), Some("/src/input.js"));
+        assert_eq!(composed[0].name.as_deref(), Some("first"));
+        assert_eq!(composed[1].name.as_deref(), Some("first"));
+        assert_eq!(composed[2].name.as_deref(), Some("second"));
+        assert_eq!(composed[2].original_column, Some(1));
+        assert_eq!(composed[3].source, None);
+        assert_eq!(
+            contents,
+            vec![("/src/input.js".into(), Some("original source".into()))]
+        );
+
+        let options = SourceMapOptions {
+            content: Some(Value::String(serde_json::to_string(&input).unwrap())),
+            include_sources: true,
+            ..Default::default()
+        };
+        let (output_map, _, _) = encode(&input_mappings, &options, "minified").unwrap();
+        assert_eq!(output_map["sources"], serde_json::json!(["/src/input.js"]));
+        assert_eq!(
+            output_map["sourcesContent"],
+            serde_json::json!(["original source"])
+        );
+        assert_eq!(output_map["names"], serde_json::json!(["first", "second"]));
+    }
+
+    #[test]
+    fn source_map_section_boundary_does_not_inherit_prior_section_mapping() {
+        let input = serde_json::json!({
+            "version": 3,
+            "sections": [
+                {
+                    "offset": {"line": 0, "column": 0},
+                    "map": {"version": 3, "sources": ["left.js"], "names": [], "mappings": "AAAA"}
+                },
+                {
+                    "offset": {"line": 0, "column": 5},
+                    "map": {"version": 3, "sources": ["right.js"], "names": [], "mappings": ""}
+                }
+            ]
+        });
+        let mappings = [
+            mapping(0, 0, 0, 0, None),
+            mapping(0, 1, 0, 4, None),
+            mapping(0, 2, 0, 5, None),
+            mapping(0, 3, 0, 8, None),
+        ];
+        let (composed, _) = compose(&mappings, &input).unwrap();
+        assert_eq!(composed[0].source.as_deref(), Some("left.js"));
+        assert_eq!(composed[1].source.as_deref(), Some("left.js"));
+        assert_eq!(composed[2].source, None);
+        assert_eq!(composed[3].source, None);
+    }
+}
+
+#[cfg(test)]
+mod invalid_source_map_tests {
+    use super::*;
+
+    #[test]
+    fn source_map_rejects_descending_and_overlapping_index_sections() {
+        let descending = serde_json::json!({
+            "version": 3,
+            "sections": [
+                {"offset": {"line": 1, "column": 0}, "map": {"version": 3, "sources": [], "mappings": ""}},
+                {"offset": {"line": 0, "column": 1}, "map": {"version": 3, "sources": [], "mappings": ""}}
+            ]
+        });
+        assert!(InputMap::parse(&descending)
+            .unwrap_err()
+            .contains("strictly increasing"));
+
+        let overlapping = serde_json::json!({
+            "version": 3,
+            "sections": [
+                {"offset": {"line": 0, "column": 0}, "map": {"version": 3, "sources": ["a.js"], "mappings": "UAAA"}},
+                {"offset": {"line": 0, "column": 9}, "map": {"version": 3, "sources": [], "mappings": ""}}
+            ]
+        });
+        assert!(InputMap::parse(&overlapping)
+            .unwrap_err()
+            .contains("overlap"));
+    }
+
+    #[test]
+    fn source_map_rejects_malformed_offsets_and_url_sections() {
+        let missing_offset = serde_json::json!({
+            "version": 3,
+            "sections": [{"map": {"version": 3, "sources": [], "mappings": ""}}]
+        });
+        assert!(InputMap::parse(&missing_offset)
+            .unwrap_err()
+            .contains("offset"));
+
+        let invalid_offset = serde_json::json!({
+            "version": 3,
+            "sections": [{
+                "offset": {"line": -1, "column": 0},
+                "map": {"version": 3, "sources": [], "mappings": ""}
+            }]
+        });
+        assert!(InputMap::parse(&invalid_offset)
+            .unwrap_err()
+            .contains("non-negative"));
+
+        let url_section = serde_json::json!({
+            "version": 3,
+            "sections": [{"offset": {"line": 0, "column": 0}, "url": "piece.map"}]
+        });
+        assert!(InputMap::parse(&url_section)
+            .unwrap_err()
+            .contains("URL-backed"));
+    }
+
+    #[test]
+    fn source_map_rejects_invalid_vlq_indices_and_generated_order() {
+        let unsorted = serde_json::json!({
+            "version": 3,
+            "sources": ["a.js"],
+            "names": [],
+            "mappings": "CAAA,D"
+        });
+        assert!(InputMap::parse(&unsorted)
+            .unwrap_err()
+            .contains("not ordered by generated column"));
+
+        let invalid_source = serde_json::json!({
+            "version": 3,
+            "sources": ["a.js"],
+            "names": [],
+            "mappings": "ACAA"
+        });
+        assert!(InputMap::parse(&invalid_source)
+            .unwrap_err()
+            .contains("out-of-range source index"));
+
+        let invalid_name = serde_json::json!({
+            "version": 3,
+            "sources": ["a.js"],
+            "names": ["name"],
+            "mappings": "AAAAC"
+        });
+        assert!(InputMap::parse(&invalid_name)
+            .unwrap_err()
+            .contains("out-of-range name index"));
+    }
+
+    #[test]
+    fn source_map_rejects_section_offset_overflow() {
+        let overflow = serde_json::json!({
+            "version": 3,
+            "sections": [{
+                "offset": {"line": 4294967295u64, "column": 0},
+                "map": {
+                    "version": 3,
+                    "sources": ["a.js"],
+                    "names": [],
+                    "mappings": ";AAAA"
+                }
+            }]
+        });
+        assert!(InputMap::parse(&overflow)
+            .unwrap_err()
+            .contains("line offset overflow"));
     }
 }

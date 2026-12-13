@@ -7,7 +7,7 @@ Sources of the probes: terser cloned at tag `v5.51.4` (`bd270d0`) into `oracle/.
 ## Summary
 
 - The core pipeline (parse, compress, mangle, property mangling, print) is ported, with every `format` option except `source_map` and function-valued `comments`.
-- Missing outright: complete source-map parity (mapping-point parity after compression, sectioned input maps), the CLI (`bin/terser`, `lib/cli.js`), multi-file input, `enclose`, `wrap`, `timings`, `format.ast` / `format.code`, writing `nameCache` back, and `DefaultsError` (terser throws on every unknown option key).
+- Missing outright: complete source-map parity (mapping-point parity after compression and URL-backed indexed sections), the CLI (`bin/terser`, `lib/cli.js`), multi-file input, `enclose`, `wrap`, `timings`, `format.ast` / `format.code`, writing `nameCache` back, and `DefaultsError` (terser throws on every unknown option key).
 - Parser: every error case of `test/mocha` matches, and so do the rest of what the differential fuzz of invalid programs reached (see [Invalid input](#invalid-input)). `parse.strict` is implemented; `parse.filename` and `parse.toplevel` are not, and `MinifyError` carries `pos` and `filename` (`"0"`, as for a string input in terser).
 - Printer: the 2 roundtrip bugs no board caught (`[x,y=z=2]=a` for terser's `[x,y=(z=2)]=a`, and a dropped comment before a parenthesised function) are fixed; `tools/repros.sh` `P0a`, `P1a`-`P1c` cover them.
 - `test/mocha` as byte cases: 2508 unique replayable records. The port passes 2488. 4 more are probe artifacts, 1 is multi-file input (unsupported), and the 15 left fail for real (list in [Mocha probe failures](#mocha-probe-failures)). The 29 `sourceMap` records only compared `code`, so their maps are untested.
@@ -106,8 +106,8 @@ Status: **ported** (matches terser on the boards or in the probes), **partial**,
 | Encoder | gen-mapping `toJSON`: key order `version, file, names, sourceRoot, sources, sourcesContent, mappings`; Base64 VLQ; segment order; names and sources in first-use order | partial | Basic v3 maps and stable field order are implemented; full node mapping parity remains open. |
 | `decoded_map` | `toDecodedMap()` (segments as arrays) | ported | Available as `Output.decoded_map` when the top-level option is enabled. |
 | `sourceMap.filename`, `root` | `file`, `sourceRoot` | ported | |
-| `sourceMap.content` | an input map (object, JSON string, or `"inline"`); every mapping goes through `originalPositionFor`; an unmapped position adds a source-less segment; `info.name \|\| name` | partial | Flat v3 maps and inline base64/percent-encoded maps are composed. Sectioned maps are not supported. |
-| `sourceMap.includeSources` | `sourcesContent` from the inputs, or from the input map's `sourcesContent` | partial | Includes direct input content and carries upstream `sourcesContent` through flat-map composition; missing upstream content remains null. |
+| `sourceMap.content` | an input map (object, JSON string, or `"inline"`); every mapping goes through `originalPositionFor`; an unmapped position adds a source-less segment; `info.name \|\| name` | partial | Flat and nested embedded v3 index maps plus inline base64/percent-encoded maps are composed. URL-backed sections are rejected because the synchronous API has no map-fetch input. |
+| `sourceMap.includeSources` | `sourcesContent` from the inputs, or from the input map's `sourcesContent` | partial | Includes direct input content and carries upstream `sourcesContent` through flat or indexed-map composition; missing upstream content remains null. |
 | `sourceMap.url` | appends `\n//# sourceMappingURL=<url>`; `"inline"` appends a base64 data URL of the JSON | ported | |
 | `sourceMap.asObject` | `result.map` is an object, not a string | ported | |
 
