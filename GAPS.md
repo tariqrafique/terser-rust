@@ -7,7 +7,7 @@ Sources of the probes: terser cloned at tag `v5.51.4` (`bd270d0`) into `oracle/.
 ## Summary
 
 - The core pipeline (parse, compress, mangle, property mangling, print) is ported, with every `format` option except `source_map` and function-valued `comments`.
-- Missing outright: source maps (generation, input maps, `includeSources`, `url`, `asObject`, `decoded_map`), the CLI (`bin/terser`, `lib/cli.js`), multi-file input, `enclose`, `wrap`, `timings`, `format.ast` / `format.code`, writing `nameCache` back, and `DefaultsError` (terser throws on every unknown option key).
+- Missing outright: complete source-map parity (mapping-point parity after compression, sectioned input maps), the CLI (`bin/terser`, `lib/cli.js`), multi-file input, `enclose`, `wrap`, `timings`, `format.ast` / `format.code`, writing `nameCache` back, and `DefaultsError` (terser throws on every unknown option key).
 - Parser: every error case of `test/mocha` matches, and so do the rest of what the differential fuzz of invalid programs reached (see [Invalid input](#invalid-input)). `parse.strict` is implemented; `parse.filename` and `parse.toplevel` are not, and `MinifyError` carries `pos` and `filename` (`"0"`, as for a string input in terser).
 - Printer: the 2 roundtrip bugs no board caught (`[x,y=z=2]=a` for terser's `[x,y=(z=2)]=a`, and a dropped comment before a parenthesised function) are fixed; `tools/repros.sh` `P0a`, `P1a`-`P1c` cover them.
 - `test/mocha` as byte cases: 2508 unique replayable records. The port passes 2488. 4 more are probe artifacts, 1 is multi-file input (unsupported), and the 15 left fail for real (list in [Mocha probe failures](#mocha-probe-failures)). The 29 `sourceMap` records only compared `code`, so their maps are untested.
@@ -94,22 +94,22 @@ Status: **ported** (matches terser on the boards or in the probes), **partial**,
 
 ### Source maps
 
-`lib/sourcemap.js` wraps `@jridgewell/source-map` (`SourceMapGenerator` is gen-mapping, `SourceMapConsumer` is trace-mapping). `OutputStream` collects the mappings. None of this exists in the port.
+`lib/sourcemap.js` wraps `@jridgewell/source-map` (`SourceMapGenerator` is gen-mapping, `SourceMapConsumer` is trace-mapping). The port generates source-map v3 maps from printer mapping points and composes flat input maps; exact mapping-point parity and indexed maps remain open.
 
 | Piece | terser | Status | Notes |
 | --- | --- | --- | --- |
-| Mapping points | `add_source_map` per node class (`output.js` 2547-2612): `AST_Array`, `BlockStatement`, `Catch`, `Class`, `Constant`, `Debugger`, `DefinitionsLike`, `Directive`, `Finally`, `Jump`, `Lambda`, `New`, `Object`, `StatementWithBody`, `Symbol`, `Switch`, `SwitchBranch`, `TemplateString`, `TemplateSegment`, `Try` at `start`; getters, setters and methods at `start` with no name; `SymbolMethod` / `SymbolPrivateProperty` at `end`; `ObjectProperty` at `start` named by its key. Some `print` methods call `add_mapping(self.end)` as well (`output.js` 1401, 1408, 2031, 2085, 2096, 2107). | missing | `codegen/src/lib.rs` already tracks `current_col` in UTF-16 units and `might_add_newline` (used by `max_line_len`). |
-| Flush rules | `add_mapping` records the token; the next `print()` pushes `{token, name, line, col}` at the current position; `do_add_mapping` resolves the name (a `name`/`privatename` token's value, or the symbol's name, kept only if `is_basic_identifier_string`); with `max_line_len` the pending mappings move with the inserted newline | missing | |
-| Generated positions | `current_line` (1-based), `current_col` (UTF-16) | missing | |
-| Original positions | token `line`, `col` and `file` | partial | `ast::Tok` has `line`, `col`, `pos` but no `file`. |
+| Mapping points | `add_source_map` per node class (`output.js` 2547-2612), including statements, constants, symbols, arrays, objects and functions; property/method name handling and explicit `self.end` points | partial | The printer records primary node-start points and names, but does not yet mirror every terser node class or end-token mapping. |
+| Flush rules | `add_mapping` records the token; the next `print()` pushes `{token, name, line, col}` at the current position; `do_add_mapping` resolves the name; with `max_line_len` the pending mappings move with the inserted newline | partial | Mapping offsets follow inserted newlines; less-common comment and pending-token interactions still need parity checks. |
+| Generated positions | `current_line` (1-based), `current_col` (UTF-16) | ported | Derived from final generated text, including UTF-16 columns and inserted newlines. |
+| Original positions | token `line`, `col` and `file` | partial | `ast::Tok` has `line`, `col`, `pos` but no `file`; the one-source minify API uses source `"0"`. |
 | Token provenance after compress | every compressor-built node gets `start`/`end` from `make_node(…, orig)` | partial | Risk: output bytes never depended on the tokens of nodes the compressor built, so the port's choices there are unverified. Expect a long tail here once maps are compared on the corpora. |
-| Encoder | gen-mapping `toJSON`: key order `version, file, names, sourceRoot, sources, sourcesContent, mappings`; Base64 VLQ; names and sources in first-use order; `clean()` drops an all-null `sourcesContent` and an undefined `file` / `sourceRoot` | missing | Example: `{"version":3,"names":["x"],"sources":["0"],"mappings":"AAAAA"}` for `minify("x()",{sourceMap:true})`. A string input's source is `"0"`, the array index. |
-| `decoded_map` | `toDecodedMap()` (segments as arrays) | missing | |
-| `sourceMap.filename`, `root` | `file`, `sourceRoot` | missing | |
-| `sourceMap.content` | an input map (object, JSON string, or `"inline"`, read from the last `//# sourceMappingURL=data:application/json…;base64,` comment); every mapping goes through `originalPositionFor`; an unmapped position adds a source-less segment; `info.name \|\| name` | missing | Needs a trace-mapping port, including sectioned (indexed) maps (`sourcemaps.js` "section sourcemaps"). `"inline"` with more than one file throws `inline source map only works with singular input`. A missing inline map prints `console.warn("inline source map not found")`. |
-| `sourceMap.includeSources` | `sourcesContent` from the inputs, or from the input map's `sourcesContent` | missing | |
-| `sourceMap.url` | appends `\n//# sourceMappingURL=<url>`; `"inline"` appends a base64 data URL of the JSON | missing | 8 mocha probe records fail on `code` only because this line is missing. |
-| `sourceMap.asObject` | `result.map` is an object, not a string | missing | |
+| Encoder | gen-mapping `toJSON`: key order `version, file, names, sourceRoot, sources, sourcesContent, mappings`; Base64 VLQ; segment order; names and sources in first-use order | partial | Basic v3 maps and stable field order are implemented; full node mapping parity remains open. |
+| `decoded_map` | `toDecodedMap()` (segments as arrays) | ported | Available as `Output.decoded_map` when the top-level option is enabled. |
+| `sourceMap.filename`, `root` | `file`, `sourceRoot` | ported | |
+| `sourceMap.content` | an input map (object, JSON string, or `"inline"`); every mapping goes through `originalPositionFor`; an unmapped position adds a source-less segment; `info.name \|\| name` | partial | Flat v3 maps and inline base64/percent-encoded maps are composed. Sectioned maps are not supported. |
+| `sourceMap.includeSources` | `sourcesContent` from the inputs, or from the input map's `sourcesContent` | partial | Includes direct input content and carries upstream `sourcesContent` through flat-map composition; missing upstream content remains null. |
+| `sourceMap.url` | appends `\n//# sourceMappingURL=<url>`; `"inline"` appends a base64 data URL of the JSON | ported | |
+| `sourceMap.asObject` | `result.map` is an object, not a string | ported | |
 
 ### CLI (`bin/terser`, `bin/uglifyjs`, `lib/cli.js`)
 

@@ -4,6 +4,7 @@
 //! byte, with terser 5.46.2.
 
 use serde_json::Value;
+mod source_map;
 
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
@@ -66,10 +67,14 @@ impl Options {
     }
 }
 
-/// Successful minify output. Comparison is on the UTF-8 bytes of `code`.
+/// Successful minify output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
     pub code: String,
+    /// Generated source map: a JSON string by default, or an object with `asObject`.
+    pub map: Option<Value>,
+    /// Decoded source-map segments when the top-level `decoded_map` option is enabled.
+    pub decoded_map: Option<Value>,
 }
 
 /// Failure from [`minify`].
@@ -266,11 +271,30 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
         return Err(MinifyError::thrown(name, message));
     }
     let format = codegen::OutputOptions::from_minify(opts.as_value());
+    let source_map_value = opts.as_value().get("sourceMap");
+    let source_map_enabled = source_map::enabled(source_map_value);
+    let source_map_options = source_map::SourceMapOptions::from_value(source_map_value.unwrap_or(&Value::Null));
     // The comments read since the parse began (in the source, in a `global_defs` expression)
     // are all that the tree can hold: the prints need not look for more.
     let (all, some) = ast::comments_noted();
-    let code = codegen::with_comment_counts(all - comments.0, some - comments.1, || minify_print(opts, &resolved, ast, props, annotated, &format))?;
-    Ok(Output { code })
+    let (mut code, mappings) = codegen::with_comment_counts(all - comments.0, some - comments.1, || {
+        minify_print(opts, &resolved, ast, props, annotated, &format, source_map_enabled)
+    })?;
+    let (map, decoded_map) = if source_map_enabled {
+        let (map_object, decoded_object, map_json) =
+            source_map::encode(&mappings, &source_map_options, src).map_err(MinifyError::new)?;
+        if let Some(url) = source_map_options.url.as_deref() {
+            let url = if url == "inline" { source_map::inline_url(&map_json) } else { url.to_owned() };
+            code.push_str("\n//# sourceMappingURL=");
+            code.push_str(&url);
+        }
+        let map = if source_map_options.as_object { map_object } else { Value::String(map_json) };
+        let decoded = opts.as_value().get("decoded_map").is_some_and(truthy).then_some(decoded_object);
+        (Some(map), decoded)
+    } else {
+        (None, None)
+    };
+    Ok(Output { code, map, decoded_map })
 }
 
 /// A `ParseError` as terser throws it: a `JS_Parse_Error`, or the JavaScript error its own code raised.
@@ -299,13 +323,14 @@ fn minify_print(
     props: Option<PropOptions>,
     annotated: Option<std::collections::HashSet<String>>,
     format: &codegen::OutputOptions,
-) -> Result<String, MinifyError> {
-    let code = if mangle_on(opts) {
+    collect_mappings: bool,
+) -> Result<(String, Vec<codegen::Mapping>), MinifyError> {
+    let (code, mappings) = if mangle_on(opts) {
         let mut mopts = mangle_options(resolved);
         mopts.properties = props.is_some();
         // Without property mangling the tree printed is the tree mangled, so the mangler's
         // own print can be the output (`Mangled::code`).
-        let fused = props.is_none().then_some(format);
+        let fused = (props.is_none() && !collect_mappings).then_some(format);
         let mut mangled = ast::prof::time("mangle", || scope::mangle_and_print(&ast, &mopts, fused))
             .map_err(scope_error)?;
         let ast = match &props {
@@ -320,24 +345,34 @@ fn minify_print(
             }
             None => ast,
         };
-        let code = match mangled.code.take() {
+        let printed = match mangled.code.take() {
             Some(code) => {
                 if std::env::var_os("TERSER_CHECK_FREQ").is_some() || cfg!(debug_assertions) {
                     let twice = codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, format);
                     assert!(twice == code, "print: the template with the new names differs from the print with them");
                 }
-                code
+                (code, Vec::new())
             }
-            None => ast::prof::time("print", || codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, format)),
+            None if collect_mappings => ast::prof::time("print", || {
+                codegen::print_mangled_with_mappings(&ast, &mangled.names, &mangled.privates, format)
+            }),
+            None => (
+                ast::prof::time("print", || codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, format)),
+                Vec::new(),
+            ),
         };
         ast::prof::time("drop", || drop((ast, mangled)));
-        code
+        printed
     } else {
-        let code = ast::prof::time("print", || codegen::print_with(&ast, format));
+        let printed = if collect_mappings {
+            ast::prof::time("print", || codegen::print_with_mappings(&ast, format))
+        } else {
+            (ast::prof::time("print", || codegen::print_with(&ast, format)), Vec::new())
+        };
         ast::prof::time("drop", || drop(ast));
-        code
+        printed
     };
-    Ok(code)
+    Ok((code, mappings))
 }
 
 /// terser `minify.js` `set_shorthand`: a top-level flag is copied into each
@@ -555,5 +590,68 @@ mod tests {
     fn default_keeps_a_toplevel_binding() {
         let out = minify("var a = 1;", &Options::default()).unwrap();
         assert_eq!(out.code, "var a=1;");
+        assert_eq!(out.map, None);
+        assert_eq!(out.decoded_map, None);
+    }
+
+    #[test]
+    fn source_map_true_returns_terser_shaped_json() {
+        let opts = Options::new(serde_json::json!({
+            "compress": false,
+            "mangle": false,
+            "sourceMap": true
+        }));
+        let out = minify("x()", &opts).unwrap();
+        assert_eq!(out.code, "x();");
+        assert_eq!(out.map, Some(Value::String(
+            r#"{"version":3,"names":["x"],"sources":["0"],"mappings":"AAAAA"}"#.into()
+        )));
+    }
+
+    #[test]
+    fn source_map_options_include_sources_urls_objects_and_decoded_segments() {
+        let opts = Options::new(serde_json::json!({
+            "compress": false,
+            "mangle": false,
+            "decoded_map": true,
+            "sourceMap": {
+                "filename": "bundle.js",
+                "root": "/src",
+                "includeSources": true,
+                "asObject": true,
+                "url": "bundle.js.map"
+            }
+        }));
+        let out = minify("x()", &opts).unwrap();
+        assert_eq!(out.code, "x();\n//# sourceMappingURL=bundle.js.map");
+        let map = out.map.unwrap();
+        assert_eq!(map["file"], "bundle.js");
+        assert_eq!(map["sourceRoot"], "/src");
+        assert_eq!(map["sourcesContent"], serde_json::json!(["x()"]));
+        assert_eq!(out.decoded_map.unwrap()["mappings"], serde_json::json!([[[0, 0, 0, 0, 0]]]));
+    }
+
+    #[test]
+    fn source_map_content_composes_upstream_positions_and_sources() {
+        let opts = Options::new(serde_json::json!({
+            "compress": false,
+            "mangle": false,
+            "sourceMap": {
+                "asObject": true,
+                "includeSources": true,
+                "content": {
+                    "version": 3,
+                    "sources": ["src/original.js"],
+                    "names": ["upstreamName"],
+                    "mappings": "AAAAA",
+                    "sourcesContent": ["original source"]
+                }
+            }
+        }));
+        let out = minify("x()", &opts).unwrap();
+        let map = out.map.unwrap();
+        assert_eq!(map["sources"], serde_json::json!(["src/original.js"]));
+        assert_eq!(map["names"], serde_json::json!(["upstreamName"]));
+        assert_eq!(map["sourcesContent"], serde_json::json!(["original source"]));
     }
 }

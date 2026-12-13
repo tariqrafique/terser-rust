@@ -79,7 +79,7 @@ Every `compress`, `mangle`, `mangle.properties`, `parse` and `format` option of 
 
 | Option | terser's behaviour | Port today |
 | --- | --- | --- |
-| `sourceMap` (`content`, `includeSources`, `filename`, `root`, `url`, `asObject`), `format.source_map`, `decoded_map` | Generates a source map, optionally composed with an input map | No source maps at all |
+| `sourceMap` (`content`, `includeSources`, `filename`, `root`, `url`, `asObject`), `decoded_map` | Generates source-map v3 mappings, can compose flat input maps and include original source content | Implemented; `format.source_map` and sectioned input maps are not supported |
 | Multi-file input, `parse.toplevel`, `parse.filename` | `minify` takes an array or object of files | One source string |
 | `enclose` | Wraps the output in a function with given arguments | Ignored |
 | `wrap` | Wraps the output as a CommonJS-style module | Ignored |

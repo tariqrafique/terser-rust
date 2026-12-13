@@ -108,6 +108,11 @@ pub fn print_with(root: &N, opts: &OutputOptions) -> String {
     print_impl(root, opts, false)
 }
 
+/// Print with source-map mapping points.
+pub fn print_with_mappings(root: &N, opts: &OutputOptions) -> (String, Vec<Mapping>) {
+    print_names_with_mappings(root, opts, false, None, None)
+}
+
 /// The string terser feeds to character frequency: `print_to_string()` with no
 /// options (a read-only stream), which skips comments and shebangs.
 pub fn print_without_comments(root: &N) -> String {
@@ -120,7 +125,7 @@ pub fn print_fragment(root: &N) -> String {
     if matches!(root.data, Data::Toplevel { .. }) {
         return print_impl(root, &OutputOptions::default(), true);
     }
-    let mut out = Out::new(OutputOptions::default(), true);
+    let mut out = Out::new(OutputOptions::default(), true, false);
     out.print_node(root, false);
     out.get()
 }
@@ -130,8 +135,29 @@ fn print_impl(root: &N, opts: &OutputOptions, readonly: bool) -> String {
 }
 
 fn print_names(root: &N, opts: &OutputOptions, readonly: bool, names: Option<&Names>, privates: Option<&HashMap<String, String>>) -> String {
+    print_names_internal(root, opts, readonly, names, privates, false).0
+}
+
+fn print_names_with_mappings(
+    root: &N,
+    opts: &OutputOptions,
+    readonly: bool,
+    names: Option<&Names>,
+    privates: Option<&HashMap<String, String>>,
+) -> (String, Vec<Mapping>) {
+    print_names_internal(root, opts, readonly, names, privates, true)
+}
+
+fn print_names_internal(
+    root: &N,
+    opts: &OutputOptions,
+    readonly: bool,
+    names: Option<&Names>,
+    privates: Option<&HashMap<String, String>>,
+    collect_mappings: bool,
+) -> (String, Vec<Mapping>) {
     let run = |with_lists: bool| {
-        let mut out = Out::new(opts.clone(), readonly);
+        let mut out = Out::new(opts.clone(), readonly, collect_mappings);
         out.no_comments &= !with_lists;
         out.buf.reserve(source_len(root));
         out.names = names.filter(|n| !n.is_empty());
@@ -140,17 +166,19 @@ fn print_names(root: &N, opts: &OutputOptions, readonly: bool, names: Option<&Na
         if !matches!(root.data, Data::Toplevel { .. }) {
             out.print("");
         }
-        out
+        let code = out.get();
+        let mappings = out.mappings(&code);
+        (out, code, mappings)
     };
-    let mut out = run(false);
+    let (mut out, mut code, mut mappings) = run(false);
     #[cfg(debug_assertions)]
     if out.no_comments && !out.redo {
-        assert!(run(true).buf == out.buf, "print: leaving the comment lists alone changed the output");
+        assert!(run(true).1 == code, "print: leaving the comment lists alone changed the output");
     }
     if out.redo {
-        out = run(true);
+        (out, code, mappings) = run(true);
     }
-    out.get()
+    (code, mappings)
 }
 
 /// Print with mangled names.
@@ -161,6 +189,27 @@ pub fn print_mangled(root: &N, names: &Names, privates: &HashMap<String, String>
 /// [`print_mangled`] with the given format options.
 pub fn print_mangled_with(root: &N, names: &Names, privates: &HashMap<String, String>, opts: &OutputOptions) -> String {
     print_names(root, opts, false, Some(names), Some(privates))
+}
+
+/// [`print_mangled_with`] and the mappings for source-map generation.
+pub fn print_mangled_with_mappings(
+    root: &N,
+    names: &Names,
+    privates: &HashMap<String, String>,
+    opts: &OutputOptions,
+) -> (String, Vec<Mapping>) {
+    print_names_with_mappings(root, opts, false, Some(names), Some(privates))
+}
+
+/// A source-map point in generated and original UTF-16 coordinates (zero-based lines).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mapping {
+    pub generated_line: u32,
+    pub generated_column: u32,
+    pub source: Option<String>,
+    pub original_line: Option<u32>,
+    pub original_column: Option<u32>,
+    pub name: Option<String>,
 }
 
 /// One print that serves both of the name mangler's uses (terser prints twice: the
@@ -217,6 +266,13 @@ fn plain_name(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
 }
 
+fn key_source_name(key: &Key) -> Option<&str> {
+    match key {
+        Key::Static { name, .. } | Key::Private(name) => Some(name),
+        Key::Computed(_) => None,
+    }
+}
+
 /// The text of a name map as `print_name_map` prints it without `beautify`, for unquoted
 /// ASCII names: `foreign as local` (import) or `local as foreign` (export) when they
 /// differ, with the spaces `print` puts between two identifier characters.
@@ -254,7 +310,7 @@ pub fn print_template(root: &N, opts: &OutputOptions, defs: &FxMap<usize, u32>) 
         return None;
     }
     let run = |with_lists: bool| {
-        let mut out = Out::new(opts.clone(), false);
+        let mut out = Out::new(opts.clone(), false, false);
         out.no_comments &= !with_lists;
         out.buf.reserve(source_len(root));
         // At most one event per symbol node.
@@ -316,6 +372,9 @@ impl Template {
 
 struct Out<'a> {
     opts: OutputOptions,
+    collect_mappings: bool,
+    pending_mapping: Option<PendingMapping>,
+    recorded_mappings: Vec<RecordedMapping>,
     names: Option<&'a Names>,
     /// [`print_template`]: each symbol node's definition; the names printed are the
     /// original ones and `events` records where.
@@ -361,10 +420,26 @@ struct Out<'a> {
     stack: Vec<&'a N>,
 }
 
+struct PendingMapping {
+    original_line: u32,
+    original_column: u32,
+    name: Option<String>,
+}
+
+struct RecordedMapping {
+    generated_offset: usize,
+    original_line: u32,
+    original_column: u32,
+    name: Option<String>,
+}
+
 impl<'a> Out<'a> {
-    fn new(opts: OutputOptions, readonly: bool) -> Self {
+    fn new(opts: OutputOptions, readonly: bool, collect_mappings: bool) -> Self {
         Self {
-            track_col: opts.beautify || opts.max_line_len.is_some() || !opts.semicolons,
+            track_col: collect_mappings || opts.beautify || opts.max_line_len.is_some() || !opts.semicolons,
+            collect_mappings,
+            pending_mapping: None,
+            recorded_mappings: Vec::new(),
             no_comments: !readonly && prints_no_comment(&opts),
             redo: false,
             opts,
@@ -460,6 +535,7 @@ impl<'a> Out<'a> {
         if !self.no_comments || self.buf.is_empty() {
             self.prepend_comments(node);
         }
+        self.add_node_mapping(node);
         self.codegen(node);
         if !self.no_comments {
             self.append_comments(node);
@@ -1794,6 +1870,7 @@ impl<'a> Out<'a> {
     /// The tail of `print`: append `s` and make it `last`.
     #[inline]
     fn put(&mut self, s: &str) {
+        self.flush_mapping();
         let start = self.buf.len();
         self.buf.push_str(s);
         self.last = (start, self.buf.len());
@@ -1830,6 +1907,11 @@ impl<'a> Out<'a> {
     /// Insert a newline at `at`, a position recorded between two prints.
     fn insert_newline(&mut self, at: usize) {
         self.buf.insert(at, '\n');
+        for mapping in &mut self.recorded_mappings {
+            if at <= mapping.generated_offset {
+                mapping.generated_offset += 1;
+            }
+        }
         if at <= self.last.0 {
             self.last.0 += 1;
             self.last.1 += 1;
@@ -1850,10 +1932,113 @@ impl<'a> Out<'a> {
     }
 
     fn get(&mut self) -> String {
+        self.flush_mapping();
         if self.might_add_newline > 0 {
             self.ensure_line_len();
         }
         std::mem::take(&mut self.buf)
+    }
+
+    fn add_node_mapping(&mut self, node: &N) {
+        if !self.collect_mappings {
+            return;
+        }
+        let Some(token) = node.start.as_ref() else { return };
+        let (map, name) = match &node.data {
+            Data::Array { .. }
+            | Data::Block { .. }
+            | Data::Catch { .. }
+            | Data::Class { .. }
+            | Data::Directive { .. }
+            | Data::Debugger
+            | Data::Defs { .. }
+            | Data::VarDef { .. }
+            | Data::Finally { .. }
+            | Data::Return { .. }
+            | Data::Throw { .. }
+            | Data::Break { .. }
+            | Data::Continue { .. }
+            | Data::Func { .. }
+            | Data::Object { .. }
+            | Data::Switch { .. }
+            | Data::Case { .. }
+            | Data::Default { .. }
+            | Data::Try { .. }
+            | Data::Do { .. }
+            | Data::While { .. }
+            | Data::For { .. }
+            | Data::ForIn { .. }
+            | Data::ForOf { .. }
+            | Data::With { .. }
+            | Data::If { .. }
+            | Data::Null
+            | Data::True
+            | Data::False
+            | Data::Infinity
+            | Data::Number { .. }
+            | Data::BigInt { .. }
+            | Data::String { .. }
+            | Data::RegExp { .. }
+            | Data::This
+            | Data::Super
+            | Data::NewTarget
+            | Data::Template { .. } => (true, None),
+            Data::Call { is_new: true, .. } => (true, None),
+            Data::Symbol { name, .. } => (true, Some(name.as_str())),
+            Data::Prop { method, key, .. } => {
+                if method.is_some() {
+                    (true, None)
+                } else {
+                    (true, key_source_name(key))
+                }
+            }
+            Data::Field { key, .. } => (true, key_source_name(key)),
+            _ => (false, None),
+        };
+        if !map {
+            return;
+        }
+        let name = name.filter(|name| is_basic_identifier(name)).map(str::to_owned);
+        self.pending_mapping = Some(PendingMapping {
+            original_line: token.line.saturating_sub(1),
+            original_column: token.col,
+            name,
+        });
+    }
+
+    fn flush_mapping(&mut self) {
+        if let Some(mapping) = self.pending_mapping.take() {
+            self.recorded_mappings.push(RecordedMapping {
+                generated_offset: self.buf.len(),
+                original_line: mapping.original_line,
+                original_column: mapping.original_column,
+                name: mapping.name,
+            });
+        }
+    }
+
+    fn mappings(&self, code: &str) -> Vec<Mapping> {
+        self.recorded_mappings
+            .iter()
+            .map(|mapping| {
+                let offset = mapping.generated_offset.min(code.len());
+                let prefix = &code[..offset];
+                let generated_line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+                let generated_column = prefix
+                    .rsplit_once('\n')
+                    .map_or(prefix, |(_, tail)| tail)
+                    .encode_utf16()
+                    .count() as u32;
+                Mapping {
+                    generated_line,
+                    generated_column,
+                    source: Some("0".to_owned()),
+                    original_line: Some(mapping.original_line),
+                    original_column: Some(mapping.original_column),
+                    name: mapping.name.clone(),
+                }
+            })
+            .collect()
     }
 
     fn space(&mut self) {
