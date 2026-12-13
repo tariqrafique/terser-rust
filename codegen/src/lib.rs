@@ -1248,6 +1248,9 @@ impl<'a> Out<'a> {
                         self.print("?");
                     }
                     self.print(".#");
+                    if let Some(token) = node.end.as_ref() {
+                        self.queue_mapping(token, token.source_name.as_deref());
+                    }
                     self.print_name(self.mapped_private(prop));
                 } else {
                     let computed = if is_reserved(prop) {
@@ -1272,7 +1275,7 @@ impl<'a> Out<'a> {
                             self.print(".");
                         }
                         if let Some(token) = node.end.as_ref() {
-                            self.queue_mapping(token, Some(prop));
+                            self.queue_mapping(token, token.source_name.as_deref());
                         }
                         self.print_name(prop);
                     }
@@ -1303,6 +1306,11 @@ impl<'a> Out<'a> {
                     self.space();
                 }
                 self.print_node(expr, false);
+                if matches!(&expr.data, Data::Call { .. } | Data::Func { .. }) {
+                    if let Some(token) = node.start.as_ref() {
+                        self.queue_mapping(token, None);
+                    }
+                }
                 if *is_new && args.is_empty() {
                     return;
                 }
@@ -2242,7 +2250,9 @@ impl<'a> Out<'a> {
             }
             Data::This => self.queue_mapping(token, Some("this")),
             Data::Super => self.queue_mapping(token, Some("super")),
-            Data::Call { is_new: true, .. } => self.queue_mapping(token, None),
+            Data::Call { is_new: true, .. } => {
+                self.queue_mapping(token, token.source_name.as_deref());
+            }
             Data::Array { .. }
             | Data::Block { .. }
             | Data::Catch { .. }
@@ -2276,7 +2286,8 @@ impl<'a> Out<'a> {
             | Data::BigInt { .. }
             | Data::String { .. }
             | Data::RegExp { .. }
-            | Data::Template { .. } => self.queue_mapping(token, None),
+            | Data::Template { .. }
+            | Data::Hole => self.queue_mapping(token, token.source_name.as_deref()),
             _ => {}
         }
     }
@@ -2288,12 +2299,17 @@ impl<'a> Out<'a> {
         let name = name
             .filter(|name| is_basic_identifier(name))
             .map(str::to_owned);
-        self.pending_mapping.push(PendingMapping {
+        let mapping = PendingMapping {
             source: token.file.clone(),
             original_line: token.line.saturating_sub(1),
             original_column: token.col,
             name,
-        });
+        };
+        if let Some(previous) = self.pending_mapping.last_mut() {
+            *previous = mapping;
+        } else {
+            self.pending_mapping.push(mapping);
+        }
     }
 
     fn queue_end_mapping(&mut self, node: &N) {

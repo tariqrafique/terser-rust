@@ -70,6 +70,8 @@ pub struct Tok {
     pub line: u32,
     pub col: u32,
     pub pos: u32,
+    /// Original spelling when this token was an identifier or private identifier.
+    pub source_name: Option<String>,
     pub nlb: bool,
     pub comments_before: Comments,
     /// Identity of this comment list. Terser compares the array by reference.

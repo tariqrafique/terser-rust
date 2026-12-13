@@ -2294,6 +2294,60 @@ mod tests {
     }
 
     #[test]
+    fn source_map_maps_iife_calls_after_the_function_expression() {
+        let source = "\n        (function({d}) {\n            console.log(a = \"foo\", arguments[0].d);\n        })({ d: \"Bar\" });\n    ";
+        let output = minify(
+            source,
+            &Options::new(serde_json::json!({"sourceMap": {"asObject": true}})),
+        )
+        .unwrap();
+        assert_eq!(
+            output.code.as_deref(),
+            Some("!function({d:o}){console.log(a=\"foo\",arguments[0].d)}({d:\"Bar\"});")
+        );
+        let segments = output.decoded_map.unwrap()["mappings"][0]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(
+            segments
+                .iter()
+                .any(|segment| segment == &serde_json::json!([53, 0, 1, 8])),
+            "expected IIFE-call mapping at generated column 53 to source line 1, column 8: {segments:?}"
+        );
+    }
+
+    #[test]
+    fn source_map_preserves_source_token_names_for_computed_arguments_properties() {
+        let source = "\"use strict\";(function(){console.log(arguments[1],arguments[\"1\"],arguments[\"foo\"])})(\"bar\",42);(function(a,b){console.log(arguments[1],arguments[\"1\"],arguments[\"foo\"])})(\"bar\",42);";
+        let out = minify(
+            source,
+            &Options::new(serde_json::json!({
+                "compress": {
+                    "arguments": true,
+                    "evaluate": true,
+                    "keep_fargs": false,
+                    "properties": true,
+                    "reduce_vars": true,
+                    "defaults": false
+                },
+                "mangle": false,
+                "sourceMap": {"asObject": true}
+            })),
+        )
+        .unwrap();
+        let map = out.decoded_map.unwrap();
+        assert!(
+            !map["names"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("foo")),
+            "a computed string property must not become a source-map name: {}",
+            map["names"]
+        );
+    }
+
+    #[test]
     fn source_map_generated_positions_follow_max_line_length_newlines() {
         let source = "const value = 2;\nfunction f(arg){\n  const list=[arg,value];\n  const obj={value:list[0],get(){return this.value}};\n  return obj.get();\n}\nconsole.log(f(3));";
         let out = minify(

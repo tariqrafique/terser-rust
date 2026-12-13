@@ -1152,6 +1152,9 @@ impl<'a> Tokenizer<'a> {
             line: t.line,
             col: t.col,
             pos: t.pos,
+            source_name: matches!(t.ty, TT::Name | TT::PrivateName)
+                .then(|| self.val_of(&t.value).map(str::to_owned))
+                .flatten(),
             nlb: t.nlb,
             comments_before: Self::copy_list(self.list(t.comments_before)),
             comments_id: t.comments_before + 1,
