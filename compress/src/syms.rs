@@ -76,6 +76,7 @@ pub struct SymbolDef {
     pub replaced: Cell<u32>,
     /// terser `SymbolDef.orig.length`. A parameter redeclared in the body is more than one.
     pub orig_count: u32,
+    pub origin: Option<N>,
     /// terser `def.eliminated` and the negative part of `def.replaced`, from
     /// `to_assignments` (`hoist_vars`): each hoisted definition is `eliminated++` and
     /// `replaced--`. A `value_def` collapse does `value_def.replaced--` for each read
@@ -707,6 +708,7 @@ fn moved_def(d: &SymbolDef, scope: usize, fn_scope: usize) -> SymbolDef {
         single_use: d.single_use,
         replaced: d.replaced.clone(),
         orig_count: d.orig_count,
+        origin: d.origin.clone(),
         eliminated: d.eliminated.clone(),
         unreplaced: d.unreplaced.clone(),
         // Counted again from the nodes (`write_nodes`, `decl_nodes`).
@@ -1950,6 +1952,7 @@ fn define(
     init: Option<N>,
     undeclared: bool,
 ) {
+    let before = table.defs.len();
     define_id(
         table,
         scopes,
@@ -1959,7 +1962,10 @@ fn define(
         kind,
         init,
         undeclared,
-    )
+    );
+    if table.defs.len() > before {
+        table.defs[before].origin = Some(node.clone());
+    }
 }
 
 fn define_id(
@@ -2104,6 +2110,7 @@ fn define_id(
         single_use: SingleUse::No,
         replaced: Cell::new(0),
         orig_count: 1,
+        origin: None,
         eliminated: Cell::new(0),
         unreplaced: Cell::new(0),
         write_sites: 0,
@@ -2277,6 +2284,7 @@ impl SymTable {
                     single_use: SingleUse::No,
                     replaced: Cell::new(0),
                     orig_count: 0,
+                    origin: None,
                     eliminated: Cell::new(0),
                     unreplaced: Cell::new(0),
                     write_sites: 0,
@@ -2615,8 +2623,12 @@ fn side_effect(n: &N) -> bool {
 fn drop_list(stmts: &[N], table: &SymTable) -> Vec<N> {
     stmts
         .iter()
-        .map(|s| drop_node(s, table))
-        .filter(|s| !matches!(s.data, Data::Empty))
+        .filter_map(|s| {
+            let next = drop_node(s, table);
+            // Only erase declarations removed here. An existing empty statement
+            // still contributes a line-break opportunity inside a function.
+            (!matches!(next.data, Data::Empty) || matches!(s.data, Data::Empty)).then_some(next)
+        })
         .collect()
 }
 

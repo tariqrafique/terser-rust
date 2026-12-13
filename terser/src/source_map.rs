@@ -1,6 +1,6 @@
 use codegen::Mapping;
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -81,6 +81,8 @@ pub(crate) fn encode(
     };
     let mut sources = Vec::<String>::new();
     let mut names = Vec::<String>::new();
+    let mut name_ids = HashMap::new();
+    let mut source_ids = HashMap::new();
     let mut segments = Vec::<Vec<Vec<i64>>>::new();
     let mut sorted = mappings;
     sorted.sort_by_key(|mapping| (mapping.generated_line, mapping.generated_column));
@@ -96,17 +98,29 @@ pub(crate) fn encode(
             mapping.original_line,
             mapping.original_column,
         ) else {
-            segments[line].push(segment);
+            // A line starts unmapped. Only emit transitions back to unmapped.
+            if segments[line].last().is_some_and(|prev| prev.len() > 1) {
+                segments[line].push(segment);
+            }
             continue;
         };
-        let source_index = intern(&mut sources, source);
+        let source_index = intern(&mut sources, &mut source_ids, source);
         segment.push(source_index as i64);
         segment.push(original_line as i64);
         segment.push(original_column as i64);
         if let Some(name) = mapping.name.as_deref() {
-            segment.push(intern(&mut names, name) as i64);
+            segment.push(intern(&mut names, &mut name_ids, name) as i64);
         }
-        segments[line].push(segment);
+        // The generator coalesces consecutive identical original positions and names.
+        if segments[line]
+            .last()
+            .is_none_or(|prev| prev[1..] != segment[1..])
+        {
+            segments[line].push(segment);
+        }
+    }
+    while segments.last().is_some_and(Vec::is_empty) {
+        segments.pop();
     }
 
     let decoded_lines: Vec<Value> = segments
@@ -137,33 +151,25 @@ pub(crate) fn encode(
         entries.push(("sourceRoot", Value::String(root.clone())));
     }
     entries.push(("sources", json_strings(&sources)));
-    let has_input_contents = sources.iter().any(|source_name| {
-        input_contents
-            .iter()
-            .any(|(name, content)| name == source_name && content.is_some())
-    });
-    if !sources.is_empty()
-        && (has_input_contents || (options.include_sources && input_map.is_none()))
+    let mut content_by_name = HashMap::new();
+    if options.include_sources {
+        content_by_name.extend(source_files.iter().map(|(name, text)| (name, text)));
+    }
+    for (name, content) in &input_contents {
+        if let Some(text) = content.as_ref().filter(|text| !text.is_empty()) {
+            content_by_name.insert(name, text);
+        }
+    }
+    if sources
+        .iter()
+        .any(|name| content_by_name.contains_key(name))
     {
         let contents = sources
             .iter()
-            .map(|source_name| {
-                input_contents
-                    .iter()
-                    .find(|(name, _)| name == source_name)
-                    .and_then(|(_, content)| content.clone())
-                    .or_else(|| {
-                        if input_map.is_none() && options.include_sources {
-                            source_files
-                                .iter()
-                                .find(|(name, _)| name == source_name)
-                                .map(|(_, content)| content.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .map(Value::String)
-                    .unwrap_or(Value::Null)
+            .map(|name| {
+                content_by_name
+                    .get(name)
+                    .map_or(Value::Null, |text| Value::String((*text).clone()))
             })
             .collect();
         entries.push(("sourcesContent", Value::Array(contents)));
@@ -234,6 +240,7 @@ struct OriginalPosition {
 }
 
 impl InputMap {
+    #[cfg(test)]
     fn parse(value: &Value) -> Result<Self, String> {
         Self::parse_with_resolver(value, None)
     }
@@ -307,11 +314,11 @@ impl InputMap {
                 })
                 .collect::<Result<Vec<_>, _>>()?,
         };
-        let mapping_text = object
-            .get("mappings")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "sourceMap.content is missing its mappings string".to_owned())?;
-        let lines = decode_mappings(mapping_text)?;
+        let lines = match object.get("mappings") {
+            Some(Value::String(text)) => decode_mappings(text)?,
+            Some(Value::Array(lines)) => parse_decoded(lines)?,
+            _ => return Err("sourceMap.content is missing its mappings string or array".into()),
+        };
         for line in &lines {
             for segment in line {
                 if segment.source.is_some_and(|index| index >= sources.len()) {
@@ -416,10 +423,11 @@ impl InputMap {
                 lines,
             } => {
                 let line = lines.get(position.line as usize)?;
-                let segment = line
-                    .iter()
-                    .rev()
-                    .find(|segment| segment.generated_column <= position.column)?;
+                let index = line.partition_point(|s| s.generated_column < position.column);
+                let segment = match line.get(index) {
+                    Some(found) if found.generated_column == position.column => found,
+                    _ => line.get(index.checked_sub(1)?)?,
+                };
                 let source = sources.get(segment.source?)?;
                 Some(OriginalPosition {
                     source: source.url.clone()?,
@@ -575,15 +583,44 @@ fn required_u32(object: &Map<String, Value>, key: &str, description: &str) -> Re
 }
 
 fn resolve_source(root: &str, source: &str) -> String {
-    if root.is_empty() || source.starts_with('/') || source.contains("://") {
+    // trace-mapping prefixes sourceRoot before resolving dot segments.
+    let joined = if root.is_empty() {
         source.to_owned()
     } else {
-        format!(
-            "{}/{}",
-            root.trim_end_matches('/'),
-            source.trim_start_matches('/')
-        )
+        format!("{root}/{source}")
+    };
+    let (path, suffix) = joined.split_at(joined.find(['?', '#']).unwrap_or(joined.len()));
+    let authority = path
+        .find("://")
+        .map(|i| i + 3)
+        .or_else(|| path.starts_with("//").then_some(2));
+    let (prefix, path) = match authority {
+        Some(i) => path.split_at(path[i..].find('/').map_or(path.len(), |j| i + j)),
+        None => ("", path),
+    };
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|p| *p != "..") => {
+                parts.pop();
+            }
+            ".." if path.starts_with('/') => {}
+            _ => parts.push(part),
+        }
     }
+    let mut result = prefix.to_owned();
+    if path.starts_with('/') {
+        result.push('/');
+    } else if path.starts_with("./") && !parts.is_empty() && parts[0] != ".." {
+        result.push_str("./");
+    }
+    result.push_str(&parts.join("/"));
+    if path.ends_with('/') && !parts.is_empty() {
+        result.push('/');
+    }
+    result.push_str(suffix);
+    result
 }
 
 fn add_offset(position: Position, offset: Position) -> Result<Position, String> {
@@ -611,6 +648,49 @@ fn unmapped(mapping: &Mapping) -> Mapping {
         original_column: None,
         name: None,
     }
+}
+
+// Accept decoded_map as input without requiring a VLQ round trip.
+fn parse_decoded(lines: &[Value]) -> Result<Vec<Vec<InputSegment>>, String> {
+    let invalid = || "sourceMap.content has an invalid decoded mapping".to_owned();
+    lines
+        .iter()
+        .map(|line| {
+            let mut previous = 0;
+            line.as_array()
+                .ok_or_else(invalid)?
+                .iter()
+                .map(|segment| {
+                    let fields = segment.as_array().ok_or_else(invalid)?;
+                    if !matches!(fields.len(), 1 | 4 | 5) {
+                        return Err(invalid());
+                    }
+                    let get = |index: usize| {
+                        fields
+                            .get(index)
+                            .map(|v| {
+                                v.as_u64()
+                                    .and_then(|n| u32::try_from(n).ok())
+                                    .ok_or_else(invalid)
+                            })
+                            .transpose()
+                    };
+                    let column = get(0)?.ok_or_else(invalid)?;
+                    if column < previous {
+                        return Err(invalid());
+                    }
+                    previous = column;
+                    Ok(InputSegment {
+                        generated_column: column,
+                        source: get(1)?.map(|v| v as usize),
+                        original_line: get(2)?,
+                        original_column: get(3)?,
+                        name: get(4)?.map(|v| v as usize),
+                    })
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn decode_mappings(input: &str) -> Result<Vec<Vec<InputSegment>>, String> {
@@ -741,14 +821,17 @@ fn base64_value(byte: u8) -> Option<u8> {
 }
 
 fn inline_input_map(source: &str) -> Result<Option<Value>, String> {
-    let Some(start) = source.rfind("sourceMappingURL=data:application/json") else {
+    let source = source.trim_end();
+    let Some((prefix, url)) = source.rsplit_once("//# sourceMappingURL=") else {
         return Ok(None);
     };
-    let source_url = &source[start + "sourceMappingURL=".len()..];
-    let end = source_url
-        .find(|ch: char| ch.is_whitespace() || ch == '*' || ch == '"' || ch == '\'')
-        .unwrap_or(source_url.len());
-    let url = &source_url[..end];
+    if prefix.ends_with('.')
+        || !url.starts_with("data:application/json")
+        || url.contains(char::is_whitespace)
+        || url.contains(['"', '\'', '`'])
+    {
+        return Ok(None);
+    }
     let Some((metadata, data)) = url.split_once(',') else {
         return Err("invalid inline source map data URL".into());
     };
@@ -822,13 +905,15 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-fn intern(values: &mut Vec<String>, value: &str) -> usize {
-    if let Some(index) = values.iter().position(|existing| existing == value) {
-        index
-    } else {
+fn intern<'a>(
+    values: &mut Vec<String>,
+    ids: &mut HashMap<&'a str, usize>,
+    value: &'a str,
+) -> usize {
+    *ids.entry(value).or_insert_with(|| {
         values.push(value.to_owned());
         values.len() - 1
-    }
+    })
 }
 
 fn json_strings(values: &[String]) -> Value {

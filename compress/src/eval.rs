@@ -200,6 +200,16 @@ fn opt_table(n: &N, cx: &Cx) -> Option<N> {
     }
     // terser calls `evaluate` from inside each optimizer. This port still does
     // it once, before the type body, which is the order the landed passes use.
+    if let Data::Binary { op, left, right } = &n.data {
+        if op == "+"
+            && matches!(left.data, Data::String { .. })
+            && matches!(right.data, Data::String { .. })
+        {
+            if let Some(operand) = drop_empty_string(n) {
+                return Some(operand);
+            }
+        }
+    }
     if cx.opts.evaluate {
         if let Some(rewritten) = fold_value(n, cx) {
             return Some(rewritten);
@@ -999,20 +1009,27 @@ fn fold_computed(n: &N, cx: &Cx) -> Option<N> {
             generator,
             async_,
         } => {
-            let key = lift_key(key, cx)?;
-            // keep: `lift_key` sets `self.key` (index.js 4009-4018).
-            Some(edit(
+            let lifted = lift_key(key, cx)?;
+            // A computed key becomes a symbol whose end token belongs to
+            // the optimized expression, not the original bracketed syntax.
+            let mut prop = edit(
                 n,
                 Data::Prop {
                     method: *method,
-                    key,
+                    key: lifted,
                     value: Rc::clone(value),
                     static_: *static_,
                     private: *private,
                     generator: *generator,
                     async_: *async_,
                 },
-            ))
+            );
+            if let (Some(_), Key::Computed(expr)) = (method, key) {
+                if let Some(token) = Rc::get_mut(&mut prop).and_then(|p| p.start.as_mut()) {
+                    Rc::make_mut(token).method_key = expr.end.clone();
+                }
+            }
+            Some(prop)
         }
         Data::Field {
             key,
@@ -1488,26 +1505,26 @@ enum ExitKind {
 
 struct ExitPair {
     kind: ExitKind,
-    value: Option<N>,
+    value: N,
 }
 
 fn as_exit(n: &N) -> Option<ExitPair> {
     match &n.data {
         Data::Return { value } => Some(ExitPair {
             kind: ExitKind::Return,
-            value: value.clone(),
+            value: value.clone().unwrap_or_else(|| void0(n)),
         }),
         Data::Throw { value } => Some(ExitPair {
             kind: ExitKind::Throw,
-            value: Some(Rc::clone(value)),
+            value: Rc::clone(value),
         }),
         _ => None,
     }
 }
 
 fn exit_conditional(span: &N, cond: &N, left: ExitPair, right: ExitPair, cx: &Cx) -> N {
-    let cons = left.value.unwrap_or_else(|| void0(span));
-    let alt = right.value.unwrap_or_else(|| void0(span));
+    let cons = left.value;
+    let alt = right.value;
     let value = fold(
         &atom(
             span,
@@ -2602,9 +2619,9 @@ fn reassociate(n: &N, cx: &Cx) -> Option<N> {
         if constant(&right) && same_op(&left) {
             let (ll, lr) = parts(&left);
             if constant(&ll) {
-                cur = binary(&cur, op, binary(&left, op, ll, right), lr);
+                cur = binary(&cur, op, binary(&ll, op, ll.clone(), right), lr);
             } else if constant(&lr) {
-                cur = binary(&cur, op, binary(&left, op, lr, right), ll);
+                cur = binary(&cur, op, binary(&lr, op, lr.clone(), right), ll);
             }
         }
     }
@@ -3008,7 +3025,7 @@ fn fold_compare(n: &N, cx: &Cx) -> Option<N> {
                 right_n = atom(n, Data::Null);
                 took = true;
             } else if cx.opts.typeofs {
-                if let Some((left, right, op)) = fold_typeof(&left_n, &right_n, &op_s, n, cx) {
+                if let Some((left, right, op)) = fold_typeof(&left_n, &right_n, &op_s, cx) {
                     left_n = left;
                     right_n = right;
                     op_s = op;
@@ -3087,7 +3104,7 @@ fn fold_nullish(span: &N, op: &str, left: &N, right: &N, cx: &Cx) -> Option<N> {
     })
 }
 
-fn fold_typeof(left: &N, right: &N, op: &str, span: &N, cx: &Cx) -> Option<(N, N, String)> {
+fn fold_typeof(left: &N, right: &N, op: &str, cx: &Cx) -> Option<(N, N, String)> {
     let strict = if op.len() == 2 {
         format!("{op}=")
     } else {
@@ -3102,7 +3119,7 @@ fn fold_typeof(left: &N, right: &N, op: &str, span: &N, cx: &Cx) -> Option<(N, N
             } = &right.data
             {
                 if top == "typeof" && typeof_target_ok(expr, cx) {
-                    return Some((void0(span), Rc::clone(expr), strict));
+                    return Some((void0(left), Rc::clone(expr), strict));
                 }
             }
         }
@@ -3116,7 +3133,7 @@ fn fold_typeof(left: &N, right: &N, op: &str, span: &N, cx: &Cx) -> Option<(N, N
         if top == "typeof" {
             if let Data::String { value, .. } = &right.data {
                 if value == "undefined" && typeof_target_ok(expr, cx) {
-                    return Some((Rc::clone(expr), void0(span), strict));
+                    return Some((Rc::clone(expr), void0(right), strict));
                 }
             }
         }

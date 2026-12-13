@@ -725,10 +725,9 @@ fn group_equivalent(arms: &mut Vec<Arm>, marker: Option<u32>, cx: &Cx) {
             let eq_last = last && bodies_eq(&arms[j].body, &arms[i].body, &arms[j].span, true);
             if eq || eq_last {
                 if !eq && eq_last {
-                    let span = Rc::clone(&arms[j].span);
                     arms[j]
                         .body
-                        .push(eval::atom(&span, Data::Break { label: None }));
+                        .push(ast::Node::new(Data::Break { label: None }));
                 }
                 let mut x = j;
                 let mut fall = 0usize;

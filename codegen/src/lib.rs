@@ -100,7 +100,9 @@ fn prints_no_comment(opts: &OutputOptions) -> bool {
     match &opts.comments {
         Comments::None => true,
         Comments::Some => some == 0,
-        Comments::All | Comments::Regex(_) | Comments::Callback(_) => all == 0,
+        Comments::All | Comments::Regex(_) | Comments::Callback(_) | Comments::NodeCallback(_) => {
+            all == 0
+        }
     }
 }
 
@@ -182,7 +184,7 @@ fn print_names_internal(
         let mappings = out.mappings(&code);
         (out, code, mappings)
     };
-    let (mut out, mut code, mut mappings) = run(false);
+    let (out, mut code, mut mappings) = run(false);
     #[cfg(debug_assertions)]
     if out.no_comments && !out.redo {
         assert!(
@@ -191,7 +193,7 @@ fn print_names_internal(
         );
     }
     if out.redo {
-        (out, code, mappings) = run(true);
+        (_, code, mappings) = run(true);
     }
     (code, mappings)
 }
@@ -298,7 +300,10 @@ fn plain_name(s: &str) -> bool {
 fn key_source_name(key: &Key) -> Option<&str> {
     match key {
         Key::Static { name, .. } | Key::Private(name) => Some(name),
-        Key::Computed(_) => None,
+        Key::Computed(expr) => match &expr.data {
+            Data::Symbol { name, .. } => Some(name),
+            _ => None,
+        },
     }
 }
 
@@ -629,6 +634,7 @@ impl<'a> Out<'a> {
                     units,
                 } = &body.data
                 {
+                    self.add_node_mapping(body);
                     self.print_js(value, units.as_deref(), Some(*quote), escape);
                 } else {
                     self.print_node(body, false);
@@ -1263,6 +1269,9 @@ impl<'a> Out<'a> {
                     }
                     if computed {
                         self.print("[");
+                        if let Some(token) = node.end.as_ref() {
+                            self.queue_mapping(token, token.source_name.as_deref());
+                        }
                         self.print_string(prop, None, false);
                         self.print("]");
                     } else {
@@ -1306,13 +1315,13 @@ impl<'a> Out<'a> {
                     self.space();
                 }
                 self.print_node(expr, false);
-                if matches!(&expr.data, Data::Call { .. } | Data::Func { .. }) {
-                    if let Some(token) = node.start.as_ref() {
-                        self.queue_mapping(token, None);
-                    }
-                }
                 if *is_new && args.is_empty() {
                     return;
+                }
+                if matches!(&expr.data, Data::Call { .. } | Data::Func { .. }) {
+                    if let Some(token) = node.start.as_ref() {
+                        self.queue_mapping(token, token.source_name.as_deref());
+                    }
                 }
                 if *optional {
                     self.print("?.");
@@ -1649,9 +1658,9 @@ impl<'a> Out<'a> {
                     self.print("]");
                 }
             }
-            if let Some(token) = node.start.as_ref() {
-                if matches!(key, Key::Static { quote: None, .. } | Key::Private(_)) {
-                    self.queue_mapping(token, key_source_name(key));
+            if !matches!(key, Key::Computed(_)) {
+                if let Some(token) = node.start.as_ref().and_then(|t| t.method_key.as_ref()) {
+                    self.queue_mapping(token, token.source_name.as_deref());
                 }
             }
             if let Data::Func { .. } = &value.data {
@@ -2194,10 +2203,11 @@ impl<'a> Out<'a> {
     /// Insert a newline at `at`, a position recorded between two prints.
     fn insert_newline(&mut self, at: usize) {
         self.buf.insert(at, '\n');
-        for mapping in &mut self.recorded_mappings {
-            if at <= mapping.generated_offset {
-                mapping.generated_offset += 1;
+        for mapping in self.recorded_mappings.iter_mut().rev() {
+            if mapping.generated_offset < at {
+                break;
             }
+            mapping.generated_offset += 1;
         }
         if at <= self.last.0 {
             self.last.0 += 1;
@@ -2236,17 +2246,29 @@ impl<'a> Out<'a> {
             return;
         };
         match &node.data {
-            Data::Symbol { name, kind, .. } => {
+            Data::Block { .. }
+                if matches!(self.parent(0).map(|p| &p.data), Some(Data::Try { .. })) => {}
+            Data::Symbol { kind, .. } => {
                 let token = if matches!(kind, SymKind::Method | SymKind::Private) {
                     node.end.as_ref().unwrap_or(token)
                 } else {
                     token
                 };
-                self.queue_mapping(token, Some(name));
+                self.queue_mapping(token, token.source_name.as_deref());
             }
             Data::Prop { method, key, .. } => {
-                let name = key_source_name(key);
+                let name = token
+                    .source_name
+                    .as_deref()
+                    .or_else(|| key_source_name(key));
                 self.queue_mapping(token, if method.is_none() { name } else { None });
+            }
+            Data::Field { key, .. } => {
+                let name = token
+                    .source_name
+                    .as_deref()
+                    .or_else(|| key_source_name(key));
+                self.queue_mapping(token, name);
             }
             Data::This => self.queue_mapping(token, Some("this")),
             Data::Super => self.queue_mapping(token, Some("super")),
@@ -2293,7 +2315,7 @@ impl<'a> Out<'a> {
     }
 
     fn queue_mapping(&mut self, token: &Tok, name: Option<&str>) {
-        if token.file.is_empty() {
+        if !self.collect_mappings || token.file.is_empty() || token.omit_mapping {
             return;
         }
         let name = name
@@ -2331,17 +2353,20 @@ impl<'a> Out<'a> {
     }
 
     fn mappings(&self, code: &str) -> Vec<Mapping> {
+        let (mut start, mut generated_line, mut generated_column) = (0, 0, 0);
         self.recorded_mappings
             .iter()
             .map(|mapping| {
                 let offset = mapping.generated_offset.min(code.len());
-                let prefix = &code[..offset];
-                let generated_line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
-                let generated_column = prefix
-                    .rsplit_once('\n')
-                    .map_or(prefix, |(_, tail)| tail)
-                    .encode_utf16()
-                    .count() as u32;
+                for ch in code[start..offset].chars() {
+                    if ch == '\n' {
+                        generated_line += 1;
+                        generated_column = 0;
+                    } else {
+                        generated_column += ch.len_utf16() as u32;
+                    }
+                }
+                start = offset;
                 Mapping {
                     generated_line,
                     generated_column,
@@ -2511,7 +2536,7 @@ impl<'a> Out<'a> {
     }
 
     /// `comment_filter`, with the `preserve_annotations` wrapper.
-    fn comment_filter(&self, c: &Comment) -> bool {
+    fn comment_filter(&self, node: &N, c: &Comment) -> bool {
         if self.opts.preserve_annotations && has_annotation(&c.value) {
             return true;
         }
@@ -2520,6 +2545,7 @@ impl<'a> Out<'a> {
             Comments::Some => ast::is_some_comment(c.ty, &c.value),
             Comments::All => true,
             Comments::Regex(re) => c.ty != "comment5" && re.find(&c.value).is_some(),
+            Comments::NodeCallback(callback) => c.ty != "comment5" && callback(node, c),
             Comments::Callback(callback) => c.ty != "comment5" && callback(c),
         }
     }
@@ -2592,7 +2618,7 @@ impl<'a> Out<'a> {
                 self.print(&preamble_text(&preamble));
             }
         }
-        comments.retain(|c| self.comment_filter(c) && !self.printed_comments.contains(&c.id));
+        comments.retain(|c| self.comment_filter(node, c) && !self.printed_comments.contains(&c.id));
         if comments.is_empty() {
             return;
         }
@@ -2642,7 +2668,7 @@ impl<'a> Out<'a> {
                 .comments_before
                 .iter()
                 .chain(t.comments_after.iter())
-                .any(|c| self.comment_filter(c));
+                .any(|c| self.comment_filter(node, c));
             assert!(
                 !kept,
                 "with_comment_counts: a token holds a comment that the print keeps"
@@ -2691,7 +2717,7 @@ impl<'a> Out<'a> {
         let insert = self.buf.len();
         let kept: Vec<_> = comments
             .iter()
-            .filter(|c| self.comment_filter(c))
+            .filter(|c| self.comment_filter(node, c))
             .cloned()
             .collect();
         for (i, c) in kept.iter().enumerate() {

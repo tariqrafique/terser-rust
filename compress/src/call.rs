@@ -508,7 +508,7 @@ fn inline_into_call(
                         if sym_str(&params[0]) == Some(ret.as_str()) {
                             let replacement = match args.first() {
                                 Some(arg) => polish(Rc::clone(arg), cx),
-                                None => void0(n),
+                                None => void0(&Node::new(Data::Empty)),
                             };
                             crate::trace::set_how("identity");
                             if is_prop_access(&replacement) && cx.parent_calls(n) {

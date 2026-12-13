@@ -20,8 +20,7 @@ pub struct ParseError {
     pub pos: u32,
 }
 
-/// terser `parse(text, options)` options that the port reads. `expression`,
-/// `toplevel` and `spidermonkey` are not ported.
+/// Parser settings shared by program and expression entry points.
 #[derive(Clone, Debug)]
 pub struct ParseOptions {
     pub bare_returns: bool,
@@ -115,7 +114,12 @@ pub fn parse_with(src: &str, opts: &ParseOptions) -> Result<N, ParseError> {
 /// terser `parse(src, { expression: true })`: one expression (commas allowed); what
 /// follows it is not read.
 pub fn parse_expression(src: &str) -> Result<N, ParseError> {
-    let mut p = Parser::new(src, &ParseOptions::default());
+    parse_expression_with(src, &ParseOptions::default())
+}
+
+/// Parse one expression with the same input settings and source key as a program.
+pub fn parse_expression_with(src: &str, opts: &ParseOptions) -> Result<N, ParseError> {
+    let mut p = Parser::new(src, opts);
     p.bump()?;
     let expr = p.expression(true, false)?;
     Ok(p.finish(expr))
@@ -220,7 +224,10 @@ impl<'a> Parser<'a> {
                 src,
                 opts.html5_comments,
                 opts.shebang,
-                opts.source_file.as_deref().unwrap_or("0"),
+                opts.source_file
+                    .as_deref()
+                    .or(opts.filename.as_deref())
+                    .unwrap_or("0"),
             ),
             module: opts.module,
             bare_returns: opts.bare_returns,
@@ -473,7 +480,27 @@ impl<'a> Parser<'a> {
             return Ok(node);
         }
         let end = self.prev.unwrap_or(start);
-        Ok(self.restamp(node, start, end))
+        let mut node = self.restamp(node, start, end);
+        // The inner statement parser is called directly for do/while/with bodies.
+        // Keep the token for diagnostics and comments, but omit its mapping.
+        if unwrapped
+            && matches!(
+                node.data,
+                Data::Do { .. }
+                    | Data::While { .. }
+                    | Data::Break { .. }
+                    | Data::Continue { .. }
+                    | Data::If { .. }
+                    | Data::Throw { .. }
+                    | Data::Return { .. }
+                    | Data::Debugger
+            )
+        {
+            if let Some(token) = Rc::get_mut(&mut node).and_then(|node| node.start.as_mut()) {
+                Rc::make_mut(token).omit_mapping = true;
+            }
+        }
+        Ok(node)
     }
 
     fn stamp_start(&mut self, node: N, start: usize) -> N {
@@ -3102,6 +3129,10 @@ impl<'a> Parser<'a> {
         if accessor.is_some() || self.is(TT::Punc, Some("(")) {
             let method = accessor.or(Some(MethodKind::Method));
             let key_tok = self.token;
+            let property_token = match &name {
+                PName::Computed(_) => None,
+                _ => Some(self.tz.tok_rc(self.prev.unwrap_or(start))),
+            };
             let key = self.symbol_key(name, is_private)?;
             let (mut generator, async_) = if accessor.is_some() {
                 (false, false)
@@ -3137,7 +3168,7 @@ impl<'a> Parser<'a> {
                 key_tok,
                 self.prev.unwrap_or(key_tok),
             );
-            let node = self.mk(
+            let mut node = self.mk(
                 Data::Prop {
                     method,
                     key,
@@ -3150,6 +3181,9 @@ impl<'a> Parser<'a> {
                 start,
                 self.prev.unwrap_or(start),
             );
+            if let Some(token) = Rc::get_mut(&mut node).and_then(|prop| prop.start.as_mut()) {
+                Rc::make_mut(token).method_key = property_token;
+            }
             self.annotate(&node, node.start.as_deref());
             return Ok((Some(node), PName::Star));
         }
@@ -3700,7 +3734,7 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            let start = self.prev.unwrap_or(self.token);
+            let start = self.token;
             let star = self.mk(
                 Data::Symbol {
                     name: "*".into(),

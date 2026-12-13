@@ -1153,15 +1153,10 @@ fn safe_to_read(tw: &mut Tw, id: usize) -> bool {
         if d.funarg || d.name == "arguments" {
             return false;
         }
-        let zero = Node::new(Data::Number {
-            value: 0.0,
-            raw: "0".into(),
+        d.fixed = Some(match &d.origin {
+            Some(origin) => void0(origin),
+            None => void0(&Node::new(Data::Empty)),
         });
-        d.fixed = Some(Node::new(Data::Unary {
-            op: "void".into(),
-            expr: zero,
-            prefix: true,
-        }));
         d.fixed_null = false;
     }
     true
@@ -2175,7 +2170,7 @@ fn bind_iife_params(tw: &mut Tw, func: &N) {
             tw.table.defs[id].fixed = None;
             continue;
         }
-        let value = call_args.get(i).cloned().unwrap_or_else(|| void0(func));
+        let value = call_args.get(i).cloned().unwrap_or_else(|| void0(&parent));
         tw.undef.remove(&id);
         tw.table.defs[id].fixed_null = false;
         tw.table.defs[id].fixed = Some(value);

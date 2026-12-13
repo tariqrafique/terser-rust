@@ -55,16 +55,14 @@ for (const fixture of sourceCases) {
         opts: { sourceMap },
     });
 }
-for (let index = 0; index < sourceCases.length; index += 4) {
-    const fixture = sourceCases[index];
+for (const fixture of sourceCases) {
     cases.push({
         id: `${fixture.id}:uncompressed`,
         src: fixture.src,
         opts: { compress: false, mangle: false, sourceMap },
     });
 }
-for (let index = 0; index < sourceCases.length; index += 10) {
-    const fixture = sourceCases[index];
+for (const fixture of sourceCases) {
     cases.push({
         id: `${fixture.id}:max-line`,
         src: fixture.src,
@@ -134,7 +132,7 @@ cases.push(
 );
 
 const staged = [];
-const oracleSkipped = [];
+let oracleErrors = 0;
 for (const testCase of cases) {
     try {
         const input = testCase.files
@@ -142,8 +140,7 @@ for (const testCase of cases) {
             : testCase.array || testCase.src;
         const oracle = await terserMinify(input, testCase.opts);
         if (!oracle?.map) {
-            oracleSkipped.push({ id: testCase.id, error: "Terser returned no source map" });
-            continue;
+            throw new Error("Terser returned no source map");
         }
         staged.push({
             ...testCase,
@@ -154,10 +151,10 @@ for (const testCase of cases) {
             },
         });
     } catch (error) {
-        oracleSkipped.push({
-            id: testCase.id,
-            error: `${error?.name || "Error"}: ${error?.message || String(error)}`,
-        });
+        if (error.name !== "SyntaxError") throw error;
+        oracleErrors++;
+        const { name, message, line, col, pos, filename } = error;
+        staged.push({ ...testCase, expected: { error: { name, message, line, col, pos, filename } } });
     }
     if (staged.length >= limit) break;
 }
@@ -220,7 +217,11 @@ function mappingDelta(expected, actual) {
 for (let index = 0; index < staged.length; index++) {
     const { id, expected } = staged[index];
     const actual = results[index];
-    if (!actual.ok) {
+    if (expected.error) {
+        if (actual.ok || Object.entries(expected.error).some(([key, value]) => actual[key] !== value)) {
+            differences.push({ id, kind: "error", expected: expected.error, actual });
+        }
+    } else if (!actual.ok) {
         differences.push({ id, kind: "rust-error", detail: `${actual.name}: ${actual.message}` });
     } else if (actual.code !== expected.code) {
         differences.push({ id, kind: "code", expected: expected.code, actual: actual.code });
@@ -265,8 +266,7 @@ const mapDeltaCounts = differences
 console.log(JSON.stringify({
     source_cases: sourceCases.length,
     compared: staged.length,
-    oracle_skipped: oracleSkipped.length,
-    oracle_skip_samples: oracleSkipped.slice(0, 10),
+    oracle_errors: oracleErrors,
     differences: differences.length,
     by_kind: Object.fromEntries(Object.entries(counts).map(([kind, items]) => [kind, items.length])),
     by_profile: profiles,

@@ -961,7 +961,7 @@ pub struct Tokenizer<'a> {
     epoch: u32,
     /// Snapshots that [`Tokenizer::tok_rc`] replaced, with their token.
     stale: Vec<(Rc<Tok>, usize)>,
-    next_comment_id: u32,
+    list_ids: Vec<u32>,
     html5_comments: bool,
     shebang: bool,
 }
@@ -1042,7 +1042,7 @@ impl<'a> Tokenizer<'a> {
             pos_blocks: vec![0; (n >> POS_SHIFT) + 2],
             epoch: 1,
             stale: Vec::new(),
-            next_comment_id: 1,
+            list_ids: Vec::new(),
             html5_comments,
             shebang,
         };
@@ -1129,6 +1129,7 @@ impl<'a> Tokenizer<'a> {
         if *slot == 0 {
             self.comment_lists.push(Vec::new());
             self.list_epoch.push(0);
+            self.list_ids.push(ast::next_comment_id());
             *slot = self.comment_lists.len() as u32;
         }
         self.list_epoch[*slot as usize - 1] = self.epoch;
@@ -1144,6 +1145,13 @@ impl<'a> Tokenizer<'a> {
         }
     }
 
+    fn list_id(&self, list: u32) -> u32 {
+        match self.list_slot[list as usize] {
+            0 => 0,
+            slot => self.list_ids[slot as usize - 1],
+        }
+    }
+
     /// The token as an `ast::Tok`, with its comments as they are now.
     pub fn materialize(&self, idx: usize) -> Tok {
         let t = &self.tokens[idx];
@@ -1152,14 +1160,16 @@ impl<'a> Tokenizer<'a> {
             line: t.line,
             col: t.col,
             pos: t.pos,
+            method_key: None,
+            omit_mapping: false,
             source_name: matches!(t.ty, TT::Name | TT::PrivateName)
                 .then(|| self.val_of(&t.value).map(str::to_owned))
                 .flatten(),
             nlb: t.nlb,
             comments_before: Self::copy_list(self.list(t.comments_before)),
-            comments_id: t.comments_before + 1,
+            comments_id: self.list_id(t.comments_before),
             comments_after: Self::copy_list(self.list(t.comments_after)),
-            comments_after_id: t.comments_after + 1,
+            comments_after_id: self.list_id(t.comments_after),
         }
     }
 
@@ -1183,14 +1193,14 @@ impl<'a> Tokenizer<'a> {
             && self.list_slot[t.comments_after as usize] == 0
         {
             return snap.nlb == t.nlb
-                && snap.comments_id == t.comments_before + 1
-                && snap.comments_after_id == t.comments_after + 1
+                && snap.comments_id == self.list_id(t.comments_before)
+                && snap.comments_after_id == self.list_id(t.comments_after)
                 && snap.comments_before.is_empty()
                 && snap.comments_after.is_empty();
         }
         let same = |list: u32, id: u32, had: &[Comment]| {
             let now = self.list(list);
-            id == list + 1
+            id == self.list_id(list)
                 && now.len() == had.len()
                 && now.first().map(|c| c.nlb) == had.first().map(|c| c.nlb)
         };
@@ -1505,10 +1515,17 @@ impl<'a> Tokenizer<'a> {
         self.newline_before = false;
         self.epoch += 1;
         ast::note_comment(ty, &value);
-        let id = self.next_comment_id;
-        self.list_mut(self.comments_before)
-            .push(Comment { id, ty, value, nlb });
-        self.next_comment_id += 1;
+        let id = ast::next_comment_id();
+        let (line, col, pos) = self.last_tok();
+        self.list_mut(self.comments_before).push(Comment {
+            id,
+            ty,
+            value,
+            nlb,
+            line,
+            col,
+            pos,
+        });
     }
 
     fn skip_whitespace(&mut self) {

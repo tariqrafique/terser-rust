@@ -301,7 +301,7 @@ pub(crate) fn tighten_body(mut stmts: Vec<N>, cx: &mut Cx) -> Vec<N> {
         }
     }
     if let Some(iife) = iife.filter(|i| i.changed) {
-        cx.iife_args.borrow_mut().insert(iife.call, iife.args);
+        cx.iife_args.borrow_mut().insert(iife.call.id(), iife.args);
     }
     if collapsed && cx.opts.unused {
         if let Some(me) = self_node(cx) {
@@ -2598,7 +2598,7 @@ fn iife_context(cx: &Cx) -> Option<crate::tighten::Iife> {
         })
         .collect();
     Some(crate::tighten::Iife {
-        call: parent.id(),
+        call: parent.clone(),
         args: args.clone(),
         overlap,
         params: params.clone(),

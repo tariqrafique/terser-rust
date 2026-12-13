@@ -335,7 +335,7 @@ fn factor_call(span: &N, cond: &N, cons: &N, alt: &N, cx: &Cx) -> Option<N> {
     let mut args = a1.clone();
     args[i] = cond_node(span, Rc::clone(cond), Rc::clone(&a1[i]), Rc::clone(&a2[i]));
     Some(atom(
-        span,
+        cons,
         Data::Call {
             expr: Rc::clone(e1),
             args,

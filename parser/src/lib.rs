@@ -6,4 +6,6 @@ mod parse;
 mod token;
 
 pub use parse::parse;
-pub use parse::{parse_expression, parse_with, ParseError, ParseOptions, SYNTAX};
+pub use parse::{
+    parse_expression, parse_expression_with, parse_with, ParseError, ParseOptions, SYNTAX,
+};

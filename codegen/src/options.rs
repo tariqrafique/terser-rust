@@ -16,6 +16,8 @@ pub enum Comments {
     Regex(regress::Regex),
     /// Rust counterpart for a function-valued `format.comments` filter.
     Callback(std::sync::Arc<dyn Fn(&ast::Comment) -> bool + Send + Sync>),
+    /// Full Terser signature with the node currently being printed.
+    NodeCallback(std::sync::Arc<dyn Fn(&ast::N, &ast::Comment) -> bool + Send + Sync>),
 }
 
 impl std::fmt::Debug for Comments {
@@ -25,7 +27,7 @@ impl std::fmt::Debug for Comments {
             Self::Some => f.write_str("Some"),
             Self::All => f.write_str("All"),
             Self::Regex(regex) => f.debug_tuple("Regex").field(regex).finish(),
-            Self::Callback(_) => f.write_str("Callback"),
+            Self::Callback(_) | Self::NodeCallback(_) => f.write_str("Callback"),
         }
     }
 }

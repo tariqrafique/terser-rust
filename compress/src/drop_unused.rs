@@ -2281,7 +2281,15 @@ fn one(n: &N, table: &SymTable, u: &Use, scope_id: Option<usize>, drop_vars: boo
     match out.len() {
         0 => node(n, Data::Empty),
         1 => out.pop().unwrap(),
-        _ => node(n, Data::Block { body: out }),
+        _ => {
+            let span = match &n.data {
+                Data::For {
+                    init: Some(init), ..
+                } => init,
+                _ => n,
+            };
+            node(span, Data::Block { body: out })
+        }
     }
 }
 

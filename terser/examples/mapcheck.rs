@@ -26,20 +26,12 @@ fn main() {
                 toplevel: None,
             }
         } else if let Some(files) = case.get("array").and_then(Value::as_array) {
-            let files = files
-                .iter()
-                .enumerate()
-                .map(|(index, source)| {
-                    (
-                        index.to_string(),
-                        source.as_str().expect("array source").to_owned(),
-                    )
-                })
-                .collect();
-            MinifyInput::Files {
-                files,
-                toplevel: None,
-            }
+            MinifyInput::from(
+                files
+                    .iter()
+                    .map(|source| source.as_str().expect("array source").to_owned())
+                    .collect::<Vec<_>>(),
+            )
         } else {
             MinifyInput::Code(case["src"].as_str().expect("src"))
         };

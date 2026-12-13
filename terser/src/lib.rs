@@ -4,6 +4,7 @@
 //! Public minify API. The harness compares this function's output, byte for
 //! byte, with terser 5.46.2.
 
+pub use scope::WeightedIdentifierMangler;
 use serde_json::Value;
 mod source_map;
 
@@ -43,6 +44,10 @@ pub struct MinifyCallbacks {
     pub top_retain: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// Filter for each comment passed to `format.comments`.
     pub comments: Option<Arc<dyn Fn(&ast::Comment) -> bool + Send + Sync>>,
+    /// Full comment filter signature. Takes precedence over `comments`.
+    pub comments_with_node: Option<Arc<dyn Fn(&ast::N, &ast::Comment) -> bool + Send + Sync>>,
+    /// Frequency-aware variable mangling. Takes precedence over `nth_identifier`.
+    pub weighted_identifier: Option<Arc<dyn WeightedIdentifierMangler>>,
     /// Custom `nth_identifier.get(n)` for variable and class mangling.
     pub nth_identifier: Option<Arc<dyn Fn(i32) -> String + Send + Sync>>,
     /// Custom `nth_identifier.get(n)` for property mangling.
@@ -60,6 +65,44 @@ pub enum MinifyInput<'a> {
     },
     /// An already parsed top-level AST.
     Ast(ast::N),
+}
+
+impl<'a> From<&'a str> for MinifyInput<'a> {
+    fn from(source: &'a str) -> Self {
+        Self::Code(source)
+    }
+}
+
+impl<'a> From<&'a String> for MinifyInput<'a> {
+    fn from(source: &'a String) -> Self {
+        Self::Code(source)
+    }
+}
+
+impl From<Vec<String>> for MinifyInput<'_> {
+    fn from(sources: Vec<String>) -> Self {
+        sources
+            .into_iter()
+            .enumerate()
+            .map(|(index, source)| (index.to_string(), source))
+            .collect::<Vec<_>>()
+            .into()
+    }
+}
+
+impl From<Vec<(String, String)>> for MinifyInput<'_> {
+    fn from(files: Vec<(String, String)>) -> Self {
+        Self::Files {
+            files,
+            toplevel: None,
+        }
+    }
+}
+
+impl From<ast::N> for MinifyInput<'_> {
+    fn from(tree: ast::N) -> Self {
+        Self::Ast(tree)
+    }
 }
 
 /// Which terser entry point the options are for.
@@ -261,43 +304,57 @@ impl std::fmt::Display for MinifyError {
 
 impl std::error::Error for MinifyError {}
 
-/// Minify `src` with `opts`.
-pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
-    minify_input(MinifyInput::Code(src), opts)
+/// Minify a source string, a vector of sources (numbered from zero), ordered
+/// filename/source pairs, or an AST. All forms also accept explicit [`MinifyInput`].
+pub fn minify<'a>(src: impl Into<MinifyInput<'a>>, opts: &Options) -> Result<Output, MinifyError> {
+    minify_input(src.into(), opts)
 }
 
 /// Synchronous counterpart of upstream Terser's `minify_sync`.
 ///
 /// The Rust implementation is synchronous already, so this is a named API alias.
-pub fn minify_sync(src: &str, opts: &Options) -> Result<Output, MinifyError> {
+pub fn minify_sync<'a>(
+    src: impl Into<MinifyInput<'a>>,
+    opts: &Options,
+) -> Result<Output, MinifyError> {
     minify(src, opts)
 }
 
 /// Minify with Rust closures for function-valued Terser options.
-pub fn minify_with_callbacks(
-    src: &str,
+pub fn minify_with_callbacks<'a>(
+    src: impl Into<MinifyInput<'a>>,
     opts: &Options,
     callbacks: &MinifyCallbacks,
 ) -> Result<Output, MinifyError> {
-    minify_input_with_callbacks(MinifyInput::Code(src), opts, callbacks)
+    minify_input_with_callbacks(src.into(), opts, callbacks)
 }
 
 /// Minify and write the updated name cache back into the mutable options object.
-pub fn minify_mut(src: &str, opts: &mut Options) -> Result<Output, MinifyError> {
-    let output = minify(src, opts)?;
-    if let Some(cache) = &output.updated_name_cache {
-        opts.value["nameCache"] = cache.clone();
-    }
-    Ok(output)
+pub fn minify_mut<'a>(
+    src: impl Into<MinifyInput<'a>>,
+    opts: &mut Options,
+) -> Result<Output, MinifyError> {
+    minify_mut_with_callbacks(src, opts, &MinifyCallbacks::default())
 }
 
 /// Minify and write back the name cache, with function-valued options implemented by closures.
-pub fn minify_mut_with_callbacks(
-    src: &str,
+pub fn minify_mut_with_callbacks<'a>(
+    src: impl Into<MinifyInput<'a>>,
     opts: &mut Options,
     callbacks: &MinifyCallbacks,
 ) -> Result<Output, MinifyError> {
-    let output = minify_with_callbacks(src, opts, callbacks)?;
+    minify_mut_with_callbacks_and_source_map_resolver(src, opts, callbacks, None)
+}
+
+/// Resolve external map sections and apply callbacks, committing cache changes only on success.
+pub fn minify_mut_with_callbacks_and_source_map_resolver<'a>(
+    src: impl Into<MinifyInput<'a>>,
+    opts: &mut Options,
+    callbacks: &MinifyCallbacks,
+    resolver: Option<&dyn Fn(&str) -> Result<Value, String>>,
+) -> Result<Output, MinifyError> {
+    let output =
+        minify_input_with_callbacks_and_source_map_resolver(src.into(), opts, callbacks, resolver)?;
     if let Some(cache) = &output.updated_name_cache {
         opts.value["nameCache"] = cache.clone();
     }
@@ -363,12 +420,12 @@ pub fn minify_ast(tree: ast::N, opts: &Options) -> Result<Output, MinifyError> {
 ///
 /// The resolver returns the parsed version-3 source map for the requested URL. Resolver failures
 /// are propagated as minification errors; recursive URL sections are rejected.
-pub fn minify_with_source_map_resolver(
-    src: &str,
+pub fn minify_with_source_map_resolver<'a>(
+    src: impl Into<MinifyInput<'a>>,
     opts: &Options,
     resolver: &impl Fn(&str) -> Result<Value, String>,
 ) -> Result<Output, MinifyError> {
-    minify_input_inner(MinifyInput::Code(src), opts, Some(resolver))
+    minify_input_inner(src.into(), opts, Some(resolver))
 }
 
 /// Minify with a resolver for URL-backed sections in `sourceMap.content`.
@@ -443,19 +500,25 @@ fn minify_input_inner_impl(
     callbacks: Option<&MinifyCallbacks>,
 ) -> Result<Output, MinifyError> {
     // Keep an appended or supplied tree's ids distinct from nodes minted during this call.
-    match &input {
-        MinifyInput::Ast(tree) => ast::reserve_ids(tree),
+    let supplied_ast = matches!(&input, MinifyInput::Ast(_));
+    let existing_tree = match &input {
+        MinifyInput::Ast(tree) => Some(tree),
         MinifyInput::Files {
             toplevel: Some(tree),
             ..
-        } => ast::reserve_ids(tree),
-        _ => ast::reset_ids(),
+        } => Some(tree),
+        _ => None,
+    };
+    let has_existing_tree = existing_tree.is_some();
+    if let Some(tree) = existing_tree {
+        ast::reserve_ids(tree);
+    } else {
+        ast::reset_ids();
     }
     ast::take_early_check();
     validate_options(opts.as_value())?;
     let comments = ast::comments_noted();
-    let (mut ast, source_files, input_source) =
-        ast::prof::time("parse", || parse_input(input, opts.as_value()))?;
+    let (mut ast, source_files) = ast::prof::time("parse", || parse_input(input, opts.as_value()))?;
     let resolved = resolve_options(opts.as_value());
     ast = ast::prof::time("rename", || apply_wrappers(ast, opts.as_value()))?;
     // terser's `figure_out_scope` throws on a name declared twice where a scope may not hold it,
@@ -471,7 +534,7 @@ fn minify_input_inner_impl(
         if let Some(Value::Object(defs)) =
             resolved.get("compress").and_then(|c| c.get("global_defs"))
         {
-            for (key, value) in defs.iter().filter(|(k, _)| k.starts_with('@')) {
+            for (_, value) in defs.iter().filter(|(k, _)| k.starts_with('@')) {
                 let src = match value {
                     Value::String(s) => s.clone(),
                     other => other.to_string(),
@@ -482,6 +545,20 @@ fn minify_input_inner_impl(
             }
         }
     }
+    if !matches!(ast.data, ast::Data::Toplevel { .. }) {
+        if compress_on {
+            return Err(MinifyError::thrown(
+                "TypeError",
+                "toplevel.resolve_defines is not a function",
+            ));
+        }
+        if mangle_on(opts) {
+            return Err(MinifyError::thrown(
+                "TypeError",
+                "toplevel.figure_out_scope is not a function",
+            ));
+        }
+    }
     let section_module = |section: &str| {
         resolved
             .get(section)
@@ -490,7 +567,7 @@ fn minify_input_inner_impl(
     };
     if !compress_on && mangle_on(opts) {
         scope::check_early_errors(&ast, section_module("mangle")).map_err(scope_error)?;
-    } else if compress_on && ast::take_early_check() {
+    } else if compress_on && (has_existing_tree || ast::take_early_check()) {
         // A sign in the parse: the check is made before the compressor reads the tree.
         scope::check_early_errors(&ast, section_module("compress")).map_err(scope_error)?;
     }
@@ -560,7 +637,9 @@ fn minify_input_inner_impl(
             .get("format")
             .and_then(|format| format.get("comments")),
     ) {
-        if let Some(callback) = callbacks.and_then(|callbacks| callbacks.comments.clone()) {
+        if let Some(callback) = callbacks.and_then(|c| c.comments_with_node.clone()) {
+            format.comments = codegen::Comments::NodeCallback(callback);
+        } else if let Some(callback) = callbacks.and_then(|callbacks| callbacks.comments.clone()) {
             format.comments = codegen::Comments::Callback(callback);
         }
     }
@@ -576,29 +655,37 @@ fn minify_input_inner_impl(
     let source_map_enabled = code_enabled && source_map::enabled(source_map_value);
     let source_map_options =
         source_map::SourceMapOptions::from_value(source_map_value.unwrap_or(&Value::Null));
-    // The comments read since the parse began (in the source, in a `global_defs` expression)
-    // are all that the tree can hold: the prints need not look for more.
-    let (all, some) = ast::comments_noted();
-    let (mut code, mappings, output_ast, cache_update) =
-        codegen::with_comment_counts(all - comments.0, some - comments.1, || {
-            minify_print(
-                opts,
-                &resolved,
-                ast,
-                props,
-                annotated,
-                &format,
-                source_map_enabled,
-                code_enabled,
-                ast_requested,
-                callbacks,
-            )
-        })?;
+    if supplied_ast && source_map_enabled && source_map_options.include_sources {
+        return Err(MinifyError::new("original source content unavailable"));
+    }
+    let print = || {
+        minify_print(
+            opts,
+            &resolved,
+            ast,
+            props,
+            annotated,
+            &format,
+            source_map_enabled,
+            code_enabled,
+            ast_requested,
+            callbacks,
+        )
+    };
+    // A supplied AST can contain comments parsed before this call.
+    let (mut code, mappings, output_ast, cache_update) = if has_existing_tree {
+        print()
+    } else {
+        let (all, some) = ast::comments_noted();
+        codegen::with_comment_counts(all - comments.0, some - comments.1, print)
+    }?;
     let (map, decoded_map) = if source_map_enabled {
         let (map_object, decoded_object, map_json) = source_map::encode(
             &mappings,
             &source_map_options,
-            &input_source,
+            source_files
+                .first()
+                .map_or("", |(_, source)| source.as_str()),
             &source_files,
             resolver,
         )
@@ -638,92 +725,8 @@ fn minify_input_inner_impl(
 fn parse_input(
     input: MinifyInput<'_>,
     options: &Value,
-) -> Result<(ast::N, Vec<(String, String)>, String), MinifyError> {
-    validate_section(options.get("parse"), "parse")?;
-    let parse_options = parser::ParseOptions::from_minify(options);
-    match input {
-        MinifyInput::Code(source) => {
-            let mut parse_options = parse_options;
-            parse_options.filename = Some("0".into());
-            parse_options.source_file = Some("0".into());
-            let filename = parse_options.filename.clone().unwrap_or_else(|| "0".into());
-            if options
-                .get("parse")
-                .and_then(|parse| parse.get("expression"))
-                .is_some_and(truthy)
-            {
-                parser::parse_expression(source)
-                    .map_err(parse_error)
-                    .map_err(|error| error.with_filename(Some(&filename)))?;
-                return Err(MinifyError::thrown(
-                    "TypeError",
-                    "toplevel.resolve_defines is not a function",
-                ));
-            }
-            let tree = parser::parse_with(source, &parse_options)
-                .map_err(parse_error)
-                .map_err(|error| error.with_filename(Some(&filename)))?;
-            Ok((
-                tree,
-                vec![("0".into(), source.to_owned())],
-                source.to_owned(),
-            ))
-        }
-        MinifyInput::Files { files, toplevel } => {
-            if files.is_empty() {
-                return Err(MinifyError::new("no source file given"));
-            }
-            let inline_input_map = options
-                .get("sourceMap")
-                .and_then(|value| value.get("content"))
-                .and_then(Value::as_str)
-                == Some("inline");
-            let multiple_files = files.len() > 1;
-            let mut body = Vec::new();
-            let mut start = None;
-            let mut end = None;
-            if let Some(tree) = toplevel {
-                let ast::Data::Toplevel { body: existing } = &tree.data else {
-                    return Err(MinifyError::thrown(
-                        "TypeError",
-                        "parse.toplevel must be an AST_Toplevel",
-                    ));
-                };
-                body.extend(existing.iter().cloned());
-                start = tree.start.clone();
-                end = tree.end.clone();
-            }
-            let mut source_files = Vec::with_capacity(files.len());
-            let mut sources = Vec::with_capacity(files.len());
-            for (filename, source) in files {
-                let mut parse_options = parse_options.clone();
-                parse_options.filename = Some(filename.clone());
-                parse_options.source_file = Some(filename.clone());
-                let tree = parser::parse_with(&source, &parse_options)
-                    .map_err(parse_error)
-                    .map_err(|error| error.with_filename(Some(&filename)))?;
-                if inline_input_map && multiple_files {
-                    return Err(MinifyError::new(
-                        "inline source map only works with singular input",
-                    ));
-                }
-                let ast::Data::Toplevel { body: statements } = &tree.data else {
-                    return Err(MinifyError::thrown(
-                        "TypeError",
-                        "parser returned a non-toplevel AST",
-                    ));
-                };
-                if start.is_none() {
-                    start = tree.start.clone();
-                }
-                end = tree.end.clone().or(end);
-                body.extend(statements.iter().cloned());
-                source_files.push((filename, source.clone()));
-                sources.push(source);
-            }
-            let tree = ast::Node::spanned(start, end, ast::Data::Toplevel { body });
-            Ok((tree, source_files, sources.join("\n")))
-        }
+) -> Result<(ast::N, Vec<(String, String)>), MinifyError> {
+    let (files, toplevel) = match input {
         MinifyInput::Ast(tree) => {
             if !matches!(tree.data, ast::Data::Toplevel { .. }) {
                 return Err(MinifyError::thrown(
@@ -731,19 +734,73 @@ fn parse_input(
                     "minify input AST must be an AST_Toplevel",
                 ));
             }
-            if options
-                .get("sourceMap")
-                .and_then(|value| value.get("includeSources"))
-                .is_some_and(truthy)
-            {
-                return Err(MinifyError::thrown(
-                    "TypeError",
-                    "original source content unavailable",
-                ));
-            }
-            Ok((tree, Vec::new(), String::new()))
+            return Ok((tree, Vec::new()));
         }
+        MinifyInput::Code(source) => (vec![("0".into(), std::borrow::Cow::Borrowed(source))], None),
+        MinifyInput::Files { files, toplevel } => (
+            files
+                .into_iter()
+                .map(|(name, source)| (name, std::borrow::Cow::Owned(source)))
+                .collect(),
+            toplevel,
+        ),
+    };
+    if files.is_empty() {
+        return Err(MinifyError::new("no source file given"));
     }
+    validate_section(options.get("parse"), "parse")?;
+    let mut settings = parser::ParseOptions::from_minify(options);
+    let expression = options["parse"]["expression"].as_bool() == Some(true);
+    let inline = options["sourceMap"]["content"] == "inline";
+    let retain = inline || truthy(&options["sourceMap"]["includeSources"]);
+    let multiple = files.len() > 1;
+    let mut sources = Vec::new();
+    let mut result = toplevel;
+    let mut body = Vec::new();
+    let mut start = None;
+    if let Some(tree) = &result {
+        let ast::Data::Toplevel { body: existing } = &tree.data else {
+            return Err(MinifyError::thrown(
+                "TypeError",
+                "parse.toplevel must be an AST_Toplevel",
+            ));
+        };
+        body.extend(existing.iter().cloned());
+        start = tree.start.clone();
+    }
+    let append = multiple || result.is_some();
+    for (filename, source) in files {
+        settings.source_file = Some(filename.clone());
+        let tree = if expression {
+            parser::parse_expression_with(&source, &settings)
+        } else {
+            parser::parse_with(&source, &settings)
+        }
+        .map_err(|error| parse_error(error).with_filename(Some(&filename)))?;
+        if inline && multiple {
+            return Err(MinifyError::new(
+                "inline source map only works with singular input",
+            ));
+        }
+        if retain {
+            sources.push((filename, source.into_owned()));
+        }
+        if append && !expression {
+            let ast::Data::Toplevel { body: statements } = &tree.data else {
+                unreachable!()
+            };
+            if start.is_none() {
+                start = tree.start.clone();
+            }
+            body.extend(statements.iter().cloned());
+        }
+        result = Some(tree);
+    }
+    let mut tree = result.expect("nonempty input");
+    if append && !expression {
+        tree = ast::Node::spanned(start, tree.end.clone(), ast::Data::Toplevel { body });
+    }
+    Ok((tree, sources))
 }
 
 fn apply_wrappers(mut tree: ast::N, options: &Value) -> Result<ast::N, MinifyError> {
@@ -881,10 +938,11 @@ fn minify_print(
             return Ok(());
         }
         validate_section(resolved.get("format"), "format")?;
-        if resolved
-            .get("format")
-            .and_then(|format| format.get("source_map"))
-            .is_some_and(truthy)
+        if !collect_mappings
+            && resolved
+                .get("format")
+                .and_then(|format| format.get("source_map"))
+                .is_some_and(truthy)
         {
             return Err(MinifyError::thrown(
                 "TypeError",
@@ -893,14 +951,12 @@ fn minify_print(
         }
         Ok(())
     };
-    let variable_identifier_callback = is_tagged_function(
+    let custom_identifier = is_tagged_function(
         resolved
             .get("mangle")
             .and_then(|mangle| mangle.get("nth_identifier"))
             .and_then(|value| value.get("get")),
-    )
-    .then(|| callbacks.and_then(|callbacks| callbacks.nth_identifier.clone()))
-    .flatten();
+    );
     let property_identifier_callback = is_tagged_function(
         resolved
             .get("mangle")
@@ -912,13 +968,23 @@ fn minify_print(
     .flatten();
     if mangle_on(opts) {
         let mut mopts = mangle_options(resolved);
-        if let Some(callback) = variable_identifier_callback {
-            mopts.nth_identifier = scope::NthIdentifier::Callback(callback);
+        if let Some(callbacks) = callbacks.filter(|_| custom_identifier) {
+            if let Some(weighted) = &callbacks.weighted_identifier {
+                mopts.nth_identifier = scope::NthIdentifier::Weighted(weighted.clone());
+            } else if let Some(callback) = &callbacks.nth_identifier {
+                mopts.nth_identifier = scope::NthIdentifier::Callback(callback.clone());
+            }
         }
         mopts.properties = props.is_some();
         // Without property mangling the tree printed is the tree mangled, so the mangler's
         // own print can be the output (`Mangled::code`).
-        let fused = (props.is_none() && !collect_mappings && code_enabled).then_some(format);
+        // A speculative template print must not invoke a user filter twice.
+        let custom_comments = matches!(
+            format.comments,
+            codegen::Comments::Callback(_) | codegen::Comments::NodeCallback(_)
+        );
+        let fused = (props.is_none() && !collect_mappings && code_enabled && !custom_comments)
+            .then_some(format);
         if let (Some(props), Some(callback)) = (props.as_mut(), property_identifier_callback) {
             props.nth_identifier = Some(scope::NthIdentifier::Callback(callback));
         }
@@ -1030,22 +1096,44 @@ fn apply_symbol_mangles(
 ) -> ast::N {
     fn walk(node: &ast::N, names: &codegen::Names, privates: &HashMap<String, String>) -> ast::N {
         let mut mapped = ast::map_children_same(node, &mut |child| walk(child, names, privates));
-        let ast::Data::Symbol { name, kind, quote } = &mapped.data else {
-            return mapped;
-        };
-        let renamed = if *kind == ast::SymKind::Private {
-            privates.get(name).map(String::as_str)
-        } else {
-            names.get(std::rc::Rc::as_ptr(node) as usize)
-        };
-        if let Some(renamed) = renamed {
-            if renamed != name {
-                mapped = mapped.rebuild(ast::Data::Symbol {
-                    name: renamed.to_owned(),
-                    kind: *kind,
-                    quote: *quote,
-                });
+        let (original, replacement) = match &mapped.data {
+            ast::Data::Symbol {
+                name,
+                kind: ast::SymKind::Private,
+                ..
             }
+            | ast::Data::Dot {
+                prop: name,
+                private: true,
+                ..
+            }
+            | ast::Data::Prop {
+                key: ast::Key::Private(name),
+                ..
+            }
+            | ast::Data::Field {
+                key: ast::Key::Private(name),
+                ..
+            } => (name, privates.get(name).map(String::as_str)),
+            ast::Data::Symbol { name, .. } => (name, names.get(std::rc::Rc::as_ptr(node) as usize)),
+            _ => return mapped,
+        };
+        if let Some(renamed) = replacement.filter(|name| *name != original) {
+            let mut data = mapped.data.clone();
+            match &mut data {
+                ast::Data::Symbol { name, .. }
+                | ast::Data::Dot { prop: name, .. }
+                | ast::Data::Prop {
+                    key: ast::Key::Private(name),
+                    ..
+                }
+                | ast::Data::Field {
+                    key: ast::Key::Private(name),
+                    ..
+                } => *name = renamed.to_owned(),
+                _ => unreachable!(),
+            }
+            mapped = mapped.rebuild(data);
         }
         mapped
     }
@@ -1907,7 +1995,7 @@ mod tests {
             })),
         )
         .unwrap_err();
-        assert_eq!(error.name(), "TypeError");
+        assert_eq!(error.name(), "Error");
         assert_eq!(error.message(), "original source content unavailable");
     }
 

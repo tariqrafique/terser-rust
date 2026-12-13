@@ -24,6 +24,10 @@ pub type N = Rc<Node>;
 
 #[derive(Clone, Debug)]
 pub struct Comment {
+    /// Start of the delimiter. Lines are one-based, columns and positions are UTF-16 offsets.
+    pub line: u32,
+    pub col: u32,
+    pub pos: u32,
     pub id: u32,
     pub ty: &'static str,
     pub value: String,
@@ -72,6 +76,11 @@ pub struct Tok {
     pub pos: u32,
     /// Original spelling when this token was an identifier or private identifier.
     pub source_name: Option<String>,
+    /// The key printed before a method's argument list. The method function
+    /// itself starts at the opening parenthesis, even after conversion to an arrow.
+    pub method_key: Option<Rc<Tok>>,
+    /// A statement parsed without the upstream token wrapper has no start mapping.
+    pub omit_mapping: bool,
     pub nlb: bool,
     pub comments_before: Comments,
     /// Identity of this comment list. Terser compares the array by reference.
@@ -105,16 +114,41 @@ fn mint() -> NodeId {
     })
 }
 
+thread_local! {
+    static COMMENT_ID: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Comment and list identities must be distinct across all files in a tree.
+pub fn next_comment_id() -> u32 {
+    COMMENT_ID.with(|counter| {
+        let id = counter.get().checked_add(1).expect("comment id overflow");
+        counter.set(id);
+        id
+    })
+}
+
 /// Restart the id counter. `terser::minify` calls it first, so every tree it builds is
 /// numbered from zero.
 pub fn reset_ids() {
     NEXT_ID.with(|c| c.set(0));
+    COMMENT_ID.with(|c| c.set(0));
 }
 
 /// Reserve ids above every node in an existing tree before minting new nodes beside it.
 pub fn reserve_ids(root: &N) {
     let mut next = NEXT_ID.with(Cell::get);
+    let mut comment = COMMENT_ID.with(Cell::get);
     walk(root, &mut |node| {
+        for token in node.start.iter().chain(node.end.iter()) {
+            comment = comment.max(token.comments_id).max(token.comments_after_id);
+            for c in token
+                .comments_before
+                .iter()
+                .chain(token.comments_after.iter())
+            {
+                comment = comment.max(c.id);
+            }
+        }
         let id: u32 = node
             .id()
             .index()
@@ -124,6 +158,7 @@ pub fn reserve_ids(root: &N) {
         false
     });
     NEXT_ID.with(|counter| counter.set(counter.get().max(next)));
+    COMMENT_ID.with(|counter| counter.set(comment));
 }
 
 /// The number of ids minted since [`reset_ids`]: an upper bound for dense tables.

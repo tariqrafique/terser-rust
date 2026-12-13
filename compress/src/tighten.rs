@@ -955,7 +955,7 @@ struct ArgCand {
 /// with injectable arguments, when `unused` is on.
 pub(crate) struct Iife {
     /// The call's id (`Cx.iife_args`).
-    pub call: ast::NodeId,
+    pub call: N,
     /// `iife.args`, edited by `remove_candidate`.
     pub args: Vec<N>,
     /// Per argument: `has_overlapping_symbol(fn, arg, fn_strict)`, or a
@@ -1024,7 +1024,7 @@ fn extract_args() -> Vec<Cand> {
                     let Some(name) = sym_name(expr) else { continue };
                     if (i..iife.args.len()).all(|k| !iife.overlap[k]) {
                         let elements = iife.args.get(i..).map(<[N]>::to_vec).unwrap_or_default();
-                        let value = node(sym, Data::Array { elements });
+                        let value = node(&iife.call, Data::Array { elements });
                         let def = node(
                             sym,
                             Data::VarDef {

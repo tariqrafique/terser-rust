@@ -861,7 +861,7 @@ fn rewrite_props(
                                         continue;
                                     };
                                     let Some(fresh) = names.next() else { continue };
-                                    let sym = sym_node(prop, fresh, sym_kind(*kind));
+                                    let sym = sym_node(name, fresh, sym_kind(*kind));
                                     CREATED.with(|c| {
                                         c.borrow_mut().push((fresh.clone(), id, Rc::clone(&sym)))
                                     });

@@ -12,9 +12,31 @@ let out = minify("export function add(a, b) { return a + b }", &opts)?;
 println!("{}", out.code.as_deref().unwrap_or_default());
 ```
 
-Options are terser's own (`compress`, `mangle`, `format`, `module`, `toplevel`, ...), given as the same JSON object terser's `minify` takes (a `serde_json::Value`). The upstream documented `minify` and `minify_sync` entry points are represented by `minify` and its synchronous alias `minify_sync`; `MinifyInput` and `minify_input` provide Rust forms for ordered named files and parsed AST input. See `terser/src/lib.rs` for the exact API.
+Both `minify` and `minify_sync` accept a source string by reference, a `Vec<String>` numbered from zero, ordered `Vec<(String, String)>` filename/source pairs, or a parsed top-level AST. Use `minify_files_with_toplevel` to append files to an existing tree. Pass Terser options as a `serde_json::Value`.
 
-Use `MinifyInput::Files` with `minify_input` for ordered named sources, `minify_ast` for an existing top-level AST, and `minify_files_with_toplevel` to append sources to one. Rust closures for function-valued options are supplied with `MinifyCallbacks` and `minify_with_callbacks`; mark the corresponding option with `{"__terser_type":"Function"}` in the JSON options.
+### Source maps
+
+```rust
+let options = Options::new(serde_json::json!({
+    "sourceMap": {
+        "filename": "bundle.js",
+        "includeSources": true,
+        "url": "bundle.js.map"
+    }
+}));
+let files = vec![("entry.js".to_owned(), "run(value);".to_owned())];
+let output = minify(files, &options)?;
+let code = output.code.unwrap();
+let map_json = output.map.unwrap();
+```
+
+The default map is a JSON string. Set `asObject` for a JSON object or `url: "inline"` to embed it in the generated JavaScript. The caller writes external files. Pass an earlier `Output.map` or `Output.decoded_map` as `sourceMap.content` to compose maps. For URL sections in an indexed map, use `minify_with_source_map_resolver`. Setting `format.code` to false skips both map outputs.
+
+### Callbacks and name caches
+
+Supply Rust closures via `MinifyCallbacks` and mark each corresponding JSON function with `{"__terser_type":"Function"}`. For custom identifier generation, mark `nth_identifier.get`. A `WeightedIdentifierMangler` can use character counts to choose names. The `comments_with_node` filter receives the AST node and the comment, including its line, column and UTF-16 position.
+
+Use `minify_mut` to write the updated `nameCache` back to the options. The combined `minify_mut_with_callbacks_and_source_map_resolver` entry point also accepts custom callbacks and an optional section resolver. Both update the cache only on success.
 
 Notes for a host application:
 
@@ -64,11 +86,11 @@ On a second, noisier machine, against terser 5.46.2 (median of 15), the four inp
 
 `tools/bench.sh` reproduces the table. `tools/pgo.sh` makes an optional profile-guided build that is a few percent faster again.
 
-## Options not implemented
+## API coverage and limitations
 
-Every `compress`, `mangle`, `mangle.properties`, `parse` and `format` option of terser 5.46.2 is implemented except those below. Options added after 5.46.2 (`compress.builtins_pure`, `compress.builtins_ecma`, `parse.experimental_typescript`) are rejected, as 5.46.2 rejects them. Any other option the port does not implement is ignored silently, where terser throws on an unknown key.
+Every `compress`, `mangle`, `mangle.properties`, `parse` and `format` option of terser 5.46.2 is implemented except those below. Options added after 5.46.2 (`compress.builtins_pure`, `compress.builtins_ecma`, `parse.experimental_typescript`) are rejected, as 5.46.2 rejects them. Unknown keys produce an error with the supported defaults available through `MinifyError::defs()`.
 
-### Will not be supported
+### Limitations
 
 | Option | Notes |
 | --- | --- |
@@ -77,7 +99,7 @@ Every `compress`, `mangle`, `mangle.properties`, `parse` and `format` option of 
 | Command-line tool and its flags (`--config-file`, `--define`, globs, ...) | The port is a Rust crate only. |
 | `TERSER_DEBUG_DIR` | Debug logging of inputs. |
 
-### Open for consideration
+### Library features
 
 | Option | terser's behaviour | Port today |
 | --- | --- | --- |

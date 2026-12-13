@@ -208,13 +208,21 @@ impl KeepName {
     }
 }
 
-/// terser `nth_identifier`. `Base54` is terser's frequency-sorted `base54`;
-/// the others stand for the function-valued options of the compress tests
-/// (they have no `reset` / `sort`, so no frequency is counted).
+/// Custom identifier generator trained on each program before assigning names.
+/// The implementation owns the weights and resets them at the start of each run.
+pub trait WeightedIdentifierMangler: Send + Sync {
+    fn reset(&self);
+    fn consider(&self, text: &str, delta: i32);
+    fn sort(&self);
+    fn get(&self, index: i32) -> String;
+}
+
+/// Terser's `nth_identifier` option.
 #[derive(Clone, Default)]
 pub enum NthIdentifier {
     #[default]
     Base54,
+    Weighted(std::sync::Arc<dyn WeightedIdentifierMangler>),
     /// `get(n)` returns this string for every `n`.
     Const(String),
     /// `get(n)` returns the `n`th character, `"undefined"` past the end.
@@ -227,6 +235,7 @@ impl std::fmt::Debug for NthIdentifier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Base54 => f.write_str("Base54"),
+            Self::Weighted(_) => f.write_str("Weighted"),
             Self::Const(value) => f.debug_tuple("Const").field(value).finish(),
             Self::Index(chars) => f.debug_tuple("Index").field(chars).finish(),
             Self::Callback(_) => f.write_str("Callback"),
@@ -309,7 +318,15 @@ pub fn mangle_and_print(
     let mut template = None;
     // terser `compute_char_frequency` returns early for an `nth_identifier`
     // without `reset` / `consider` / `sort`.
-    if matches!(opts.nth_identifier, NthIdentifier::Base54) {
+    if let NthIdentifier::Weighted(generator) = &opts.nth_identifier {
+        generator.reset();
+        a.subtract_by_node(root, &mut freq);
+        if opts.properties {
+            subtract_props(root, &mut freq);
+        }
+        generator.consider(&codegen::print_without_comments(root), 1);
+        generator.sort();
+    } else if matches!(opts.nth_identifier, NthIdentifier::Base54) {
         // Frequency is counted on the comment-free print. The mangled result
         // still keeps license comments.
         // One print for the frequency and the output where that is exact (`codegen::Template`).
@@ -1563,6 +1580,15 @@ impl<'a> Analyzer<'a> {
                 mangleable.insert(Rc::as_ptr(*n) as usize, name);
             }
         }
+        if let NthIdentifier::Weighted(generator) = &freq.nth {
+            ast::walk(root, &mut |node| {
+                if let Some(name) = mangleable.get(&(Rc::as_ptr(node) as usize)) {
+                    generator.consider(name, -1);
+                }
+                false
+            });
+            return;
+        }
         fn uses(n: &N, out: &mut FxMap<usize, i32>) {
             if matches!(n.data, Data::Symbol { .. }) {
                 *out.entry(Rc::as_ptr(n) as usize).or_insert(0) += 1;
@@ -2062,6 +2088,10 @@ impl NameGen {
 
     /// `consider(str, delta)`: every base54 character of `s` counts `delta`.
     fn consider(&mut self, s: &str, delta: i32) {
+        if let NthIdentifier::Weighted(generator) = &self.nth {
+            generator.consider(s, delta);
+            return;
+        }
         if s.len() < 32 {
             for b in s.bytes() {
                 if let Some(Some(n)) = self.count.get_mut(b as usize) {
@@ -2107,6 +2137,7 @@ impl NameGen {
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "undefined".into())
             }
+            NthIdentifier::Weighted(generator) => return generator.get(num),
             NthIdentifier::Callback(callback) => return callback(num),
         }
         let mut ret = String::new();
