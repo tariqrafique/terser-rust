@@ -70,14 +70,22 @@ pub fn time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
 
 /// Add `d` to the phase `name`.
 pub fn add(name: &'static str, d: Duration) {
+    add_many(name, d, 1);
+}
+
+/// Add an already accumulated phase duration and call count.
+pub fn add_many(name: &'static str, d: Duration, calls: u64) {
     TIMES.with(|t| {
         let mut t = t.borrow_mut();
-        match t.iter_mut().find(|(n, _, _)| std::ptr::eq(n.as_ptr(), name.as_ptr()) || *n == name) {
+        match t
+            .iter_mut()
+            .find(|(n, _, _)| std::ptr::eq(n.as_ptr(), name.as_ptr()) || *n == name)
+        {
             Some(e) => {
                 e.1 += d;
-                e.2 += 1;
+                e.2 += calls;
             }
-            None => t.push((name, d, 1)),
+            None => t.push((name, d, calls)),
         }
     });
 }

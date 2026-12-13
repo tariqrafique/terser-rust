@@ -47,6 +47,7 @@ dependencies = [
  "ast",
  "parser",
  "regex",
+ "regress",
  "ryu",
  "serde_json",
 ]
@@ -59,6 +60,7 @@ dependencies = [
  "codegen",
  "parser",
  "regex",
+ "regress",
  "ryu",
  "scope",
  "serde_json",
@@ -270,6 +272,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "regress"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -282,6 +293,7 @@ dependencies = [
  "ast",
  "codegen",
  "regex",
+ "regress",
 ]
 
 [[package]]
@@ -364,6 +376,7 @@ dependencies = [
  "malloc",
  "parser",
  "regex",
+ "regress",
  "scope",
  "serde_json",
 ]

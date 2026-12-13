@@ -20,7 +20,10 @@ pub(crate) fn optimize(n: &N, cx: &Cx) -> Option<N> {
         Data::Array { elements } => optimize_array(n, elements, cx),
         Data::Object { props } => optimize_object(n, props, cx),
         Data::Prop { method: None, .. } => optimize_keyval(n, cx),
-        Data::Prop { method: Some(ast::MethodKind::Method), .. } => optimize_concise_method(n, cx),
+        Data::Prop {
+            method: Some(ast::MethodKind::Method),
+            ..
+        } => optimize_concise_method(n, cx),
         // terser `def_optimize(AST_RegExp)` is `literals_in_boolean_context`.
         Data::RegExp { .. } => literals_in_boolean_context(n, cx),
         _ => None,
@@ -49,11 +52,35 @@ fn optimize_object(n: &N, props: &[N], cx: &Cx) -> Option<N> {
 
 /// terser `def_optimize(AST_ConciseMethod)`: `p(){return x}` is `p:()=>x`.
 fn optimize_concise_method(n: &N, cx: &Cx) -> Option<N> {
-    if !cx.opts.arrows || !cx.parent().is_some_and(|p| matches!(p.data, Data::Object { .. })) {
+    if !cx.opts.arrows
+        || !cx
+            .parent()
+            .is_some_and(|p| matches!(p.data, Data::Object { .. }))
+    {
         return None;
     }
-    let Data::Prop { key, value, static_, private, generator, async_, .. } = &n.data else { return None };
-    let Data::Func { args, body, async_: fn_async, generator: fn_gen, .. } = &value.data else { return None };
+    let Data::Prop {
+        key,
+        value,
+        static_,
+        private,
+        generator,
+        async_,
+        ..
+    } = &n.data
+    else {
+        return None;
+    };
+    let Data::Func {
+        args,
+        body,
+        async_: fn_async,
+        generator: fn_gen,
+        ..
+    } = &value.data
+    else {
+        return None;
+    };
     if *generator || *fn_gen || *private || *static_ {
         return None;
     }
@@ -62,37 +89,54 @@ fn optimize_concise_method(n: &N, cx: &Cx) -> Option<N> {
     }
     // `uses_arguments` and `pinned()` are the scope analysis's, taken before this pass:
     // an `arguments` in dead code that is gone by now still counts.
-    let pinned = match cx.syms.as_ref().and_then(|t| t.scope_of(value).map(|s| (t, s))) {
-        Some((t, s)) => t.scope_uses_arguments.get(s).copied().unwrap_or(false) || t.scope_pinned.get(s).copied().unwrap_or(false),
+    let pinned = match cx
+        .syms
+        .as_ref()
+        .and_then(|t| t.scope_of(value).map(|s| (t, s)))
+    {
+        Some((t, s)) => {
+            t.scope_uses_arguments.get(s).copied().unwrap_or(false)
+                || t.scope_pinned.get(s).copied().unwrap_or(false)
+        }
         None => mentions_arguments_or_pinned(value),
     };
     if pinned || crate::eval::contains_this(value) {
         return None;
     }
-    let arrow = atom(value, Data::Func {
-        kind: ast::FuncKind::Arrow,
-        name: None,
-        args: args.clone(),
-        body: body.clone(),
-        async_: *fn_async || *async_,
-        generator: false,
-    });
+    let arrow = atom(
+        value,
+        Data::Func {
+            kind: ast::FuncKind::Arrow,
+            name: None,
+            args: args.clone(),
+            body: body.clone(),
+            async_: *fn_async || *async_,
+            generator: false,
+        },
+    );
     // copy: `make_node(AST_Arrow, self.value, self.value)` keeps the function's
     // `variables`, `enclosed` and `parent_scope` (index.js 4040).
     if let Some(table) = cx.syms.as_ref() {
         table.copy_binding(value, &arrow);
     }
     // `lift_key(self, compressor)` runs first, so the arrow's key is the lifted one.
-    let key = if cx.opts.computed_props { eval::lift_key(key, cx).unwrap_or_else(|| key.clone()) } else { key.clone() };
-    Some(atom(n, Data::Prop {
-        method: None,
-        key,
-        value: arrow,
-        static_: false,
-        private: false,
-        generator: false,
-        async_: false,
-    }))
+    let key = if cx.opts.computed_props {
+        eval::lift_key(key, cx).unwrap_or_else(|| key.clone())
+    } else {
+        key.clone()
+    };
+    Some(atom(
+        n,
+        Data::Prop {
+            method: None,
+            key,
+            value: arrow,
+            static_: false,
+            private: false,
+            generator: false,
+            async_: false,
+        },
+    ))
 }
 
 /// `uses_arguments`, `pinned()` (direct `eval` or `with`), or `super` in a
@@ -100,7 +144,11 @@ fn optimize_concise_method(n: &N, cx: &Cx) -> Option<N> {
 fn mentions_arguments_or_pinned(func: &N) -> bool {
     fn rec(n: &N, top: bool) -> bool {
         match &n.data {
-            Data::Symbol { name, kind: ast::SymKind::Ref, .. } if name == "arguments" || name == "eval" => true,
+            Data::Symbol {
+                name,
+                kind: ast::SymKind::Ref,
+                ..
+            } if name == "arguments" || name == "eval" => true,
             Data::With { .. } | Data::Super => true,
             Data::Func { kind, .. } if !top && !matches!(kind, ast::FuncKind::Arrow) => false,
             _ => {
@@ -221,7 +269,9 @@ fn inline_array_like_spread(elements: &[N]) -> Option<Vec<N>> {
     while i < out.len() {
         let repl = match &out[i].data {
             Data::Spread { expr } => match &expr.data {
-                Data::Array { elements } if elements.iter().all(|el| !matches!(el.data, Data::Hole)) => {
+                Data::Array { elements }
+                    if elements.iter().all(|el| !matches!(el.data, Data::Hole)) =>
+                {
                     Some(elements.clone())
                 }
                 _ => None,
@@ -305,7 +355,11 @@ fn is_constant_expr(expr: &N) -> bool {
         | Data::Null
         | Data::Infinity
         | Data::String { .. } => true,
-        Data::Unary { op, expr, prefix: true } if matches!(op.as_str(), "!" | "~" | "-" | "+" | "void") => {
+        Data::Unary {
+            op,
+            expr,
+            prefix: true,
+        } if matches!(op.as_str(), "!" | "~" | "-" | "+" | "void") => {
             is_ast_constant(expr) || is_constant_expr(expr)
         }
         _ => false,
@@ -313,7 +367,14 @@ fn is_constant_expr(expr: &N) -> bool {
 }
 
 /// `p: function(){}` → `p(){}`, and a block arrow that does not use `this`.
-fn concise_method(span: &N, key: &Key, value: &N, static_: bool, private: bool, cx: &Cx) -> Option<N> {
+fn concise_method(
+    span: &N,
+    key: &Key,
+    value: &N,
+    static_: bool,
+    private: bool,
+    cx: &Cx,
+) -> Option<N> {
     if !method_allowed(cx, key) {
         return None;
     }
@@ -334,8 +395,20 @@ fn concise_method(span: &N, key: &Key, value: &N, static_: bool, private: bool, 
 
 fn method_flags(value: &N) -> Option<(bool, bool)> {
     match &value.data {
-        Data::Func { kind: FuncKind::Expr, name: None, async_, generator, .. } => Some((*async_, *generator)),
-        Data::Func { kind: FuncKind::Arrow, body, async_, generator, .. } => {
+        Data::Func {
+            kind: FuncKind::Expr,
+            name: None,
+            async_,
+            generator,
+            ..
+        } => Some((*async_, *generator)),
+        Data::Func {
+            kind: FuncKind::Arrow,
+            body,
+            async_,
+            generator,
+            ..
+        } => {
             // `Array.isArray(value.body)`: a braceless arrow's body is one expression.
             // Our printer treats a single `return <expr>` as that braceless form.
             if is_braceless_arrow(body) || eval::contains_this(value) {
@@ -371,20 +444,22 @@ fn key_text(key: &Key) -> String {
 }
 
 fn regex_test(source: &str, flags: &str, text: &str) -> bool {
-    let mut pattern = String::new();
-    if flags.contains('i') {
-        pattern.push_str("(?i)");
-    }
-    if flags.contains('m') {
-        pattern.push_str("(?m)");
-    }
-    pattern.push_str(source);
-    regex::Regex::new(&pattern).is_ok_and(|re| re.is_match(text))
+    let flags = regress::Flags::new(flags.chars().map(|flag| flag as u32));
+    regress::Regex::with_flags(source, flags).is_ok_and(|regex| regex.find(text).is_some())
 }
 
 fn keys_same(a: &Key, b: &Key) -> bool {
     match (a, b) {
-        (Key::Static { name: n1, quote: q1 }, Key::Static { name: n2, quote: q2 }) => n1 == n2 && q1 == q2,
+        (
+            Key::Static {
+                name: n1,
+                quote: q1,
+            },
+            Key::Static {
+                name: n2,
+                quote: q2,
+            },
+        ) => n1 == n2 && q1 == q2,
         (Key::Private(n1), Key::Private(n2)) => n1 == n2,
         (Key::Computed(e1), Key::Computed(e2)) => Rc::ptr_eq(e1, e2),
         _ => false,
@@ -398,13 +473,23 @@ pub(crate) fn unsafe_arrow(n: &N, cx: &Cx) -> Option<N> {
     if !cx.opts.unsafe_arrows || cx.opts.ecma < 2015 {
         return None;
     }
-    let Data::Func { kind: FuncKind::Expr, name: None, args, body, async_, generator: false } = &n.data else {
+    let Data::Func {
+        kind: FuncKind::Expr,
+        name: None,
+        args,
+        body,
+        async_,
+        generator: false,
+    } = &n.data
+    else {
         return None;
     };
     let table = cx.syms.as_ref();
     match table.and_then(|t| t.scope_of(n).map(|s| (t, s))) {
         Some((t, s)) => {
-            if t.scope_uses_arguments.get(s).copied().unwrap_or(false) || t.scope_pinned.get(s).copied().unwrap_or(false) {
+            if t.scope_uses_arguments.get(s).copied().unwrap_or(false)
+                || t.scope_pinned.get(s).copied().unwrap_or(false)
+            {
                 return None;
             }
         }
@@ -425,7 +510,17 @@ pub(crate) fn unsafe_arrow(n: &N, cx: &Cx) -> Option<N> {
         return None;
     }
     // `make_node(AST_Arrow, self, self)`: the function's scope and variables.
-    let arrow = atom(n, Data::Func { kind: FuncKind::Arrow, name: None, args: args.clone(), body: body.clone(), async_: *async_, generator: false });
+    let arrow = atom(
+        n,
+        Data::Func {
+            kind: FuncKind::Arrow,
+            name: None,
+            args: args.clone(),
+            body: body.clone(),
+            async_: *async_,
+            generator: false,
+        },
+    );
     if let Some(table) = table {
         table.copy_binding(n, &arrow);
     }

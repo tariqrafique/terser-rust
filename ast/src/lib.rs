@@ -16,9 +16,8 @@ pub mod prof;
 pub mod unicode;
 mod walk;
 pub use walk::{
-    check_ids, children_backwards, data_children, deep_clone, deep_clone_with, map_children, map_children_same, terser_type, transform_children,
-    walk,
-    walk_children,
+    check_ids, children_backwards, data_children, deep_clone, deep_clone_with, map_children,
+    map_children_same, terser_type, transform_children, walk, walk_children,
 };
 
 pub type N = Rc<Node>;
@@ -50,7 +49,11 @@ impl std::ops::Deref for Comments {
 
 impl From<Vec<Comment>> for Comments {
     fn from(list: Vec<Comment>) -> Self {
-        Comments(if list.is_empty() { None } else { Some(Box::new(list)) })
+        Comments(if list.is_empty() {
+            None
+        } else {
+            Some(Box::new(list))
+        })
     }
 }
 
@@ -62,6 +65,8 @@ impl std::fmt::Debug for Comments {
 
 #[derive(Clone, Debug)]
 pub struct Tok {
+    /// Source file key used by source maps; `"0"` for a single unnamed input.
+    pub file: String,
     pub line: u32,
     pub col: u32,
     pub pos: u32,
@@ -102,6 +107,21 @@ fn mint() -> NodeId {
 /// numbered from zero.
 pub fn reset_ids() {
     NEXT_ID.with(|c| c.set(0));
+}
+
+/// Reserve ids above every node in an existing tree before minting new nodes beside it.
+pub fn reserve_ids(root: &N) {
+    let mut next = NEXT_ID.with(Cell::get);
+    walk(root, &mut |node| {
+        let id: u32 = node
+            .id()
+            .index()
+            .try_into()
+            .expect("node id exceeds the id space");
+        next = next.max(id.checked_add(1).expect("node id overflow"));
+        false
+    });
+    NEXT_ID.with(|counter| counter.set(counter.get().max(next)));
 }
 
 /// The number of ids minted since [`reset_ids`]: an upper bound for dense tables.
@@ -155,7 +175,11 @@ pub fn is_some_comment(ty: &str, value: &str) -> bool {
     let b = value.as_bytes();
     if b.contains(&b'@') {
         let lower = value.to_ascii_lowercase();
-        if lower.contains("@preserve") || lower.contains("@copyright") || lower.contains("@lic") || lower.contains("@cc_on") {
+        if lower.contains("@preserve")
+            || lower.contains("@copyright")
+            || lower.contains("@lic")
+            || lower.contains("@cc_on")
+        {
             return true;
         }
     }
@@ -202,7 +226,9 @@ impl IdBits {
     #[inline]
     pub fn contains(&self, id: &NodeId) -> bool {
         let i = id.0 as usize;
-        self.words.get(i >> 6).is_some_and(|w| w >> (i & 63) & 1 != 0)
+        self.words
+            .get(i >> 6)
+            .is_some_and(|w| w >> (i & 63) & 1 != 0)
     }
 
     /// Add `id`; true when it was not in the set.
@@ -318,51 +344,93 @@ pub enum MethodKind {
 
 #[derive(Clone, Debug)]
 pub enum Data {
-    Toplevel { body: Vec<N> },
+    Toplevel {
+        body: Vec<N>,
+    },
     Directive {
         value: String,
         quote: char,
         /// UTF-16 units when `value` cannot hold lone surrogates.
         units: Option<Vec<u16>>,
     },
-    Simple { body: N },
+    Simple {
+        body: N,
+    },
     Empty,
-    Block { body: Vec<N> },
-    Labeled { label: N, body: N },
+    Block {
+        body: Vec<N>,
+    },
+    Labeled {
+        label: N,
+        body: N,
+    },
     Debugger,
-    Do { body: N, cond: N },
-    While { cond: N, body: N },
+    Do {
+        body: N,
+        cond: N,
+    },
+    While {
+        cond: N,
+        body: N,
+    },
     For {
         init: Option<N>,
         cond: Option<N>,
         step: Option<N>,
         body: N,
     },
-    ForIn { init: N, object: N, body: N },
+    ForIn {
+        init: N,
+        object: N,
+        body: N,
+    },
     ForOf {
         init: N,
         object: N,
         body: N,
         await_: bool,
     },
-    With { expr: N, body: N },
-    If { cond: N, body: N, alt: Option<N> },
-    Switch { expr: N, body: Vec<N> },
-    Case { expr: N, body: Vec<N> },
-    Default { body: Vec<N> },
+    With {
+        expr: N,
+        body: N,
+    },
+    If {
+        cond: N,
+        body: N,
+        alt: Option<N>,
+    },
+    Switch {
+        expr: N,
+        body: Vec<N>,
+    },
+    Case {
+        expr: N,
+        body: Vec<N>,
+    },
+    Default {
+        body: Vec<N>,
+    },
     Try {
         body: N,
         catch: Option<N>,
         finally: Option<N>,
     },
-    Catch { arg: Option<N>, body: N },
-    Finally { body: N },
+    Catch {
+        arg: Option<N>,
+        body: N,
+    },
+    Finally {
+        body: N,
+    },
     Defs {
         kind: DefKind,
         defs: Vec<N>,
         await_: bool,
     },
-    VarDef { name: N, value: Option<N> },
+    VarDef {
+        name: N,
+        value: Option<N>,
+    },
     Func {
         kind: FuncKind,
         name: Option<N>,
@@ -377,10 +445,18 @@ pub enum Data {
         extends: Option<N>,
         props: Vec<N>,
     },
-    Return { value: Option<N> },
-    Throw { value: N },
-    Break { label: Option<N> },
-    Continue { label: Option<N> },
+    Return {
+        value: Option<N>,
+    },
+    Throw {
+        value: N,
+    },
+    Break {
+        label: Option<N>,
+    },
+    Continue {
+        label: Option<N>,
+    },
     Import {
         imported_name: Option<N>,
         imported_names: Option<Vec<N>>,
@@ -395,7 +471,10 @@ pub enum Data {
         module_name: Option<N>,
         attributes: Option<N>,
     },
-    NameMap { foreign: N, name: N },
+    NameMap {
+        foreign: N,
+        name: N,
+    },
     Symbol {
         name: String,
         kind: SymKind,
@@ -409,18 +488,30 @@ pub enum Data {
     False,
     Infinity,
     /// `raw` is the source spelling. The printer uses it inside `use asm`.
-    Number { value: f64, raw: String },
-    BigInt { value: String },
+    Number {
+        value: f64,
+        raw: String,
+    },
+    BigInt {
+        value: String,
+    },
     String {
         value: String,
         quote: char,
         /// UTF-16 units when `value` cannot hold lone surrogates.
         units: Option<Vec<u16>>,
     },
-    RegExp { source: String, flags: String },
-    Array { elements: Vec<N> },
+    RegExp {
+        source: String,
+        flags: String,
+    },
+    Array {
+        elements: Vec<N>,
+    },
     Hole,
-    Object { props: Vec<N> },
+    Object {
+        props: Vec<N>,
+    },
     Prop {
         method: Option<MethodKind>,
         key: Key,
@@ -436,10 +527,19 @@ pub enum Data {
         static_: bool,
         private: bool,
     },
-    StaticBlock { body: Vec<N> },
-    Spread { expr: N },
-    Destructuring { array: bool, names: Vec<N> },
-    Seq { exprs: Vec<N> },
+    StaticBlock {
+        body: Vec<N>,
+    },
+    Spread {
+        expr: N,
+    },
+    Destructuring {
+        array: bool,
+        names: Vec<N>,
+    },
+    Seq {
+        exprs: Vec<N>,
+    },
     Dot {
         expr: N,
         prop: String,
@@ -447,30 +547,64 @@ pub enum Data {
         quote: Option<char>,
         private: bool,
     },
-    Sub { expr: N, prop: N, optional: bool },
-    Chain { expr: N },
+    Sub {
+        expr: N,
+        prop: N,
+        optional: bool,
+    },
+    Chain {
+        expr: N,
+    },
     Call {
         expr: N,
         args: Vec<N>,
         optional: bool,
         is_new: bool,
     },
-    Unary { op: String, expr: N, prefix: bool },
-    Binary { op: String, left: N, right: N },
+    Unary {
+        op: String,
+        expr: N,
+        prefix: bool,
+    },
+    Binary {
+        op: String,
+        left: N,
+        right: N,
+    },
     Assign {
         op: String,
         left: N,
         right: N,
         logical: bool,
     },
-    DefaultAssign { left: N, right: N },
-    Cond { cond: N, cons: N, alt: N },
-    Await { expr: N },
-    Yield { expr: Option<N>, star: bool },
-    Template { segments: Vec<Seg> },
-    TaggedTemplate { tag: N, template: N },
+    DefaultAssign {
+        left: N,
+        right: N,
+    },
+    Cond {
+        cond: N,
+        cons: N,
+        alt: N,
+    },
+    Await {
+        expr: N,
+    },
+    Yield {
+        expr: Option<N>,
+        star: bool,
+    },
+    Template {
+        segments: Vec<Seg>,
+    },
+    TaggedTemplate {
+        tag: N,
+        template: N,
+    },
     ImportMeta,
-    PrivateIn { key: N, value: N },
+    PrivateIn {
+        key: N,
+        value: N,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -492,7 +626,13 @@ impl Node {
 
     /// terser `new AST_X({ start, end, .. })` (the parser): a new id.
     pub fn spanned(start: Option<Rc<Tok>>, end: Option<Rc<Tok>>, data: Data) -> N {
-        Rc::new(Node { id: mint(), start, end, data, ann: std::cell::Cell::new(0) })
+        Rc::new(Node {
+            id: mint(),
+            start,
+            end,
+            data,
+            ann: std::cell::Cell::new(0),
+        })
     }
 
     /// terser `make_node(X, orig, {..})`: a new id with `orig`'s span.
@@ -514,9 +654,20 @@ impl Node {
     pub fn rebuild(&self, data: Data) -> N {
         #[cfg(debug_assertions)]
         data_children(&data, &mut |c| {
-            assert!(c.id != self.id, "rebuild: {} {:?} holds itself as a child", terser_type(self), self.id)
+            assert!(
+                c.id != self.id,
+                "rebuild: {} {:?} holds itself as a child",
+                terser_type(self),
+                self.id
+            )
         });
-        Rc::new(Node { id: self.id, start: self.start.clone(), end: self.end.clone(), data, ann: self.ann.clone() })
+        Rc::new(Node {
+            id: self.id,
+            start: self.start.clone(),
+            end: self.end.clone(),
+            data,
+            ann: self.ann.clone(),
+        })
     }
 
     /// terser `has_annotation(node, mask)`.
@@ -549,7 +700,13 @@ impl Node {
     }
 
     pub fn is_arrow(&self) -> bool {
-        matches!(self.data, Data::Func { kind: FuncKind::Arrow, .. })
+        matches!(
+            self.data,
+            Data::Func {
+                kind: FuncKind::Arrow,
+                ..
+            }
+        )
     }
 
     pub fn is_lambda(&self) -> bool {
@@ -557,11 +714,23 @@ impl Node {
     }
 
     pub fn is_defun(&self) -> bool {
-        matches!(self.data, Data::Func { kind: FuncKind::Decl, .. })
+        matches!(
+            self.data,
+            Data::Func {
+                kind: FuncKind::Decl,
+                ..
+            }
+        )
     }
 
     pub fn is_function_expr(&self) -> bool {
-        matches!(self.data, Data::Func { kind: FuncKind::Expr, .. })
+        matches!(
+            self.data,
+            Data::Func {
+                kind: FuncKind::Expr,
+                ..
+            }
+        )
     }
 
     pub fn is_constant(&self) -> bool {
@@ -612,7 +781,10 @@ impl Node {
     }
 
     pub fn is_binary(&self) -> bool {
-        matches!(self.data, Data::Binary { .. } | Data::Assign { .. } | Data::DefaultAssign { .. })
+        matches!(
+            self.data,
+            Data::Binary { .. } | Data::Assign { .. } | Data::DefaultAssign { .. }
+        )
     }
 
     pub fn is_assign(&self) -> bool {
@@ -655,7 +827,10 @@ pub fn is_basic_identifier(name: &str) -> bool {
     // Only ASCII characters pass, so the bytes can be looked at one by one.
     match name.as_bytes() {
         [first, rest @ ..] => {
-            (first.is_ascii_alphabetic() || *first == b'_' || *first == b'$') && rest.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$')
+            (first.is_ascii_alphabetic() || *first == b'_' || *first == b'$')
+                && rest
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$')
         }
         [] => false,
     }

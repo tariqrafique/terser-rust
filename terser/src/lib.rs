@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![recursion_limit = "256"]
 
 //! Public minify API. The harness compares this function's output, byte for
 //! byte, with terser 5.46.2.
@@ -10,7 +11,8 @@ mod source_map;
 #[global_allocator]
 static GLOBAL: malloc::Mimalloc = malloc::Mimalloc;
 use scope::propmangle::{self, KeepQuoted, PropOptions};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 /// Minify options in the terser 5.46.2 JSON shape.
 ///
@@ -26,6 +28,38 @@ use std::collections::HashMap;
 pub struct Options {
     value: Value,
     pipeline: Pipeline,
+}
+
+/// Rust callbacks for function-valued Terser options.
+///
+/// Callbacks are invoked only when the corresponding JSON option is a tagged
+/// function value. They are shared between the variable and property manglers
+/// only when both callback fields are set explicitly.
+#[derive(Clone, Default)]
+pub struct MinifyCallbacks {
+    /// Predicate for a compressor call node passed to `compress.pure_funcs`.
+    pub pure_funcs: Option<Arc<dyn Fn(&ast::N) -> bool + Send + Sync>>,
+    /// Predicate for a top-level binding name passed to `compress.top_retain`.
+    pub top_retain: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    /// Filter for each comment passed to `format.comments`.
+    pub comments: Option<Arc<dyn Fn(&ast::Comment) -> bool + Send + Sync>>,
+    /// Custom `nth_identifier.get(n)` for variable and class mangling.
+    pub nth_identifier: Option<Arc<dyn Fn(i32) -> String + Send + Sync>>,
+    /// Custom `nth_identifier.get(n)` for property mangling.
+    pub property_nth_identifier: Option<Arc<dyn Fn(i32) -> String + Send + Sync>>,
+}
+
+/// Rust forms corresponding to the input shapes accepted by `terser.minify`.
+pub enum MinifyInput<'a> {
+    /// One source string, whose source-map key is `"0"`.
+    Code(&'a str),
+    /// Ordered named source files, optionally appended to an existing top-level AST.
+    Files {
+        files: Vec<(String, String)>,
+        toplevel: Option<ast::N>,
+    },
+    /// An already parsed top-level AST.
+    Ast(ast::N),
 }
 
 /// Which terser entry point the options are for.
@@ -74,13 +108,20 @@ impl Options {
 }
 
 /// Successful minify output.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Output {
-    pub code: String,
+    /// Generated JavaScript, or `None` when `format.code` is false.
+    pub code: Option<String>,
+    /// The minified AST when `format.ast` is true.
+    pub ast: Option<ast::N>,
     /// Generated source map: a JSON string by default, or an object with `asObject`.
     pub map: Option<Value>,
-    /// Decoded source-map segments when the top-level `decoded_map` option is enabled.
+    /// Decoded source-map segments, returned whenever source-map generation is enabled.
     pub decoded_map: Option<Value>,
+    /// Updated `nameCache` data; `minify_mut` also writes it back into `Options`.
+    pub updated_name_cache: Option<Value>,
+    /// Per-phase durations in seconds when `timings` is enabled.
+    pub timings: Option<BTreeMap<String, f64>>,
 }
 
 /// Failure from [`minify`].
@@ -88,7 +129,7 @@ pub struct Output {
 /// A syntax error carries what terser's `JS_Parse_Error` does: `name` `SyntaxError`, `line`,
 /// `col`, `pos` (an offset in UTF-16 code units) and `filename` (`"0"`, the key terser gives a
 /// single string input). The board matches the oracle's canonical error text on `name`,
-/// `message`, `line` and `col`. Other failures use name `error`, or the JavaScript error's
+/// `message`, `line` and `col`. Other failures use name `Error`, or the JavaScript error's
 /// name, and have no position.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MinifyError {
@@ -98,17 +139,19 @@ pub struct MinifyError {
     col: Option<i64>,
     pos: Option<i64>,
     filename: Option<String>,
+    defs: Option<Value>,
 }
 
 impl MinifyError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
-            name: "error".into(),
+            name: "Error".into(),
             message: message.into(),
             line: None,
             col: None,
             pos: None,
             filename: None,
+            defs: None,
         }
     }
 
@@ -121,11 +164,12 @@ impl MinifyError {
             col: None,
             pos: None,
             filename: None,
+            defs: None,
         }
     }
 
     /// terser's `DefaultsError`: the option `key` is not one `parse` takes.
-    fn not_supported(key: &str) -> Self {
+    fn not_supported(key: &str, defs: Value) -> Self {
         Self {
             name: "DefaultsError".into(),
             message: format!("`{key}` is not a supported option"),
@@ -133,6 +177,7 @@ impl MinifyError {
             col: None,
             pos: None,
             filename: None,
+            defs: Some(defs),
         }
     }
 
@@ -145,6 +190,7 @@ impl MinifyError {
             pos: Some(pos as i64),
             // `minify` parses a string input as the one file `"0"`.
             filename: Some("0".into()),
+            defs: None,
         }
     }
 
@@ -179,6 +225,18 @@ impl MinifyError {
     pub fn message(&self) -> &str {
         &self.message
     }
+
+    /// Supported options exposed by terser's `DefaultsError`.
+    pub fn defs(&self) -> Option<&Value> {
+        self.defs.as_ref()
+    }
+
+    fn with_filename(mut self, filename: Option<&str>) -> Self {
+        if self.name == "SyntaxError" {
+            self.filename = filename.map(str::to_owned);
+        }
+        self
+    }
 }
 
 /// `name`, `message`, `line` and `col` only: tools read the text (`tools/rollup-check.py`,
@@ -205,29 +263,208 @@ impl std::error::Error for MinifyError {}
 
 /// Minify `src` with `opts`.
 pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
-    // Node ids are compared within this tree only; number it from zero.
-    ast::reset_ids();
-    ast::take_early_check();
-    // `parse` options are checked with `defaults(.., true)`, which throws on a key it does not
-    // know. `experimental_typescript` (terser 5.50) is the one a caller of 5.46.2 might pass.
-    if opts
-        .as_value()
-        .get("parse")
-        .and_then(Value::as_object)
-        .is_some_and(|p| p.contains_key("experimental_typescript"))
-    {
-        return Err(MinifyError::not_supported("experimental_typescript"));
+    minify_input(MinifyInput::Code(src), opts)
+}
+
+/// Synchronous counterpart of upstream Terser's `minify_sync`.
+///
+/// The Rust implementation is synchronous already, so this is a named API alias.
+pub fn minify_sync(src: &str, opts: &Options) -> Result<Output, MinifyError> {
+    minify(src, opts)
+}
+
+/// Minify with Rust closures for function-valued Terser options.
+pub fn minify_with_callbacks(
+    src: &str,
+    opts: &Options,
+    callbacks: &MinifyCallbacks,
+) -> Result<Output, MinifyError> {
+    minify_input_with_callbacks(MinifyInput::Code(src), opts, callbacks)
+}
+
+/// Minify and write the updated name cache back into the mutable options object.
+pub fn minify_mut(src: &str, opts: &mut Options) -> Result<Output, MinifyError> {
+    let output = minify(src, opts)?;
+    if let Some(cache) = &output.updated_name_cache {
+        opts.value["nameCache"] = cache.clone();
     }
-    let comments = ast::comments_noted();
-    let ast = ast::prof::time("parse", || {
-        parser::parse_with(src, &parser::ParseOptions::from_minify(opts.as_value()))
+    Ok(output)
+}
+
+/// Minify and write back the name cache, with function-valued options implemented by closures.
+pub fn minify_mut_with_callbacks(
+    src: &str,
+    opts: &mut Options,
+    callbacks: &MinifyCallbacks,
+) -> Result<Output, MinifyError> {
+    let output = minify_with_callbacks(src, opts, callbacks)?;
+    if let Some(cache) = &output.updated_name_cache {
+        opts.value["nameCache"] = cache.clone();
+    }
+    Ok(output)
+}
+
+/// Minify one of the source, named-file, or AST input forms.
+pub fn minify_input(input: MinifyInput<'_>, opts: &Options) -> Result<Output, MinifyError> {
+    minify_input_inner(input, opts, None)
+}
+
+/// Minify any input form with Rust closures for function-valued Terser options.
+pub fn minify_input_with_callbacks(
+    input: MinifyInput<'_>,
+    opts: &Options,
+    callbacks: &MinifyCallbacks,
+) -> Result<Output, MinifyError> {
+    minify_input_inner_with_callbacks(input, opts, None, Some(callbacks))
+}
+
+/// Minify any input form with Rust option callbacks and a source-map URL resolver.
+pub fn minify_input_with_callbacks_and_source_map_resolver(
+    input: MinifyInput<'_>,
+    opts: &Options,
+    callbacks: &MinifyCallbacks,
+    resolver: Option<&dyn Fn(&str) -> Result<Value, String>>,
+) -> Result<Output, MinifyError> {
+    minify_input_inner_with_callbacks(input, opts, resolver, Some(callbacks))
+}
+
+/// Minify named source files in the supplied order.
+pub fn minify_files(files: Vec<(String, String)>, opts: &Options) -> Result<Output, MinifyError> {
+    minify_input(
+        MinifyInput::Files {
+            files,
+            toplevel: None,
+        },
+        opts,
+    )
+}
+
+/// Append named source files to an existing top-level AST before minifying.
+pub fn minify_files_with_toplevel(
+    files: Vec<(String, String)>,
+    toplevel: ast::N,
+    opts: &Options,
+) -> Result<Output, MinifyError> {
+    minify_input(
+        MinifyInput::Files {
+            files,
+            toplevel: Some(toplevel),
+        },
+        opts,
+    )
+}
+
+/// Minify an already parsed top-level AST.
+pub fn minify_ast(tree: ast::N, opts: &Options) -> Result<Output, MinifyError> {
+    minify_input(MinifyInput::Ast(tree), opts)
+}
+
+/// Minify with a resolver for URL-backed sections in `sourceMap.content`.
+///
+/// The resolver returns the parsed version-3 source map for the requested URL. Resolver failures
+/// are propagated as minification errors; recursive URL sections are rejected.
+pub fn minify_with_source_map_resolver(
+    src: &str,
+    opts: &Options,
+    resolver: &impl Fn(&str) -> Result<Value, String>,
+) -> Result<Output, MinifyError> {
+    minify_input_inner(MinifyInput::Code(src), opts, Some(resolver))
+}
+
+/// Minify with a resolver for URL-backed sections in `sourceMap.content`.
+pub fn minify_input_with_source_map_resolver(
+    input: MinifyInput<'_>,
+    opts: &Options,
+    resolver: Option<&dyn Fn(&str) -> Result<Value, String>>,
+) -> Result<Output, MinifyError> {
+    minify_input_inner(input, opts, resolver)
+}
+
+fn minify_input_inner(
+    input: MinifyInput<'_>,
+    opts: &Options,
+    resolver: Option<&dyn Fn(&str) -> Result<Value, String>>,
+) -> Result<Output, MinifyError> {
+    minify_input_inner_with_callbacks(input, opts, resolver, None)
+}
+
+fn minify_input_inner_with_callbacks(
+    input: MinifyInput<'_>,
+    opts: &Options,
+    resolver: Option<&dyn Fn(&str) -> Result<Value, String>>,
+    callbacks: Option<&MinifyCallbacks>,
+) -> Result<Output, MinifyError> {
+    if !opts.as_value().get("timings").is_some_and(truthy) {
+        return minify_input_inner_impl(input, opts, resolver, callbacks);
+    }
+
+    let profile_was_enabled = ast::prof::enabled();
+    let previous_profile = ast::prof::take();
+    ast::prof::enable(true);
+    let start = std::time::Instant::now();
+    let result = minify_input_inner_impl(input, opts, resolver, callbacks);
+    let total_seconds = start.elapsed().as_secs_f64();
+    let measured = ast::prof::take();
+    ast::prof::enable(profile_was_enabled);
+    for (name, elapsed, calls) in previous_profile {
+        ast::prof::add_many(name, elapsed, calls);
+    }
+
+    result.map(|mut output| {
+        let phase_seconds = |name: &str| {
+            measured
+                .iter()
+                .filter(|(phase, _, _)| *phase == name)
+                .map(|(_, elapsed, _)| elapsed.as_secs_f64())
+                .sum::<f64>()
+        };
+        let scope_seconds = phase_seconds("mangle.walk") + phase_seconds("mangle.resolve");
+        let mut timings = BTreeMap::new();
+        timings.insert("parse".into(), phase_seconds("parse"));
+        timings.insert("rename".into(), phase_seconds("rename"));
+        timings.insert("compress".into(), phase_seconds("compress"));
+        timings.insert("scope".into(), scope_seconds);
+        timings.insert(
+            "mangle".into(),
+            (phase_seconds("mangle") - scope_seconds).max(0.0),
+        );
+        timings.insert("properties".into(), phase_seconds("properties"));
+        timings.insert("format".into(), phase_seconds("print"));
+        timings.insert("total".into(), total_seconds);
+        output.timings = Some(timings);
+        output
     })
-    .map_err(parse_error)?;
+}
+
+fn minify_input_inner_impl(
+    input: MinifyInput<'_>,
+    opts: &Options,
+    resolver: Option<&dyn Fn(&str) -> Result<Value, String>>,
+    callbacks: Option<&MinifyCallbacks>,
+) -> Result<Output, MinifyError> {
+    // Keep an appended or supplied tree's ids distinct from nodes minted during this call.
+    match &input {
+        MinifyInput::Ast(tree) => ast::reserve_ids(tree),
+        MinifyInput::Files {
+            toplevel: Some(tree),
+            ..
+        } => ast::reserve_ids(tree),
+        _ => ast::reset_ids(),
+    }
+    ast::take_early_check();
+    validate_options(opts.as_value())?;
+    let comments = ast::comments_noted();
+    let (mut ast, source_files, input_source) =
+        ast::prof::time("parse", || parse_input(input, opts.as_value()))?;
     let resolved = resolve_options(opts.as_value());
+    ast = ast::prof::time("rename", || apply_wrappers(ast, opts.as_value()))?;
     // terser's `figure_out_scope` throws on a name declared twice where a scope may not hold it,
     // on an `import` or `export` below the top level, and on a label out of scope. The compressor
     // runs it first, `mangle` otherwise; with neither it does not run at all.
     let compress_on = !matches!(resolved.get("compress"), Some(Value::Bool(false)));
+    if compress_on {
+        validate_section(resolved.get("compress"), "compress")?;
+    }
     // The `Compressor` constructor parses the `@` values of `compress.global_defs` as expressions
     // (a parse of its own: no file) and throws what the parser throws.
     if compress_on {
@@ -281,8 +518,29 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     } else {
         ast
     };
+    let pure_funcs_callback = is_tagged_function(
+        resolved
+            .get("compress")
+            .and_then(|compress| compress.get("pure_funcs")),
+    )
+    .then(|| callbacks.and_then(|callbacks| callbacks.pure_funcs.clone()))
+    .flatten();
+    let top_retain_callback = is_tagged_function(
+        resolved
+            .get("compress")
+            .and_then(|compress| compress.get("top_retain")),
+    )
+    .then(|| callbacks.and_then(|callbacks| callbacks.top_retain.clone()))
+    .flatten();
     let ast = {
-        let compressed = ast::prof::time("compress", || compress::compress(&ast, &resolved));
+        let compressed = ast::prof::time("compress", || {
+            compress::compress_with_callbacks(
+                &ast,
+                &resolved,
+                pure_funcs_callback,
+                top_retain_callback,
+            )
+        });
         // The check of the compressor's scope pass is made on the tree it was given, when the
         // parse or the compressor saw a sign that it can fail.
         if compress_on && ast::take_early_check() {
@@ -296,15 +554,32 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
     if let Some((name, message)) = compress::take_error() {
         return Err(MinifyError::thrown(name, message));
     }
-    let format = codegen::OutputOptions::from_minify(opts.as_value());
+    let mut format = codegen::OutputOptions::from_minify(opts.as_value());
+    if is_tagged_function(
+        resolved
+            .get("format")
+            .and_then(|format| format.get("comments")),
+    ) {
+        if let Some(callback) = callbacks.and_then(|callbacks| callbacks.comments.clone()) {
+            format.comments = codegen::Comments::Callback(callback);
+        }
+    }
+    let code_enabled = !resolved
+        .get("format")
+        .and_then(|format| format.get("code"))
+        .is_some_and(|code| !truthy(code));
+    let ast_requested = resolved
+        .get("format")
+        .and_then(|format| format.get("ast"))
+        .is_some_and(truthy);
     let source_map_value = opts.as_value().get("sourceMap");
-    let source_map_enabled = source_map::enabled(source_map_value);
+    let source_map_enabled = code_enabled && source_map::enabled(source_map_value);
     let source_map_options =
         source_map::SourceMapOptions::from_value(source_map_value.unwrap_or(&Value::Null));
     // The comments read since the parse began (in the source, in a `global_defs` expression)
     // are all that the tree can hold: the prints need not look for more.
     let (all, some) = ast::comments_noted();
-    let (mut code, mappings) =
+    let (mut code, mappings, output_ast, cache_update) =
         codegen::with_comment_counts(all - comments.0, some - comments.1, || {
             minify_print(
                 opts,
@@ -314,11 +589,23 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
                 annotated,
                 &format,
                 source_map_enabled,
+                code_enabled,
+                ast_requested,
+                callbacks,
             )
         })?;
     let (map, decoded_map) = if source_map_enabled {
-        let (map_object, decoded_object, map_json) =
-            source_map::encode(&mappings, &source_map_options, src).map_err(MinifyError::new)?;
+        let (map_object, decoded_object, map_json) = source_map::encode(
+            &mappings,
+            &source_map_options,
+            &input_source,
+            &source_files,
+            resolver,
+        )
+        .map_err(MinifyError::new)?;
+        let code = code
+            .as_mut()
+            .expect("source-map generation requires printed code");
         if let Some(url) = source_map_options.url.as_deref() {
             let url = if url == "inline" {
                 source_map::inline_url(&map_json)
@@ -333,20 +620,218 @@ pub fn minify(src: &str, opts: &Options) -> Result<Output, MinifyError> {
         } else {
             Value::String(map_json)
         };
-        let decoded = opts
-            .as_value()
-            .get("decoded_map")
-            .is_some_and(truthy)
-            .then_some(decoded_object);
-        (Some(map), decoded)
+        (Some(map), Some(decoded_object))
     } else {
         (None, None)
     };
+    let updated_name_cache = update_name_cache(opts.as_value(), cache_update);
     Ok(Output {
         code,
+        ast: output_ast,
         map,
         decoded_map,
+        updated_name_cache,
+        timings: None,
     })
+}
+
+fn parse_input(
+    input: MinifyInput<'_>,
+    options: &Value,
+) -> Result<(ast::N, Vec<(String, String)>, String), MinifyError> {
+    validate_section(options.get("parse"), "parse")?;
+    let parse_options = parser::ParseOptions::from_minify(options);
+    match input {
+        MinifyInput::Code(source) => {
+            let mut parse_options = parse_options;
+            parse_options.filename = Some("0".into());
+            parse_options.source_file = Some("0".into());
+            let filename = parse_options.filename.clone().unwrap_or_else(|| "0".into());
+            if options
+                .get("parse")
+                .and_then(|parse| parse.get("expression"))
+                .is_some_and(truthy)
+            {
+                parser::parse_expression(source)
+                    .map_err(parse_error)
+                    .map_err(|error| error.with_filename(Some(&filename)))?;
+                return Err(MinifyError::thrown(
+                    "TypeError",
+                    "toplevel.resolve_defines is not a function",
+                ));
+            }
+            let tree = parser::parse_with(source, &parse_options)
+                .map_err(parse_error)
+                .map_err(|error| error.with_filename(Some(&filename)))?;
+            Ok((
+                tree,
+                vec![("0".into(), source.to_owned())],
+                source.to_owned(),
+            ))
+        }
+        MinifyInput::Files { files, toplevel } => {
+            if files.is_empty() {
+                return Err(MinifyError::new("no source file given"));
+            }
+            let inline_input_map = options
+                .get("sourceMap")
+                .and_then(|value| value.get("content"))
+                .and_then(Value::as_str)
+                == Some("inline");
+            let multiple_files = files.len() > 1;
+            let mut body = Vec::new();
+            let mut start = None;
+            let mut end = None;
+            if let Some(tree) = toplevel {
+                let ast::Data::Toplevel { body: existing } = &tree.data else {
+                    return Err(MinifyError::thrown(
+                        "TypeError",
+                        "parse.toplevel must be an AST_Toplevel",
+                    ));
+                };
+                body.extend(existing.iter().cloned());
+                start = tree.start.clone();
+                end = tree.end.clone();
+            }
+            let mut source_files = Vec::with_capacity(files.len());
+            let mut sources = Vec::with_capacity(files.len());
+            for (filename, source) in files {
+                let mut parse_options = parse_options.clone();
+                parse_options.filename = Some(filename.clone());
+                parse_options.source_file = Some(filename.clone());
+                let tree = parser::parse_with(&source, &parse_options)
+                    .map_err(parse_error)
+                    .map_err(|error| error.with_filename(Some(&filename)))?;
+                if inline_input_map && multiple_files {
+                    return Err(MinifyError::new(
+                        "inline source map only works with singular input",
+                    ));
+                }
+                let ast::Data::Toplevel { body: statements } = &tree.data else {
+                    return Err(MinifyError::thrown(
+                        "TypeError",
+                        "parser returned a non-toplevel AST",
+                    ));
+                };
+                if start.is_none() {
+                    start = tree.start.clone();
+                }
+                end = tree.end.clone().or(end);
+                body.extend(statements.iter().cloned());
+                source_files.push((filename, source.clone()));
+                sources.push(source);
+            }
+            let tree = ast::Node::spanned(start, end, ast::Data::Toplevel { body });
+            Ok((tree, source_files, sources.join("\n")))
+        }
+        MinifyInput::Ast(tree) => {
+            if !matches!(tree.data, ast::Data::Toplevel { .. }) {
+                return Err(MinifyError::thrown(
+                    "TypeError",
+                    "minify input AST must be an AST_Toplevel",
+                ));
+            }
+            if options
+                .get("sourceMap")
+                .and_then(|value| value.get("includeSources"))
+                .is_some_and(truthy)
+            {
+                return Err(MinifyError::thrown(
+                    "TypeError",
+                    "original source content unavailable",
+                ));
+            }
+            Ok((tree, Vec::new(), String::new()))
+        }
+    }
+}
+
+fn apply_wrappers(mut tree: ast::N, options: &Value) -> Result<ast::N, MinifyError> {
+    if let Some(wrap) = options.get("wrap").filter(|value| truthy(value)) {
+        let name = wrap
+            .as_str()
+            .map_or_else(|| wrap.to_string(), str::to_owned);
+        let source = format!(
+            "(function(exports){{__TERSER_PORT_ORIGINAL__();}})(typeof {name}==\"undefined\"?{name}={{}}:{name});"
+        );
+        tree = wrap_tree(tree, &source)?;
+    }
+
+    if let Some(enclose) = options.get("enclose").filter(|value| truthy(value)) {
+        let spec = enclose.as_str().unwrap_or("");
+        let (args, values) = spec.split_once(':').unwrap_or((spec, ""));
+        let source = format!("(function({args}){{__TERSER_PORT_ORIGINAL__();}})({values});");
+        tree = wrap_tree(tree, &source)?;
+    }
+    Ok(tree)
+}
+
+fn wrap_tree(tree: ast::N, source: &str) -> Result<ast::N, MinifyError> {
+    let mut parse_options = parser::ParseOptions::default();
+    parse_options.source_file = Some(String::new());
+    let wrapper = parser::parse_with(source, &parse_options)
+        .map_err(parse_error)
+        .map_err(MinifyError::without_filename)?;
+    let ast::Data::Toplevel { body: wrapper_body } = &wrapper.data else {
+        return Err(MinifyError::new(
+            "wrapper parser returned a non-toplevel AST",
+        ));
+    };
+    let Some(statement) = wrapper_body.first() else {
+        return Err(MinifyError::new("wrapper parser returned an empty AST"));
+    };
+    let ast::Data::Simple { body: expression } = &statement.data else {
+        return Err(MinifyError::new(
+            "wrapper parser returned an invalid statement",
+        ));
+    };
+    let ast::Data::Call {
+        expr: callee,
+        args: call_args,
+        optional,
+        is_new,
+    } = &expression.data
+    else {
+        return Err(MinifyError::new("wrapper parser returned an invalid call"));
+    };
+    let ast::Data::Func {
+        kind,
+        name,
+        args: function_args,
+        async_,
+        generator,
+        ..
+    } = &callee.data
+    else {
+        return Err(MinifyError::new(
+            "wrapper parser returned an invalid function",
+        ));
+    };
+    let ast::Data::Toplevel { body } = &tree.data else {
+        return Err(MinifyError::thrown(
+            "TypeError",
+            "minify input AST must be an AST_Toplevel",
+        ));
+    };
+
+    let function = callee.rebuild(ast::Data::Func {
+        kind: *kind,
+        name: name.clone(),
+        args: function_args.clone(),
+        body: body.clone(),
+        async_: *async_,
+        generator: *generator,
+    });
+    let call = expression.rebuild(ast::Data::Call {
+        expr: function,
+        args: call_args.clone(),
+        optional: *optional,
+        is_new: *is_new,
+    });
+    let statement = statement.rebuild(ast::Data::Simple { body: call });
+    Ok(wrapper.rebuild(ast::Data::Toplevel {
+        body: vec![statement],
+    }))
 }
 
 /// A `ParseError` as terser throws it: a `JS_Parse_Error`, or the JavaScript error its own code raised.
@@ -361,7 +846,10 @@ fn parse_error(err: parser::ParseError) -> MinifyError {
 /// A `ScopeError` as terser throws it: a `JS_Parse_Error` or a plain `Error`.
 fn scope_error(err: scope::ScopeError) -> MinifyError {
     if err.name == "SyntaxError" {
-        MinifyError::syntax(err.message, err.line, err.col, err.pos)
+        let error = MinifyError::syntax(err.message, err.line, err.col, err.pos);
+        err.filename.as_deref().map_or(error.clone(), |filename| {
+            error.with_filename(Some(filename))
+        })
     } else {
         MinifyError::thrown(err.name, err.message)
     }
@@ -372,21 +860,76 @@ fn minify_print(
     opts: &Options,
     resolved: &Value,
     ast: ast::N,
-    props: Option<PropOptions>,
+    mut props: Option<PropOptions>,
     annotated: Option<std::collections::HashSet<String>>,
     format: &codegen::OutputOptions,
     collect_mappings: bool,
-) -> Result<(String, Vec<codegen::Mapping>), MinifyError> {
-    let (code, mappings) = if mangle_on(opts) {
+    code_enabled: bool,
+    ast_requested: bool,
+    callbacks: Option<&MinifyCallbacks>,
+) -> Result<
+    (
+        Option<String>,
+        Vec<codegen::Mapping>,
+        Option<ast::N>,
+        CacheUpdate,
+    ),
+    MinifyError,
+> {
+    let validate_format = || {
+        if !code_enabled {
+            return Ok(());
+        }
+        validate_section(resolved.get("format"), "format")?;
+        if resolved
+            .get("format")
+            .and_then(|format| format.get("source_map"))
+            .is_some_and(truthy)
+        {
+            return Err(MinifyError::thrown(
+                "TypeError",
+                "format_options.source_map.destroy is not a function",
+            ));
+        }
+        Ok(())
+    };
+    let variable_identifier_callback = is_tagged_function(
+        resolved
+            .get("mangle")
+            .and_then(|mangle| mangle.get("nth_identifier"))
+            .and_then(|value| value.get("get")),
+    )
+    .then(|| callbacks.and_then(|callbacks| callbacks.nth_identifier.clone()))
+    .flatten();
+    let property_identifier_callback = is_tagged_function(
+        resolved
+            .get("mangle")
+            .and_then(|mangle| mangle.get("properties"))
+            .and_then(|properties| properties.get("nth_identifier"))
+            .and_then(|value| value.get("get")),
+    )
+    .then(|| callbacks.and_then(|callbacks| callbacks.property_nth_identifier.clone()))
+    .flatten();
+    if mangle_on(opts) {
         let mut mopts = mangle_options(resolved);
+        if let Some(callback) = variable_identifier_callback {
+            mopts.nth_identifier = scope::NthIdentifier::Callback(callback);
+        }
         mopts.properties = props.is_some();
         // Without property mangling the tree printed is the tree mangled, so the mangler's
         // own print can be the output (`Mangled::code`).
-        let fused = (props.is_none() && !collect_mappings).then_some(format);
+        let fused = (props.is_none() && !collect_mappings && code_enabled).then_some(format);
+        if let (Some(props), Some(callback)) = (props.as_mut(), property_identifier_callback) {
+            props.nth_identifier = Some(scope::NthIdentifier::Callback(callback));
+        }
         let mut mangled =
             ast::prof::time("mangle", || scope::mangle_and_print(&ast, &mopts, fused))
                 .map_err(scope_error)?;
-        let ast = match &props {
+        let mut cache_update = CacheUpdate::default();
+        if opts.as_value().get("nameCache").is_some_and(truthy) {
+            cache_update.vars = Some(std::mem::take(&mut mangled.cache));
+        }
+        let property_ast = match &props {
             Some(props) => {
                 let annotated = annotated.unwrap_or_else(|| propmangle::find_annotated_props(&ast));
                 let facts = propmangle::ScopeFacts {
@@ -394,58 +937,145 @@ fn minify_print(
                     mangled: &mangled.names,
                     base54: &mangled.base54,
                 };
-                ast::prof::time("properties", || {
-                    propmangle::mangle_properties(&ast, props, &annotated, facts)
-                })
-            }
-            None => ast,
-        };
-        let printed = match mangled.code.take() {
-            Some(code) => {
-                if std::env::var_os("TERSER_CHECK_FREQ").is_some() || cfg!(debug_assertions) {
-                    let twice = codegen::print_mangled_with(
-                        &ast,
-                        &mangled.names,
-                        &mangled.privates,
-                        format,
-                    );
-                    assert!(
-                        twice == code,
-                        "print: the template with the new names differs from the print with them"
-                    );
+                let (tree, cache) = ast::prof::time("properties", || {
+                    propmangle::mangle_properties_with_cache(&ast, props, &annotated, facts)
+                });
+                if opts.as_value().get("nameCache").is_some_and(truthy) {
+                    cache_update.props = Some(cache);
                 }
-                (code, Vec::new())
+                tree
             }
-            None if collect_mappings => ast::prof::time("print", || {
-                codegen::print_mangled_with_mappings(
-                    &ast,
-                    &mangled.names,
-                    &mangled.privates,
-                    format,
-                )
-            }),
-            None => (
-                ast::prof::time("print", || {
-                    codegen::print_mangled_with(&ast, &mangled.names, &mangled.privates, format)
-                }),
-                Vec::new(),
-            ),
+            None => ast.clone(),
         };
-        ast::prof::time("drop", || drop((ast, mangled)));
-        printed
+        let output_ast = ast_requested
+            .then(|| apply_symbol_mangles(&property_ast, &mangled.names, &mangled.privates));
+        validate_format()?;
+        let printed = if !code_enabled {
+            (None, Vec::new())
+        } else {
+            match mangled.code.take() {
+                Some(code) => {
+                    if std::env::var_os("TERSER_CHECK_FREQ").is_some() || cfg!(debug_assertions) {
+                        let twice = codegen::print_mangled_with(
+                            &property_ast,
+                            &mangled.names,
+                            &mangled.privates,
+                            format,
+                        );
+                        assert!(
+                            twice == code,
+                            "print: the template with the new names differs from the print with them"
+                        );
+                    }
+                    (Some(code), Vec::new())
+                }
+                None if collect_mappings => {
+                    let (code, mappings) = ast::prof::time("print", || {
+                        codegen::print_mangled_with_mappings(
+                            &property_ast,
+                            &mangled.names,
+                            &mangled.privates,
+                            format,
+                        )
+                    });
+                    (Some(code), mappings)
+                }
+                None => (
+                    Some(ast::prof::time("print", || {
+                        codegen::print_mangled_with(
+                            &property_ast,
+                            &mangled.names,
+                            &mangled.privates,
+                            format,
+                        )
+                    })),
+                    Vec::new(),
+                ),
+            }
+        };
+        ast::prof::time("drop", || drop((ast, property_ast, mangled)));
+        Ok((printed.0, printed.1, output_ast, cache_update))
     } else {
-        let printed = if collect_mappings {
-            ast::prof::time("print", || codegen::print_with_mappings(&ast, format))
+        validate_format()?;
+        let printed = if !code_enabled {
+            (None, Vec::new())
+        } else if collect_mappings {
+            let (code, mappings) =
+                ast::prof::time("print", || codegen::print_with_mappings(&ast, format));
+            (Some(code), mappings)
         } else {
             (
-                ast::prof::time("print", || codegen::print_with(&ast, format)),
+                Some(ast::prof::time("print", || {
+                    codegen::print_with(&ast, format)
+                })),
                 Vec::new(),
             )
         };
+        let output_ast = ast_requested.then(|| ast.clone());
         ast::prof::time("drop", || drop(ast));
-        printed
-    };
-    Ok((code, mappings))
+        Ok((printed.0, printed.1, output_ast, CacheUpdate::default()))
+    }
+}
+
+#[derive(Default)]
+struct CacheUpdate {
+    vars: Option<HashMap<String, String>>,
+    props: Option<HashMap<String, String>>,
+}
+
+fn apply_symbol_mangles(
+    root: &ast::N,
+    names: &codegen::Names,
+    privates: &HashMap<String, String>,
+) -> ast::N {
+    fn walk(node: &ast::N, names: &codegen::Names, privates: &HashMap<String, String>) -> ast::N {
+        let mut mapped = ast::map_children_same(node, &mut |child| walk(child, names, privates));
+        let ast::Data::Symbol { name, kind, quote } = &mapped.data else {
+            return mapped;
+        };
+        let renamed = if *kind == ast::SymKind::Private {
+            privates.get(name).map(String::as_str)
+        } else {
+            names.get(std::rc::Rc::as_ptr(node) as usize)
+        };
+        if let Some(renamed) = renamed {
+            if renamed != name {
+                mapped = mapped.rebuild(ast::Data::Symbol {
+                    name: renamed.to_owned(),
+                    kind: *kind,
+                    quote: *quote,
+                });
+            }
+        }
+        mapped
+    }
+    walk(root, names, privates)
+}
+
+fn update_name_cache(options: &Value, update: CacheUpdate) -> Option<Value> {
+    if !options.get("nameCache").is_some_and(truthy) {
+        return None;
+    }
+    let mut cache = options
+        .get("nameCache")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(vars) = update.vars {
+        cache.insert("vars".into(), cache_to_json(vars));
+    }
+    if let Some(props) = update.props {
+        cache.insert("props".into(), cache_to_json(props));
+    }
+    Some(Value::Object(cache))
+}
+
+fn cache_to_json(cache: HashMap<String, String>) -> Value {
+    let props: serde_json::Map<String, Value> = cache
+        .into_iter()
+        .map(|(name, mangled)| (format!("${name}"), Value::String(mangled)))
+        .collect();
+    serde_json::json!({"props": Value::Object(props)})
 }
 
 /// terser `minify.js` `set_shorthand`: a top-level flag is copied into each
@@ -504,6 +1134,124 @@ fn resolve_options(value: &Value) -> Value {
     out
 }
 
+fn validate_options(value: &Value) -> Result<(), MinifyError> {
+    let Some(options) = value.as_object() else {
+        return Ok(());
+    };
+    let top = option_defaults("top");
+    check_keys(options, &top, &[])?;
+    if options.get("format").is_some_and(truthy) && options.get("output").is_some_and(truthy) {
+        return Err(MinifyError::new(
+            "Please only specify either output or format option, preferrably format.",
+        ));
+    }
+
+    validate_section(options.get("mangle"), "mangle")?;
+    if let Some(Value::Object(mangle)) = options.get("mangle") {
+        if let Some(Value::Object(properties)) = mangle.get("properties") {
+            if properties.is_empty() || properties.values().any(truthy) {
+                let defaults = option_defaults("properties");
+                check_keys(properties, &defaults, &[])?;
+            }
+        }
+    }
+    validate_section(options.get("sourceMap"), "sourceMap")?;
+    Ok(())
+}
+
+fn validate_section(value: Option<&Value>, section: &str) -> Result<(), MinifyError> {
+    let Some(Value::Object(options)) = value else {
+        return Ok(());
+    };
+    let defaults = option_defaults(section);
+    let extras = if section == "format" || section == "output" {
+        &["ast", "code"][..]
+    } else {
+        &[][..]
+    };
+    check_keys(options, &defaults, extras)
+}
+
+fn check_keys(
+    options: &serde_json::Map<String, Value>,
+    defaults: &Value,
+    extras: &[&str],
+) -> Result<(), MinifyError> {
+    let supported = defaults
+        .as_object()
+        .expect("option defaults must be an object");
+    if let Some(key) = options
+        .keys()
+        .find(|key| !supported.contains_key(*key) && !extras.contains(&key.as_str()))
+    {
+        return Err(MinifyError::not_supported(key, defaults.clone()));
+    }
+    Ok(())
+}
+
+fn option_defaults(section: &str) -> Value {
+    use serde_json::json;
+    match section {
+        "top" => json!({
+            "compress": {}, "ecma": null, "enclose": false, "ie8": false,
+            "keep_classnames": null, "keep_fnames": false,
+            "mangle": {}, "module": false, "nameCache": null, "output": null,
+            "format": null, "parse": {}, "rename": null, "safari10": false, "sourceMap": false,
+            "spidermonkey": false, "timings": false, "toplevel": false,
+            "warnings": false, "wrap": false
+        }),
+        "parse" => json!({
+            "bare_returns": false, "ecma": null, "expression": false,
+            "filename": null, "html5_comments": true, "module": false,
+            "shebang": true, "strict": false, "toplevel": null
+        }),
+        "compress" => json!({
+            "arguments": false, "arrows": true, "booleans": true,
+            "booleans_as_integers": false, "collapse_vars": true, "comparisons": true,
+            "computed_props": true, "conditionals": true, "dead_code": true,
+            "defaults": true, "directives": true, "drop_console": false,
+            "drop_debugger": true, "ecma": 5, "evaluate": true, "expression": false,
+            "global_defs": false, "hoist_funs": false, "hoist_props": true,
+            "hoist_vars": false, "ie8": false, "if_return": true, "inline": true,
+            "join_vars": true, "keep_classnames": false, "keep_fargs": true,
+            "keep_fnames": false, "keep_infinity": false, "lhs_constants": true,
+            "loops": true, "module": false, "negate_iife": true, "passes": 1,
+            "properties": true, "pure_getters": "strict", "pure_funcs": null,
+            "pure_new": false, "reduce_funcs": true, "reduce_vars": true,
+            "sequences": true, "side_effects": true, "switches": true,
+            "top_retain": null, "toplevel": false, "typeofs": true, "unsafe": false,
+            "unsafe_arrows": false, "unsafe_comps": false, "unsafe_Function": false,
+            "unsafe_math": false, "unsafe_symbols": false, "unsafe_methods": false,
+            "unsafe_proto": false, "unsafe_regexp": false, "unsafe_undefined": false,
+            "unused": true, "warnings": false
+        }),
+        "mangle" => json!({
+            "cache": null, "eval": false, "ie8": false, "keep_classnames": false,
+            "keep_fnames": false, "module": false, "nth_identifier": {},
+            "properties": false, "reserved": [], "safari10": false, "toplevel": false
+        }),
+        "properties" => json!({
+            "builtins": false, "cache": null, "debug": false, "keep_quoted": false,
+            "nth_identifier": {}, "only_cache": false, "regex": null, "reserved": null,
+            "undeclared": false, "only_annotated": false
+        }),
+        "format" | "output" => json!({
+            "ascii_only": false, "beautify": false, "braces": false, "comments": "some",
+            "ecma": 5, "ie8": false, "indent_level": 4, "indent_start": 0,
+            "inline_script": true, "keep_numbers": false, "keep_quoted_props": false,
+            "max_line_len": false, "preamble": null, "preserve_annotations": false,
+            "quote_keys": false, "quote_style": 0, "safari10": false,
+            "semicolons": true, "shebang": true, "shorthand": null, "source_map": null, "webkit": false,
+            "width": 80, "wrap_iife": false, "wrap_func_args": false, "_destroy_ast": false
+        }),
+        "sourceMap" => json!({
+            "asObject": false, "content": null, "filename": null,
+            "includeSources": false, "root": null, "url": null
+        }),
+        _ => unreachable!("unknown option section"),
+    }
+}
+
 /// JavaScript truthiness of an option value.
 fn truthy(v: &Value) -> bool {
     match v {
@@ -516,7 +1264,7 @@ fn truthy(v: &Value) -> bool {
 }
 
 /// `{ "__terser_type": "RegExp", source, flags }` as a regex.
-fn regexp_option(v: &Value) -> Option<regex::Regex> {
+fn regexp_option(v: &Value) -> Option<regress::Regex> {
     let obj = v.as_object()?;
     if obj.get("__terser_type").and_then(Value::as_str) != Some("RegExp") {
         return None;
@@ -533,6 +1281,14 @@ fn known_function(v: &Value) -> Option<&str> {
         return None;
     }
     obj.get("port").and_then(Value::as_str)
+}
+
+fn is_tagged_function(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_object)
+        .and_then(|object| object.get("__terser_type"))
+        .and_then(Value::as_str)
+        == Some("Function")
 }
 
 /// terser `keep_name`: `true` or a RegExp.
@@ -684,11 +1440,553 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unknown_options_return_terser_defaults_error_data() {
+        let error = minify(
+            "x()",
+            &Options::new(serde_json::json!({
+                "compress": {"unknown_option": true}
+            })),
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "DefaultsError");
+        assert_eq!(
+            error.message(),
+            "`unknown_option` is not a supported option"
+        );
+        assert_eq!(error.defs().unwrap()["pure_getters"], "strict");
+        assert_eq!(error.defs().unwrap()["unsafe"], false);
+    }
+
+    #[test]
+    fn top_level_terser_shorthands_are_accepted_and_non_options_rejected() {
+        let out = minify(
+            "function LongName(){}",
+            &Options::new(serde_json::json!({
+                "ecma": 2020,
+                "keep_classnames": true,
+                "rename": true,
+                "compress": false,
+                "mangle": false
+            })),
+        )
+        .unwrap();
+        assert_eq!(out.code.as_deref(), Some("function LongName(){}"));
+
+        let error = minify(
+            "x()",
+            &Options::new(serde_json::json!({"decoded_map": true})),
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "DefaultsError");
+        assert_eq!(error.message(), "`decoded_map` is not a supported option");
+    }
+
+    #[test]
+    fn conflicting_output_and_format_options_match_terser_error() {
+        let error = minify(
+            "x()",
+            &Options::new(serde_json::json!({
+                "format": {},
+                "output": {}
+            })),
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "Error");
+        assert_eq!(
+            error.message(),
+            "Please only specify either output or format option, preferrably format."
+        );
+    }
+
+    #[test]
+    fn option_errors_follow_terser_validation_phase_order() {
+        let error = minify(
+            "x()",
+            &Options::new(serde_json::json!({
+                "unknown": true,
+                "format": {},
+                "output": {}
+            })),
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "DefaultsError");
+        assert_eq!(error.message(), "`unknown` is not a supported option");
+
+        let error = minify(
+            "let =;",
+            &Options::new(serde_json::json!({"compress": {"bad": true}})),
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "SyntaxError");
+        assert_eq!(error.message(), "Name expected");
+
+        let error = minify(
+            "let =;",
+            &Options::new(serde_json::json!({"mangle": {"bad": true}})),
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "DefaultsError");
+        assert_eq!(error.message(), "`bad` is not a supported option");
+
+        let error = minify(
+            "let =;",
+            &Options::new(serde_json::json!({"format": {"bad": true}})),
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "SyntaxError");
+        assert_eq!(error.message(), "Name expected");
+
+        let out = minify(
+            "x()",
+            &Options::new(serde_json::json!({
+                "compress": false,
+                "format": {"code": false, "source_map": true, "also_bad": true}
+            })),
+        )
+        .unwrap();
+        assert!(out.code.is_none());
+        assert!(out.map.is_none());
+    }
+
+    #[test]
+    fn parse_expression_matches_minify_error_behavior() {
+        let error = minify(
+            "x+1",
+            &Options::new(serde_json::json!({"parse": {"expression": true}})),
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "TypeError");
+        assert_eq!(
+            error.message(),
+            "toplevel.resolve_defines is not a function"
+        );
+
+        let error = minify(
+            "var x=1;",
+            &Options::new(serde_json::json!({"parse": {"expression": true}})),
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "SyntaxError");
+    }
+
+    #[test]
+    fn format_source_map_uses_terser_error_instead_of_silently_ignoring_it() {
+        let error = minify(
+            "x()",
+            &Options::new(serde_json::json!({
+                "format": {"source_map": true}
+            })),
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "TypeError");
+        assert_eq!(
+            error.message(),
+            "format_options.source_map.destroy is not a function"
+        );
+    }
+
+    #[test]
     fn default_keeps_a_toplevel_binding() {
         let out = minify("var a = 1;", &Options::default()).unwrap();
-        assert_eq!(out.code, "var a=1;");
+        assert_eq!(out.code.as_deref(), Some("var a=1;"));
         assert_eq!(out.map, None);
         assert_eq!(out.decoded_map, None);
+        assert_eq!(
+            minify_sync("var a = 1;", &Options::default()).unwrap().code,
+            out.code
+        );
+    }
+
+    #[test]
+    fn format_can_return_ast_without_generated_code() {
+        let out = minify(
+            "var a = 1;",
+            &Options::new(serde_json::json!({
+                "compress": false,
+                "mangle": false,
+                "format": {"ast": true, "code": false},
+                "sourceMap": true
+            })),
+        )
+        .unwrap();
+        assert!(out.code.is_none());
+        assert!(out.ast.is_some());
+        assert!(out.map.is_none());
+        assert!(out.decoded_map.is_none());
+    }
+
+    #[test]
+    fn timings_include_the_minify_phase_keys() {
+        let out = minify(
+            "function square(x){return x*x}",
+            &Options::new(serde_json::json!({"timings": true})),
+        )
+        .unwrap();
+        let timings = out.timings.unwrap();
+        assert_eq!(
+            timings.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "compress",
+                "format",
+                "mangle",
+                "parse",
+                "properties",
+                "rename",
+                "scope",
+                "total"
+            ]
+        );
+        assert!(timings.values().all(|value| *value >= 0.0));
+    }
+
+    #[test]
+    fn wrap_and_enclose_transform_the_tree_before_printing() {
+        let wrap = minify(
+            "var a=1;console.log(a);",
+            &Options::new(serde_json::json!({
+                "compress": false,
+                "mangle": false,
+                "wrap": "foo"
+            })),
+        )
+        .unwrap();
+        assert_eq!(
+            wrap.code.as_deref(),
+            Some("(function(exports){var a=1;console.log(a)})(typeof foo==\"undefined\"?foo={}:foo);")
+        );
+
+        let enclose = minify(
+            "foo();",
+            &Options::new(serde_json::json!({
+                "compress": false,
+                "mangle": false,
+                "enclose": "x:y"
+            })),
+        )
+        .unwrap();
+        assert_eq!(enclose.code.as_deref(), Some("(function(x){foo()})(y);"));
+
+        let compressed = minify(
+            "var a=1;console.log(a);",
+            &Options::new(serde_json::json!({"wrap": "foo"})),
+        )
+        .unwrap();
+        assert_eq!(
+            compressed.code.as_deref(),
+            Some("\"undefined\"==typeof foo?foo={}:foo,console.log(1);")
+        );
+    }
+
+    #[test]
+    fn wrapped_source_maps_keep_original_files_only() {
+        let out = minify(
+            "x();",
+            &Options::new(serde_json::json!({
+                "compress": false,
+                "mangle": false,
+                "wrap": "pkg",
+                "sourceMap": {"asObject": true}
+            })),
+        )
+        .unwrap();
+        assert_eq!(out.map.unwrap()["sources"], serde_json::json!(["0"]));
+    }
+
+    #[test]
+    fn rust_callbacks_cover_pure_functions_and_comment_filters() {
+        let pure_calls = MinifyCallbacks {
+            pure_funcs: Some(Arc::new(|node| {
+                let ast::Data::Call { expr, .. } = &node.data else {
+                    return false;
+                };
+                matches!(&expr.data, ast::Data::Symbol { name, .. } if name == "unused")
+            })),
+            ..Default::default()
+        };
+        let out = minify_with_callbacks(
+            "unused();effect();",
+            &Options::new(serde_json::json!({
+                "compress": {"pure_funcs": {"__terser_type": "Function"}},
+                "mangle": false
+            })),
+            &pure_calls,
+        )
+        .unwrap();
+        assert_eq!(out.code.as_deref(), Some("effect();"));
+
+        let comment_filter = MinifyCallbacks {
+            comments: Some(Arc::new(|comment| comment.value.contains("keep"))),
+            ..Default::default()
+        };
+        let out = minify_with_callbacks(
+            "/*! keep */var a=1;/* drop */",
+            &Options::new(serde_json::json!({
+                "compress": false,
+                "mangle": false,
+                "format": {"comments": {"__terser_type": "Function"}}
+            })),
+            &comment_filter,
+        )
+        .unwrap();
+        assert_eq!(out.code.as_deref(), Some("/*! keep */var a=1;"));
+    }
+
+    #[test]
+    fn rust_top_retain_callback_keeps_selected_global_names() {
+        let callbacks = MinifyCallbacks {
+            top_retain: Some(Arc::new(|name| name == "keep")),
+            ..Default::default()
+        };
+        let out = minify_with_callbacks(
+            "function keep(){}function drop(){}",
+            &Options::new(serde_json::json!({
+                "compress": {"top_retain": {"__terser_type": "Function"}},
+                "mangle": false
+            })),
+            &callbacks,
+        )
+        .unwrap();
+        assert_eq!(out.code.as_deref(), Some("function keep(){}"));
+    }
+
+    #[test]
+    fn regexp_options_accept_ecmascript_lookaround_and_backreferences() {
+        let out = minify(
+            "/*! keep this */var a=1;/* foofoo */",
+            &Options::new(serde_json::json!({
+                "compress": false,
+                "mangle": false,
+                "format": {
+                    "comments": {
+                        "__terser_type": "RegExp",
+                        "source": "(?<=keep) this|\\b(foo)\\1\\b",
+                        "flags": ""
+                    }
+                }
+            })),
+        )
+        .unwrap();
+        assert_eq!(
+            out.code.as_deref(),
+            Some("/*! keep this */var a=1;/* foofoo */")
+        );
+    }
+
+    #[test]
+    fn rust_nth_identifier_callbacks_drive_variable_and_property_mangling() {
+        let callbacks = MinifyCallbacks {
+            nth_identifier: Some(Arc::new(|_| "z".into())),
+            property_nth_identifier: Some(Arc::new(|_| "q".into())),
+            ..Default::default()
+        };
+        let out = minify_with_callbacks(
+            "function longName(longArg){return longArg}var object={longProperty:1};",
+            &Options::new(serde_json::json!({
+                "compress": false,
+                "mangle": {
+                    "nth_identifier": {"get": {"__terser_type": "Function"}},
+                    "properties": {
+                        "nth_identifier": {"get": {"__terser_type": "Function"}}
+                    }
+                }
+            })),
+            &callbacks,
+        )
+        .unwrap();
+        assert_eq!(
+            out.code.as_deref(),
+            Some("function longName(z){return z}var object={q:1};")
+        );
+    }
+
+    #[test]
+    fn named_files_preserve_order_source_keys_and_source_contents() {
+        let out = minify_files(
+            vec![
+                ("a.js".into(), "const x=1;".into()),
+                ("b.js".into(), "console.log(x);".into()),
+            ],
+            &Options::new(serde_json::json!({
+                "compress": false,
+                "mangle": false,
+                "sourceMap": {"asObject": true, "includeSources": true}
+            })),
+        )
+        .unwrap();
+        assert_eq!(out.code.as_deref(), Some("const x=1;console.log(x);"));
+        let map = out.map.unwrap();
+        assert_eq!(map["sources"], serde_json::json!(["a.js", "b.js"]));
+        assert_eq!(
+            map["sourcesContent"],
+            serde_json::json!(["const x=1;", "console.log(x);"])
+        );
+        assert_eq!(map["mappings"], "AAAA,MAAMA,EAAE,ECARC,QAAQC,IAAIF");
+    }
+
+    #[test]
+    fn named_file_parse_errors_report_the_file_key() {
+        let error = minify_files(
+            vec![
+                ("a.js".into(), "x;".into()),
+                ("b.js".into(), "let =;".into()),
+            ],
+            &Options::new(serde_json::json!({"compress": false, "mangle": false})),
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "SyntaxError");
+        assert_eq!(error.message(), "Name expected");
+        assert_eq!(error.filename(), Some("b.js"));
+        assert_eq!(error.line(), Some(1));
+        assert_eq!(error.col(), Some(4));
+    }
+
+    #[test]
+    fn parse_filename_uses_the_minify_file_key() {
+        let error = minify(
+            "let =;",
+            &Options::new(serde_json::json!({
+                "parse": {"filename": "requested.js"}
+            })),
+        )
+        .unwrap_err();
+        assert_eq!(error.filename(), Some("0"));
+
+        let error = minify_files(
+            vec![("actual.js".into(), "let =;".into())],
+            &Options::new(serde_json::json!({
+                "parse": {"filename": "requested.js"}
+            })),
+        )
+        .unwrap_err();
+        assert_eq!(error.filename(), Some("actual.js"));
+    }
+
+    #[test]
+    fn inline_input_maps_require_a_single_named_file_after_parsing_it() {
+        let options = Options::new(serde_json::json!({
+            "compress": false,
+            "mangle": false,
+            "sourceMap": {"content": "inline"}
+        }));
+        let error = minify_files(
+            vec![
+                ("a.js".into(), "x();".into()),
+                ("b.js".into(), "y();".into()),
+            ],
+            &options,
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "Error");
+        assert_eq!(
+            error.message(),
+            "inline source map only works with singular input"
+        );
+
+        let error = minify_files(
+            vec![
+                ("a.js".into(), "let =;".into()),
+                ("b.js".into(), "y();".into()),
+            ],
+            &options,
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "SyntaxError");
+        assert_eq!(error.filename(), Some("a.js"));
+    }
+
+    #[test]
+    fn empty_file_inputs_and_ast_source_content_errors_are_explicit() {
+        let empty = minify_files(Vec::new(), &Options::default()).unwrap_err();
+        assert_eq!(empty.message(), "no source file given");
+
+        let tree = parser::parse("x();").unwrap();
+        let error = minify_ast(
+            tree,
+            &Options::new(serde_json::json!({
+                "sourceMap": {"includeSources": true}
+            })),
+        )
+        .unwrap_err();
+        assert_eq!(error.name(), "TypeError");
+        assert_eq!(error.message(), "original source content unavailable");
+    }
+
+    #[test]
+    fn ast_and_existing_toplevel_inputs_are_supported() {
+        let tree = parser::parse("var a=1;").unwrap();
+        let out = minify_ast(
+            tree.clone(),
+            &Options::new(serde_json::json!({"compress": false, "mangle": false})),
+        )
+        .unwrap();
+        assert_eq!(out.code.as_deref(), Some("var a=1;"));
+
+        let out = minify_files_with_toplevel(
+            vec![("next.js".into(), "use(a);".into())],
+            tree,
+            &Options::new(serde_json::json!({"compress": false, "mangle": false})),
+        )
+        .unwrap();
+        assert_eq!(out.code.as_deref(), Some("var a=1;use(a);"));
+    }
+
+    #[test]
+    fn ast_input_reserves_ids_after_another_minify_reset() {
+        let tree = parser::parse(
+            "function longName(longArgument){var unused=longArgument+1;return unused}console.log(longName(2));",
+        )
+        .unwrap();
+        assert!(ast::check_ids(&tree).is_empty());
+
+        minify("x()", &Options::default()).unwrap();
+
+        let options = Options::new(serde_json::json!({
+            "compress": true,
+            "mangle": true,
+            "format": {"ast": true}
+        }));
+        let output = minify_ast(tree.clone(), &options).unwrap();
+        let output_ast = output
+            .ast
+            .expect("format.ast should return the transformed tree");
+        assert!(
+            ast::check_ids(&output_ast).is_empty(),
+            "minification minted duplicate node ids"
+        );
+
+        minify("x()", &Options::default()).unwrap();
+
+        let output = minify_files_with_toplevel(
+            vec![("extra.js".into(), "console.log(longName(3));".into())],
+            tree,
+            &options,
+        )
+        .unwrap();
+        let output_ast = output
+            .ast
+            .expect("format.ast should return the transformed tree");
+        assert!(
+            ast::check_ids(&output_ast).is_empty(),
+            "appended-file minification minted duplicate node ids"
+        );
+    }
+
+    #[test]
+    fn name_cache_is_returned_and_mutable_api_writes_it_back() {
+        let mut options = Options::new(serde_json::json!({
+            "compress": false,
+            "mangle": {"toplevel": true, "properties": true},
+            "nameCache": {}
+        }));
+        let output = minify_mut(
+            "function longName(longArgument){return longArgument}var object={longProperty:1};",
+            &mut options,
+        )
+        .unwrap();
+        let cache = output.updated_name_cache.unwrap();
+        assert!(cache["vars"]["props"]["$longName"].is_string());
+        assert!(cache["props"]["props"]["$longProperty"].is_string());
+        assert_eq!(options.as_value()["nameCache"], cache);
     }
 
     #[test]
@@ -699,11 +1997,12 @@ mod tests {
             "sourceMap": true
         }));
         let out = minify("x()", &opts).unwrap();
-        assert_eq!(out.code, "x();");
+        assert_eq!(out.code.as_deref(), Some("x();"));
         assert_eq!(
             out.map,
             Some(Value::String(
-                r#"{"version":3,"names":["x"],"sources":["0"],"mappings":"AAAAA"}"#.into()
+                r#"{"version":3,"names":["x"],"sources":["0"],"mappings":"AAAAA","ignoreList":[]}"#
+                    .into()
             ))
         );
     }
@@ -713,7 +2012,6 @@ mod tests {
         let opts = Options::new(serde_json::json!({
             "compress": false,
             "mangle": false,
-            "decoded_map": true,
             "sourceMap": {
                 "filename": "bundle.js",
                 "root": "/src",
@@ -723,7 +2021,10 @@ mod tests {
             }
         }));
         let out = minify("x()", &opts).unwrap();
-        assert_eq!(out.code, "x();\n//# sourceMappingURL=bundle.js.map");
+        assert_eq!(
+            out.code.as_deref(),
+            Some("x();\n//# sourceMappingURL=bundle.js.map")
+        );
         let map = out.map.unwrap();
         assert_eq!(map["file"], "bundle.js");
         assert_eq!(map["sourceRoot"], "/src");
@@ -802,6 +2103,38 @@ mod tests {
     }
 
     #[test]
+    fn source_map_url_sections_resolve_through_the_public_api() {
+        let opts = Options::new(serde_json::json!({
+            "compress": false,
+            "mangle": false,
+            "sourceMap": {
+                "asObject": true,
+                "content": {
+                    "version": 3,
+                    "sections": [{
+                        "offset": {"line": 0, "column": 0},
+                        "url": "piece.map"
+                    }]
+                }
+            }
+        }));
+        let resolver = |url: &str| {
+            assert_eq!(url, "piece.map");
+            Ok(serde_json::json!({
+                "version": 3,
+                "sources": ["original.js"],
+                "names": [],
+                "mappings": "AAAA"
+            }))
+        };
+        let out = minify_with_source_map_resolver("x()", &opts, &resolver).unwrap();
+        assert_eq!(
+            out.map.unwrap()["sources"],
+            serde_json::json!(["original.js"])
+        );
+    }
+
+    #[test]
     fn source_map_inline_url_embeds_generated_map() {
         let opts = Options::new(serde_json::json!({
             "compress": false,
@@ -811,6 +2144,8 @@ mod tests {
         let out = minify("x()", &opts).unwrap();
         assert!(out
             .code
+            .as_deref()
+            .unwrap()
             .starts_with("x();\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,"));
         assert!(out.map.is_some());
     }
@@ -821,10 +2156,9 @@ mod tests {
             "compress": false,
             "mangle": false,
             "sourceMap": false,
-            "decoded_map": true
         }));
         let out = minify("x()", &opts).unwrap();
-        assert_eq!(out.code, "x();");
+        assert_eq!(out.code.as_deref(), Some("x();"));
         assert_eq!(out.map, None);
         assert_eq!(out.decoded_map, None);
     }
@@ -834,11 +2168,10 @@ mod tests {
         let opts = Options::new(serde_json::json!({
             "compress": false,
             "mangle": false,
-            "decoded_map": true,
             "sourceMap": true
         }));
         let out = minify("x=\"😀\";\ny();", &opts).unwrap();
-        assert_eq!(out.code, "x=\"😀\";y();");
+        assert_eq!(out.code.as_deref(), Some("x=\"😀\";y();"));
         let decoded_map = out.decoded_map.unwrap();
         let segments = decoded_map["mappings"].as_array().unwrap()[0]
             .as_array()
@@ -855,5 +2188,156 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(positions, vec![(0, 0, 0), (2, 0, 2), (7, 1, 0)]);
+    }
+
+    #[test]
+    fn source_map_matches_terser_node_points_for_properties_and_methods() {
+        let out = minify(
+            "const x={foo:1,bar(){return 2}};",
+            &Options::new(serde_json::json!({
+                "compress": false,
+                "mangle": false,
+                "sourceMap": {"asObject": true}
+            })),
+        )
+        .unwrap();
+        let map = out.decoded_map.unwrap();
+        assert_eq!(map["names"], serde_json::json!(["x", "foo", "bar"]));
+        assert_eq!(
+            map["mappings"],
+            serde_json::json!([[
+                [0, 0, 0, 0],
+                [6, 0, 0, 6, 0],
+                [8, 0, 0, 8],
+                [9, 0, 0, 9, 1],
+                [13, 0, 0, 13],
+                [15, 0, 0, 15],
+                [18, 0, 0, 15, 2],
+                [21, 0, 0, 21],
+                [28, 0, 0, 28],
+                [29, 0, 0, 29]
+            ]])
+        );
+    }
+
+    #[test]
+    fn source_map_matches_terser_after_compression_and_mangling() {
+        let out = minify(
+            "function add(first,second){ const result=first+second; return result; }",
+            &Options::new(serde_json::json!({"sourceMap": {"asObject": true}})),
+        )
+        .unwrap();
+        let map = out.decoded_map.unwrap();
+        assert_eq!(map["names"], serde_json::json!(["add", "first", "second"]));
+        assert_eq!(
+            map["mappings"],
+            serde_json::json!([[
+                [0, 0, 0, 0],
+                [9, 0, 0, 9, 0],
+                [13, 0, 0, 13, 1],
+                [15, 0, 0, 19, 2],
+                [18, 0, 0, 55],
+                [25, 0, 0, 41, 1],
+                [27, 0, 0, 47, 2],
+                [28, 0, 0, 70]
+            ]])
+        );
+    }
+
+    #[test]
+    fn source_map_matches_terser_for_compressed_nested_node_kinds() {
+        let source = "const value = 2;\nfunction f(arg){\n  const list=[arg,value];\n  const obj={value:list[0],get(){return this.value}};\n  return obj.get();\n}\nconsole.log(f(3));";
+        let out = minify(
+            source,
+            &Options::new(serde_json::json!({"sourceMap": {"asObject": true}})),
+        )
+        .unwrap();
+        let map = out.decoded_map.unwrap();
+        assert_eq!(
+            out.code.as_deref(),
+            Some("const value=2;function f(e){return{value:[e,2][0],get(){return this.value}}.get()}console.log(f(3));")
+        );
+        assert_eq!(
+            map["names"],
+            serde_json::json!(["value", "f", "arg", "get", "this", "console", "log"])
+        );
+        assert_eq!(
+            map["mappings"],
+            serde_json::json!([[
+                [0, 0, 0, 0],
+                [6, 0, 0, 6, 0],
+                [12, 0, 0, 14],
+                [14, 0, 1, 0],
+                [23, 0, 1, 9, 1],
+                [25, 0, 1, 11, 2],
+                [28, 0, 4, 2],
+                [34, 0, 3, 12],
+                [35, 0, 3, 13, 0],
+                [41, 0, 2, 13],
+                [42, 0, 2, 14, 2],
+                [44, 0, 0, 14],
+                [47, 0, 3, 24],
+                [50, 0, 3, 27],
+                [53, 0, 3, 27, 3],
+                [56, 0, 3, 33],
+                [63, 0, 3, 40, 4],
+                [68, 0, 3, 45, 0],
+                [73, 0, 3, 50],
+                [76, 0, 4, 13, 3],
+                [81, 0, 5, 0],
+                [82, 0, 6, 0, 5],
+                [90, 0, 6, 8, 6],
+                [94, 0, 6, 12, 1],
+                [96, 0, 6, 14]
+            ]])
+        );
+    }
+
+    #[test]
+    fn source_map_generated_positions_follow_max_line_length_newlines() {
+        let source = "const value = 2;\nfunction f(arg){\n  const list=[arg,value];\n  const obj={value:list[0],get(){return this.value}};\n  return obj.get();\n}\nconsole.log(f(3));";
+        let out = minify(
+            source,
+            &Options::new(serde_json::json!({
+                "compress": false,
+                "mangle": false,
+                "format": {"max_line_len": 12},
+                "sourceMap": {"asObject": true}
+            })),
+        )
+        .unwrap();
+        assert_eq!(
+            out.code.as_deref(),
+            Some("const value=2\n\n;function f(arg){\nconst list=[arg,value]\n;const obj={\nvalue:list[0],\nget(){\nreturn this.value\n}}\n;return obj.get()\n}\nconsole.log(f(3));")
+        );
+        let map = out.decoded_map.unwrap();
+        assert_eq!(
+            map["mappings"],
+            serde_json::json!([
+                [[0, 0, 0, 0], [6, 0, 0, 6, 0], [12, 0, 0, 14]],
+                [],
+                [[1, 0, 1, 0], [10, 0, 1, 9, 1], [12, 0, 1, 11, 2]],
+                [
+                    [0, 0, 2, 2],
+                    [6, 0, 2, 8, 3],
+                    [11, 0, 2, 13],
+                    [12, 0, 2, 14, 2],
+                    [16, 0, 2, 18, 0]
+                ],
+                [[1, 0, 3, 2], [7, 0, 3, 8, 4], [11, 0, 3, 12]],
+                [[0, 0, 3, 13, 0], [6, 0, 3, 19, 3], [11, 0, 3, 24]],
+                [[0, 0, 3, 27], [3, 0, 3, 27, 5]],
+                [[0, 0, 3, 33], [7, 0, 3, 40, 6], [12, 0, 3, 45, 0]],
+                [[0, 0, 3, 50]],
+                [[1, 0, 4, 2], [8, 0, 4, 9, 4], [12, 0, 4, 13, 5]],
+                [[0, 0, 5, 0]],
+                [
+                    [0, 0, 6, 0, 7],
+                    [8, 0, 6, 8, 8],
+                    [12, 0, 6, 12, 1],
+                    [14, 0, 6, 14]
+                ]
+            ])
+        );
     }
 }

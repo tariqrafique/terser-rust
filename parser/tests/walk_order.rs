@@ -35,7 +35,9 @@ fn fixture() -> serde_json::Value {
             serde_json::from_str(&live).unwrap()
         }
         None => {
-            eprintln!("walk_order: terser oracle not available, using the committed walk_order.json");
+            eprintln!(
+                "walk_order: terser oracle not available, using the committed walk_order.json"
+            );
             serde_json::from_str(&committed).unwrap()
         }
     }
@@ -54,10 +56,25 @@ fn label(n: &N, parent: Option<&N>) -> Option<String> {
     match (parent.map(|p| &p.data), &n.data) {
         (Some(Data::Try { body, .. }), _) if std::rc::Rc::ptr_eq(body, n) => ty = "TryBlock".into(),
         (Some(Data::Catch { .. } | Data::Finally { .. }), Data::Block { .. }) => return None,
-        (Some(Data::Defs { kind: DefKind::Using, .. }), Data::VarDef { .. }) => ty = "UsingDef".into(),
+        (
+            Some(Data::Defs {
+                kind: DefKind::Using,
+                ..
+            }),
+            Data::VarDef { .. },
+        ) => ty = "UsingDef".into(),
         // The parser gives a concise method (`m() {}`) a `FuncKind::Expr` value; terser's is an
         // `AST_Accessor`, like a getter's or setter's.
-        (Some(Data::Prop { method: Some(MethodKind::Method), .. }), Data::Func { kind: FuncKind::Expr, .. }) => ty = "Accessor".into(),
+        (
+            Some(Data::Prop {
+                method: Some(MethodKind::Method),
+                ..
+            }),
+            Data::Func {
+                kind: FuncKind::Expr,
+                ..
+            },
+        ) => ty = "Accessor".into(),
         _ => {}
     }
     Some(match &n.data {
@@ -199,9 +216,21 @@ fn child_orders_match_terser() {
         let backwards = stack_order(&top);
         for (name, got, want) in [
             ("walk_children vs _walk", &walk, terser_list(&case["walk"])),
-            ("transform_children vs def_transform", &transform, terser_list(&case["transform"])),
-            ("map_children vs def_transform", &map, terser_list(&case["transform"])),
-            ("children_backwards vs _children_backwards", &backwards, terser_list(&case["backwards"])),
+            (
+                "transform_children vs def_transform",
+                &transform,
+                terser_list(&case["transform"]),
+            ),
+            (
+                "map_children vs def_transform",
+                &map,
+                terser_list(&case["transform"]),
+            ),
+            (
+                "children_backwards vs _children_backwards",
+                &backwards,
+                terser_list(&case["backwards"]),
+            ),
         ] {
             if *got != want {
                 let i = got.iter().zip(&want).take_while(|(a, b)| a == b).count();
@@ -216,5 +245,9 @@ fn child_orders_match_terser() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(seen.len(), ALL_VARIANTS, "snippets miss a Data variant; seen {seen:?}");
+    assert_eq!(
+        seen.len(),
+        ALL_VARIANTS,
+        "snippets miss a Data variant; seen {seen:?}"
+    );
 }

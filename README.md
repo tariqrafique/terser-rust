@@ -9,10 +9,12 @@ use terser::{minify, Options};
 
 let opts = Options::new(serde_json::json!({"compress": true, "mangle": true, "module": true}));
 let out = minify("export function add(a, b) { return a + b }", &opts)?;
-println!("{}", out.code);
+println!("{}", out.code.as_deref().unwrap_or_default());
 ```
 
-Options are terser's own (`compress`, `mangle`, `format`, `module`, `toplevel`, ...), given as the same JSON object terser's `minify` takes (a `serde_json::Value`). See `terser/src/lib.rs` for the exact API.
+Options are terser's own (`compress`, `mangle`, `format`, `module`, `toplevel`, ...), given as the same JSON object terser's `minify` takes (a `serde_json::Value`). The upstream documented `minify` and `minify_sync` entry points are represented by `minify` and its synchronous alias `minify_sync`; `MinifyInput` and `minify_input` provide Rust forms for ordered named files and parsed AST input. See `terser/src/lib.rs` for the exact API.
+
+Use `MinifyInput::Files` with `minify_input` for ordered named sources, `minify_ast` for an existing top-level AST, and `minify_files_with_toplevel` to append sources to one. Rust closures for function-valued options are supplied with `MinifyCallbacks` and `minify_with_callbacks`; mark the corresponding option with `{"__terser_type":"Function"}` in the JSON options.
 
 Notes for a host application:
 
@@ -79,16 +81,15 @@ Every `compress`, `mangle`, `mangle.properties`, `parse` and `format` option of 
 
 | Option | terser's behaviour | Port today |
 | --- | --- | --- |
-| `sourceMap` (`content`, `includeSources`, `filename`, `root`, `url`, `asObject`), `decoded_map` | Generates source-map v3 mappings, can compose flat or embedded indexed input maps and include original source content | Implemented; `format.source_map` and URL-backed indexed sections are not supported |
-| Multi-file input, `parse.toplevel`, `parse.filename` | `minify` takes an array or object of files | One source string |
-| `enclose` | Wraps the output in a function with given arguments | Ignored |
-| `wrap` | Wraps the output as a CommonJS-style module | Ignored |
-| `nameCache` written back | Returns the updated mangle cache | The cache is read but not returned |
-| `format.ast`, `format.code: false` | Returns the tree, or skips printing | Always prints, never returns the tree |
-| `timings` | Returns per-phase times | Not returned |
-| Function-valued options: `compress.pure_funcs`, `compress.top_retain`, `format.comments`, `nth_identifier` | Calls the JS function | Needs a Rust callback API; only three functions from terser's tests are recognised |
-| Regular-expression options (`keep_fnames`, `keep_classnames`, `top_retain`, `unsafe_methods`, `mangle.properties.regex`, `format.comments`) | Any JS RegExp | Work, except patterns with look-around or back-references, which are dropped silently |
-| Unknown option keys; `output` and `format` given together | Throws | Accepted |
+| `sourceMap` (`content`, `includeSources`, `filename`, `root`, `url`, `asObject`), `decoded_map` | Generates source-map v3 mappings and composes flat, indexed, and URL-resolved input maps | Implemented; use `minify_with_source_map_resolver` for URL-backed sections |
+| Multi-file input, AST input, `parse.toplevel`, `parse.filename` | `minify` accepts strings, arrays, objects, and `AST_Toplevel` | `MinifyInput`, `minify_files`, `minify_files_with_toplevel`, and `minify_ast` |
+| `enclose`, `wrap` | Wraps output in a function or CommonJS-style module | Implemented as AST transformations before compression and mangling |
+| `nameCache` written back | Returns and mutates the updated mangle cache | `Output.updated_name_cache`; `minify_mut` writes back to `Options` |
+| `format.ast`, `format.code: false` | Returns the tree, or skips printing | Implemented |
+| `timings` | Returns per-phase times | Implemented with the `parse`, `rename`, `compress`, `scope`, `mangle`, `properties`, `format`, and `total` keys |
+| Function-valued options: `compress.pure_funcs`, `compress.top_retain`, `format.comments`, `nth_identifier` | Calls the JS function | Implemented through the typed Rust closures in `MinifyCallbacks` |
+| Regular-expression options (`keep_fnames`, `keep_classnames`, `top_retain`, `unsafe_methods`, `mangle.properties.regex`, `format.comments`) | JavaScript RegExp syntax and flags | Implemented with an ECMAScript regex engine |
+| Unknown option keys; `output` and `format` given together | Throws | Implemented with Terser-compatible option errors and `DefaultsError` data |
 
 `GAPS.md` has the detail behind each row.
 

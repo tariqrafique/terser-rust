@@ -6,11 +6,18 @@ Sources of the probes: terser cloned at tag `v5.51.4` (`bd270d0`) into `oracle/.
 
 ## Summary
 
-- The core pipeline (parse, compress, mangle, property mangling, print) is ported, with every `format` option except `source_map` and function-valued `comments`.
-- Missing outright: complete source-map parity (mapping-point parity after compression and URL-backed indexed sections), the CLI (`bin/terser`, `lib/cli.js`), multi-file input, `enclose`, `wrap`, `timings`, `format.ast` / `format.code`, writing `nameCache` back, and `DefaultsError` (terser throws on every unknown option key).
-- Parser: every error case of `test/mocha` matches, and so do the rest of what the differential fuzz of invalid programs reached (see [Invalid input](#invalid-input)). `parse.strict` is implemented; `parse.filename` and `parse.toplevel` are not, and `MinifyError` carries `pos` and `filename` (`"0"`, as for a string input in terser).
+- The documented package API of terser 5.46.2 is `minify` and `minify_sync`; the Rust crate provides both names, with `minify_sync` an alias because Rust minification is synchronous. `MinifyInput` and related functions provide Rust equivalents for string, ordered named-file, and `AST_Toplevel` inputs.
+- The Rust API implements the documented minify options, output controls, cache writeback, wrappers, callback-valued options through typed Rust closures, regex-valued options, and source maps (including indexed sections and caller-resolved URL sections). CLI behavior and SpiderMonkey/ESTree conversion are separate and out of scope.
+- Remaining verification includes broad point-for-point source-map parity across upstream corpora. Historical differential-probe counts below are from an earlier implementation snapshot and are not current pass totals.
+- Parser: the original differential error probes remain historical evidence, not a fresh parity claim. `parse.strict`, multi-file filename provenance, `parse.toplevel`-equivalent append, and `MinifyError` position/filename data are implemented.
 - Printer: the 2 roundtrip bugs no board caught (`[x,y=z=2]=a` for terser's `[x,y=(z=2)]=a`, and a dropped comment before a parenthesised function) are fixed; `tools/repros.sh` `P0a`, `P1a`-`P1c` cover them.
-- `test/mocha` as byte cases: 2508 unique replayable records. The port passes 2488. 4 more are probe artifacts, 1 is multi-file input (unsupported), and the 15 left fail for real (list in [Mocha probe failures](#mocha-probe-failures)). The 29 `sourceMap` records only compared `code`, so their maps are untested.
+- Historical mocha inventory: 2508 unique replayable records were recorded. The earlier baseline's counts and unsupported-feature notes below predate current API work; source-map maps were not compared across that inventory.
+
+## Exported package API
+
+The pinned package's `package.json` selects `main.js` for ESM imports and the bundled CommonJS entry for `require`. `main.js` and `tools/terser.d.ts` document `minify(files, options?)` and `minify_sync(files, options?)`; the declared output includes optional `code`, `map`, and `decoded_map`. The crate exports `minify` and `minify_sync` for string input, `minify_input` for Rust's string/files/AST enum, `minify_files`, `minify_files_with_toplevel`, and `minify_ast`. `Output` exposes generated code, encoded map, decoded map, updated cache, timings, and optional AST.
+
+The package also exports underscore-prefixed `_run_cli` and `_default_options`, and ships `bin/terser`; these are CLI/internal entry points, not documented library API. `to_ascii` is internal to `lib/minify.js` and is not exported from the package root. The ESTree/SpiderMonkey conversion path is likewise excluded from the Rust library scope.
 - Coverage outside mocha is larger: `test/compress.js` `reminify` runs 9 option sets over the 1307 cases with `expect_stdout`. That is about 9,100 new byte cases for sets the board does not run.
 
 ## Invalid input
@@ -57,57 +64,57 @@ Status: **ported** (matches terser on the boards or in the probes), **partial**,
 | Feature | terser | Port | Status | Notes |
 | --- | --- | --- | --- | --- |
 | Single string input | `minify(code)` | `terser::minify(&str, &Options)` | ported | |
-| Array / object of files | `minify(["a","b"])`, `minify({"a.js": …})`; each file parsed with `parse.toplevel` = the previous toplevel, `parse.filename` = its key; inherited keys skipped (`HOP`) | — | missing | Needs `parse.toplevel` (append to an existing toplevel) and a `file` on every token. Changes output only when files are concatenated, and it sets source map `sources`. |
-| `AST_Toplevel` input | `minify(ast)` | — | missing | A Rust API `minify_ast(N, opts)` is the counterpart. `includeSources` with AST input throws `original source content unavailable`. |
+| Array / object of files | `minify(["a","b"])`, `minify({"a.js": …})`; each file parsed with `parse.toplevel` = the previous toplevel, `parse.filename` = its key; inherited keys skipped (`HOP`) | `minify_files` with ordered `(filename, source)` pairs | ported | Rust callers provide owned filenames and explicitly ordered files; each token keeps its source-file key. |
+| `AST_Toplevel` input | `minify(ast)` | `minify_ast(N, opts)` | ported | `includeSources` with AST input throws `original source content unavailable`. |
 | `minify_sync` | sync generator driver | `minify` is sync | ported | One Rust function covers both. |
 | `compress` / `mangle` `false` / `true` / object | | | ported | |
 | Top-level `ecma`, `ie8`, `keep_classnames`, `keep_fnames`, `module`, `safari10`, `toplevel` (`set_shorthand`) | | `resolve_options` | ported | `keep_classnames` defaults to `keep_fnames`. |
 | `warnings` | legacy, `set_shorthand` into `compress` | ignored | ported | Output never depends on it. |
 | `rename` | default `compress && mangle`; `expand_names` sits behind `if (0 && …)` | `Pipeline::CompressTest` only | ported | |
-| `output` and `format` together | throws `Please only specify either output or format option, preferrably format.` | accepted | missing | probe: `minify.js` |
-| Unknown option keys (`DefaultsError`) | `defaults(…, true)` throws ``Error: `foo` is not a supported option`` with `defs`, for top level, `parse`, `compress`, `mangle`, `mangle.properties`, `format`, `sourceMap` | ignored | missing | The CLI prints `defs` as "Supported options". `_default_options()` (and `terser --help options`) is built from these throws. |
+| `output` and `format` together | throws `Please only specify either output or format option, preferrably format.` | same error | ported | |
+| Unknown option keys (`DefaultsError`) | `defaults(…, true)` throws ``Error: `foo` is not a supported option`` with `defs`, for top level, `parse`, `compress`, `mangle`, `mangle.properties`, `format`, `sourceMap` | `MinifyError` with `defs()` | ported | CLI presentation of these defaults is out of scope. |
 | `nameCache` in | `vars` / `props` → `mangle.cache` / `mangle.properties.cache` | `name_cache()` | ported | |
-| `nameCache` out | written back as `{vars:{props:{$name: mangled}}, props:{props:{…}}}` | not returned | missing | `scope` keeps an updated cache internally (`scope/src/lib.rs` 1221) but does not return it; `propmangle` likewise. |
+| `nameCache` out | written back as `{vars:{props:{$name: mangled}}, props:{props:{…}}}` | `Output.updated_name_cache`; `minify_mut` updates `Options` | ported | |
 | `mangle.cache` / `mangle.properties.cache` directly | | | ported | |
 | `parse.*` | `bare_returns`, `html5_comments`, `module`, `shebang`, `experimental_typescript` | | ported | |
 | `parse.strict` | no ASI, no trailing comma in arrays / objects | `ParseOptions.strict` | ported | The fuzz option set `H` of `tools/fuzz-errors.mjs`; `tools/repros.sh` `STR1`-`STR4`. |
-| `parse.filename` | on every token and on `JS_Parse_Error` | the error's `filename` is `"0"` | partial | Tokens have no `file`; a string input is file `"0"`. |
-| `parse.toplevel` | append to an existing toplevel | — | missing | Multi-file input. |
-| `parse.expression` | single expression; `minify` then throws `TypeError` | `parser::parse_expression` | partial | Used by the CLI option parser and by `global_defs` `@` keys. |
+| `parse.filename` | on every token and on `JS_Parse_Error` | parse option plus source-file token provenance | ported | A single string still uses source-map key `"0"`; `parse.filename` names parse errors. |
+| `parse.toplevel` | append to an existing toplevel | `minify_files_with_toplevel` | ported | |
+| `parse.expression` | parses one expression; valid input then throws `TypeError: toplevel.resolve_defines is not a function` through `minify` | parser expression parsing plus the same `minify` error | ported | Invalid expressions still report the parser's `SyntaxError`. |
 | `parse.ecma` | legacy, ignored | ignored | ported | |
 | `compress.global_defs` `"@key"` strings | parsed with `parse(…, {expression:true})`; a parse error is thrown from `minify` (its `filename` is null) | the same error, after the parse of the input and before the compressor | ported | `tools/repros.sh` `GDF1`-`GDF4`. |
-| Function-valued options | `compress.pure_funcs` fn, `compress.top_retain` fn, `format.comments` fn, `mangle[.properties].nth_identifier` object | three known functions recognised by source text (`harness/src/board.rs` `KNOWN_FUNCTIONS`) | partial | Needs a Rust callback API (closures over the port AST). |
-| RegExp-valued options | `keep_fnames`, `keep_classnames`, `top_retain`, `unsafe_methods`, `mangle.properties.regex`, `format.comments` | JS regex → `regex` crate (`scope::js_regex`, `codegen` `js_regex`) | partial | The `regex` crate has no look-around or back-references, and `\d`, `\w`, `$` differ in Unicode mode. An option a JS RegExp accepts can fail to compile and be dropped silently. |
-| `enclose` | `wrap_enclose("args:values")`: parse `(function(args){"$ORIG"})(values)` and splice the body in | — | missing | probe: 3 cases in `minify.js` |
-| `wrap` | `wrap_commonjs(name)` | — | missing | probe: 1 case |
-| `sourceMap` | see [Source maps](#source-maps) | — | missing | |
-| `format.ast` | `result.ast` (the toplevel) | — | missing | Rust: `Output.ast: Option<N>`. |
-| `format.code: false` | `result.code` undefined | always prints | missing | |
-| `timings` | `result.timings` {parse, rename, compress, scope, mangle, properties, format, total} | — | missing | The values are wall-clock, so only the key set can be compared. |
-| `TERSER_DEBUG_DIR` | writes `terser-debug-<random>.log` with options and inputs | — | missing | Low value. One CLI test. |
-| `spidermonkey` / `parse.spidermonkey` / `format.spidermonkey` | ESTree in and out | — | out of scope | |
-| `"no source file given"` | thrown for `minify({})` | — | missing | Only reachable with object input. |
-| Error shape | `JS_Parse_Error {message, filename, line, col, pos}`, `DefaultsError {message, defs}`, plain `Error` | `MinifyError {name, message, line, col, pos, filename}` (accessors) | partial | No `defs`. `Debug` prints `name`, `message`, `line` and `col` only, which `tools/rollup-check.py` reads. |
-| Options and input not mutated | `no-mutate-input.js`, `minify.js` | `&Options` | ported | Rust borrows. `nameCache` is the one input terser does mutate (see above). |
+| Function-valued options | `compress.pure_funcs` fn, `compress.top_retain` fn, `format.comments` fn, `mangle[.properties].nth_identifier` object | `MinifyCallbacks` closures | ported | Use `minify_with_callbacks` or `minify_input_with_callbacks`; callback signatures are Rust-friendly (`&ast::N`, binding name, or comment). |
+| RegExp-valued options | `keep_fnames`, `keep_classnames`, `top_retain`, `unsafe_methods`, `mangle.properties.regex`, `format.comments` | ECMAScript regex engine (`regress`) | ported | Stateful `g`/`y` `lastIndex` behavior is not used by these fresh-match option predicates. |
+| `enclose` | `wrap_enclose("args:values")`: parse `(function(args){"$ORIG"})(values)` and splice the body in | AST wrapper transform | ported | |
+| `wrap` | `wrap_commonjs(name)` | AST wrapper transform | ported | |
+| `sourceMap` | see [Source maps](#source-maps) | `source_map` module and `Output.map` | ported | `format.source_map` throws Terser's `TypeError` rather than acting as an alias. |
+| `format.ast` | `result.ast` (the toplevel) | `Output.ast: Option<N>` | ported | |
+| `format.code: false` | `result.code` undefined | `Output.code: None` | ported | Suppresses source-map generation as in Terser. |
+| `timings` | `result.timings` {parse, rename, compress, scope, mangle, properties, format, total} in seconds | `Output.timings` | ported | Wall-clock values vary; phase keys and units follow Terser. |
+| `TERSER_DEBUG_DIR` | CLI passes its filesystem module to terser, which writes `terser-debug-<random>.log` | — | CLI-only | Not part of the documented package minify API; CLI is out of scope. |
+| `spidermonkey` / `parse.spidermonkey` / `format.spidermonkey` | ESTree in and out | — | out of scope | Not part of the declared `MinifyOptions` / `MinifyOutput` library surface. |
+| `"no source file given"` | thrown for `minify({})` | empty `minify_files` error | ported | |
+| Error shape | `JS_Parse_Error {message, filename, line, col, pos}`, `DefaultsError {message, defs}`, plain `Error` | `MinifyError` accessors, including `defs()` | ported | `Debug` retains its existing concise representation. |
+| Options and input not mutated | `no-mutate-input.js`, `minify.js` | `&Options`; explicit `minify_mut` | ported | `minify_mut` is the deliberate cache-writeback API. |
 | Annotations | `/*@__PURE__*/`, `/*#__INLINE__*/`, `/*#__NOINLINE__*/`, `/*@__KEY__*/`, `/*@__MANGLE_PROP__*/`; `format.preserve_annotations` | | ported | |
 | Property mangling (`propmangle.js`, `tools/domprops.js`) | | `scope/src/propmangle.rs` | ported | |
 
 ### Source maps
 
-`lib/sourcemap.js` wraps `@jridgewell/source-map` (`SourceMapGenerator` is gen-mapping, `SourceMapConsumer` is trace-mapping). The port generates source-map v3 maps from printer mapping points and composes flat input maps; exact mapping-point parity and indexed maps remain open.
+`lib/sourcemap.js` wraps `@jridgewell/source-map` (`SourceMapGenerator` is gen-mapping, `SourceMapConsumer` is trace-mapping). The port generates v3 maps, composes flat and indexed input maps, and accepts caller-resolved URL-backed sections. Mapping points are covered by focused oracle fixtures, but full corpus-wide point-for-point parity still needs further differential validation.
 
 | Piece | terser | Status | Notes |
 | --- | --- | --- | --- |
-| Mapping points | `add_source_map` per node class (`output.js` 2547-2612), including statements, constants, symbols, arrays, objects and functions; property/method name handling and explicit `self.end` points | partial | The printer records primary node-start points and names, but does not yet mirror every terser node class or end-token mapping. |
-| Flush rules | `add_mapping` records the token; the next `print()` pushes `{token, name, line, col}` at the current position; `do_add_mapping` resolves the name; with `max_line_len` the pending mappings move with the inserted newline | partial | Mapping offsets follow inserted newlines; less-common comment and pending-token interactions still need parity checks. |
+| Mapping points | `add_source_map` per node class (`output.js` 2547-2612), including statements, constants, symbols, arrays, objects and functions; property/method name handling and explicit `self.end` points | partial | Focused fixtures cover properties, methods, compression, mangling, files, and UTF-16 columns; a full upstream corpus comparison is still pending. |
+| Flush rules | `add_mapping` records the token; the next `print()` pushes `{token, name, line, col}` at the current position; `do_add_mapping` resolves the name; with `max_line_len` the pending mappings move with the inserted newline | ported | Pending mappings are retained at shared generated positions and moved with inserted newlines. |
 | Generated positions | `current_line` (1-based), `current_col` (UTF-16) | ported | Derived from final generated text, including UTF-16 columns and inserted newlines. |
-| Original positions | token `line`, `col` and `file` | partial | `ast::Tok` has `line`, `col`, `pos` but no `file`; the one-source minify API uses source `"0"`. |
-| Token provenance after compress | every compressor-built node gets `start`/`end` from `make_node(…, orig)` | partial | Risk: output bytes never depended on the tokens of nodes the compressor built, so the port's choices there are unverified. Expect a long tail here once maps are compared on the corpora. |
-| Encoder | gen-mapping `toJSON`: key order `version, file, names, sourceRoot, sources, sourcesContent, mappings`; Base64 VLQ; segment order; names and sources in first-use order | partial | Basic v3 maps and stable field order are implemented; full node mapping parity remains open. |
-| `decoded_map` | `toDecodedMap()` (segments as arrays) | ported | Available as `Output.decoded_map` when the top-level option is enabled. |
+| Original positions | token `line`, `col` and `file` | ported | `ast::Tok` carries source-file provenance; a single unnamed string uses source `"0"`. |
+| Token provenance after compress | every compressor-built node gets `start`/`end` from `make_node(…, orig)` | partial | Focused transformed-tree fixtures are in place; broader compressor-produced node classes need differential validation. |
+| Encoder | gen-mapping `toJSON`: key order `version, file, names, sourceRoot, sources, sourcesContent, mappings`; Base64 VLQ; segment order; names and sources in first-use order | ported | Exact mapping-point parity is tracked separately above. |
+| `decoded_map` | `toDecodedMap()` (segments as arrays) | ported | Available in `Output.decoded_map` whenever map generation is enabled. |
 | `sourceMap.filename`, `root` | `file`, `sourceRoot` | ported | |
-| `sourceMap.content` | an input map (object, JSON string, or `"inline"`); every mapping goes through `originalPositionFor`; an unmapped position adds a source-less segment; `info.name \|\| name` | partial | Flat and nested embedded v3 index maps plus inline base64/percent-encoded maps are composed. URL-backed sections are rejected because the synchronous API has no map-fetch input. |
-| `sourceMap.includeSources` | `sourcesContent` from the inputs, or from the input map's `sourcesContent` | partial | Includes direct input content and carries upstream `sourcesContent` through flat or indexed-map composition; missing upstream content remains null. |
+| `sourceMap.content` | an input map (object, JSON string, or `"inline"`); every mapping goes through `originalPositionFor`; an unmapped position adds a source-less segment; `info.name \|\| name` | ported | Flat/indexed maps and inline base64/percent-encoded maps compose; URL-backed sections use the synchronous caller-provided resolver API. |
+| `sourceMap.includeSources` | `sourcesContent` from the inputs, or from the input map's `sourcesContent` | ported | Includes direct input content and carries upstream `sourcesContent` through flat or indexed-map composition; missing upstream content remains null. |
 | `sourceMap.url` | appends `\n//# sourceMappingURL=<url>`; `"inline"` appends a base64 data URL of the JSON | ported | |
 | `sourceMap.asObject` | `result.map` is an object, not a string | ported | |
 
@@ -139,7 +146,7 @@ The port has no binary. Every row is missing.
 | Syntax accepted by `test/compress` (2681 inputs, 77 `bad_input`) | ported | Every message, line and col matches on the board. |
 | Syntax in `test/mocha` | ported | 1127 parse records (901 accepted, 226 rejected), plus the `minify` records that expect a `SyntaxError`: every message, line, column and pos matches. The 12 that did not are fixed (`tools/repros.sh` `ERR3`-`ERR19`). |
 | `strict` option | ported | |
-| `filename`, `toplevel` options | missing | See the minify table. |
+| `filename`, `toplevel` options | ported | `parse.filename` and appending to an existing toplevel are covered by the public API tests. |
 | `tokenizer()` as a public API, `S.directives` | N/A | `directives.js` drives the tokenizer by hand. |
 | AST shape (start/end tokens, `AST_Destructuring` vs `AST_Array`, `AST_DefaultAssign`, `uses_arguments`, `uses_with`) | ported internally | Tests that assert on terser's JS objects (`arguments.js`, `destructuring.js`, `lhs-expressions.js`, `tokens.js`, `class.js` tokens) cannot run as is. Their inputs still serve as parse-and-print cases. |
 
@@ -148,7 +155,7 @@ The port has no binary. Every row is missing.
 | Feature | Status | Notes |
 | --- | --- | --- |
 | Every `OutputStream` option but `source_map` | ported | `ascii_only`, `beautify`, `braces`, `comments` (string, boolean, RegExp, `/re/flags` string), `ecma`, `ie8`, `indent_level`, `indent_start`, `inline_script`, `keep_numbers`, `keep_quoted_props`, `max_line_len`, `preamble`, `preserve_annotations`, `quote_keys`, `quote_style`, `safari10`, `semicolons`, `shebang`, `shorthand`, `webkit`, `width`, `wrap_iife`, `wrap_func_args` |
-| `comments` as a function `(node, comment) => bool` | missing | 3 cases in `comments.js` |
+| `comments` as a function `(node, comment) => bool` | ported | Rust callback equivalent is available through `MinifyCallbacks`. |
 | `print_to_string()` with no options (read-only stream: no comments) | ported | `codegen::print_without_comments` |
 | Default parameter holding an assignment | ported | `[x, y = z = 2] = a` → `[x,y=(z=2)]=a;`: `AST_DefaultAssign` is an `AST_Binary` for `AST_Assign`'s `needs_parens`. Repro `P0a`. |
 | Comment before `(` of a parenthesised function | ported | `/*a*/(/*b*/function(){/*c*/}/*d*/)/*e*/();` with `comments:"all"` → `/*a*/ /*b*/(function(){/*c*/}/*d*/ /*e*/)();`. The cause was the parser: a function expression's `start` was not the `function` / `async` token (`func.start = start` in `expr_atom`), so the parenthesis could not share its `comments_before`. Repros `P1a`-`P1c`. |
@@ -157,15 +164,15 @@ The port has no binary. Every row is missing.
 
 | File | Status | Notes |
 | --- | --- | --- |
-| `ast.js` | ported | `ast` crate. `wrap_commonjs` / `wrap_enclose` are missing (see `wrap`, `enclose`). |
+| `ast.js` | ported | `ast` crate, with AST wrapper transforms for `wrap` and `enclose`. |
 | `transform.js` (`TreeTransformer`, `transform()`), `TreeWalker`, `walk()` | N/A | The Rust counterparts are `ast::walk_children`, `transform_children`, `children_backwards` (`ast/src/walk.rs`). A public visitor API is a separate decision. |
 | `scope.js` | ported | `figure_out_scope` partial re-runs (`scope.js` mocha, `figure_out_scope({}, {parent_scope})`) are an API the port does not expose. |
 | `propmangle.js` | ported | |
 | `size.js` | ported | `compress/src/size.rs`. `size.js` mocha asserts 7 values (`parse("()=>{return}").size() === 12` and so on), which needs a public `size(node)`. |
 | `equivalent-to.js` | ported | Inside the compressor. 2 mocha asserts. |
 | `unicode.js`, `utils/` | ported | Except `DefaultsError` (missing) and `map_to_object` for `nameCache` out. |
-| `sourcemap.js` | missing | |
-| `minify.js` | partial | |
+| `sourcemap.js` | ported | Source-map v3 generation/composition; URL-backed section fetching is supplied by the Rust caller's resolver. |
+| `minify.js` | ported | The documented `minify` / `minify_sync` API and options are represented by the Rust entry points; see the minify and source-map tables for Rust-specific equivalents. |
 | `cli.js` | missing | |
 | `mozilla-ast.js` | out of scope | |
 | `tools/terser.d.ts` | N/A | The option shapes, useful as the checklist for the `DefaultsError` tables. |
@@ -220,7 +227,7 @@ State of the compressor rows (the parser, printer and scope rows are in their ow
 | `issue-585.js` | 1 | `--comments false` | CLI | missing | 1 CLI case |
 | `lhs-expressions.js` | 11 | Destructuring AST in assignments and declarations, spread / rest position errors | 18 parse, 6 err | 20/24 | 24 |
 | `line-endings.js` | 4 | LF, CRLF, CR input; line terminators in regexps | 3 minify, 9 err | 12/12 | 12 |
-| `minify-file-map.js` | 3 | Object and array input; map `sources`; `includeSources` | 5 minify (multi-file) | unsupported | 5 (needs multi-file + maps) |
+| `minify-file-map.js` | 3 | Object and array input; map `sources`; `includeSources` | 5 minify (multi-file) | supported by current API; earlier replay baseline predates multi-file support | 5 |
 | `minify.js` | 37 | Defaults sanity, `minify_sync`, inherited `files` keys, options not mutated, `nameCache` in and out (with dotted access), `format` vs `output`, `mangle.cache`, cache collisions, reserved words, `keep_quoted_props`, `quote_style`, quoted props in dead code, `includeSources`, inline maps (async and sync), multi-file + inline map error, `url=inline`, `max_line_len` with maps, `global_defs` `@` errors, `enclose`, `wrap`, `for await` errors | 80 replayable minify (plus 4 with function options, 2 not reproducible) | 67/80 | 80 (+4 with a function API) |
 | `no-mutate-input.js` | 2 | Options object untouched; two runs with one config don't share map state | 2 minify (sourceMap) | 2/2 code, maps untested | 2 |
 | `number-literal.js` | 1 | Legacy octal in strict mode is an error | 2 err | 2/2 | 2 |

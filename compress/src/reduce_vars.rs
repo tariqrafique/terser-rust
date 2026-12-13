@@ -5,11 +5,11 @@
 //! `single_use`, and `escaped`. `inline_ref` is `inline_into_symbolref` in
 //! `lib/compress/inline.js`: constants, and a single-use lambda or class.
 
-use ast::{Data, FuncKind, Key, N, Node, SymKind};
 use ast::fx::{FxMap as HashMap, FxSet};
+use ast::{Data, FuncKind, Key, Node, SymKind, N};
 use std::rc::Rc;
 
-use crate::syms::{self, SingleUse, SymbolDef, SymTable};
+use crate::syms::{self, SingleUse, SymTable, SymbolDef};
 
 pub struct Env {
     pub unused: bool,
@@ -103,10 +103,20 @@ struct FuncRefs {
 
 fn func_refs(func: &N, table: &SymTable) -> Rc<FuncRefs> {
     let key = Rc::as_ptr(func) as usize;
-    if let Some(hit) = FUNC_REFS.with(|c| c.borrow().1.as_ref().filter(|(k, _)| *k == key).map(|(_, r)| Rc::clone(r))) {
+    if let Some(hit) = FUNC_REFS.with(|c| {
+        c.borrow()
+            .1
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, r)| Rc::clone(r))
+    }) {
         return hit;
     }
-    let mut out = FuncRefs { nested: FxSet::default(), has_this: false, refs: Vec::new() };
+    let mut out = FuncRefs {
+        nested: FxSet::default(),
+        has_this: false,
+        refs: Vec::new(),
+    };
     let mut at: HashMap<usize, usize> = HashMap::default();
     each_node(func, &mut |node| {
         if let Some(sc) = table.scope_of(node) {
@@ -114,7 +124,11 @@ fn func_refs(func: &N, table: &SymTable) -> Rc<FuncRefs> {
         }
         match &node.data {
             Data::This => out.has_this = true,
-            Data::Symbol { name, kind: SymKind::Ref, .. } => {
+            Data::Symbol {
+                name,
+                kind: SymKind::Ref,
+                ..
+            } => {
                 let Some(id) = table.def_of(node) else { return };
                 if table.defs[id].name == *name {
                     match at.get(&id) {
@@ -145,7 +159,12 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
     if at.in_computed_key {
         return None;
     }
-    let Data::Symbol { kind: SymKind::Ref, .. } = &n.data else { return None };
+    let Data::Symbol {
+        kind: SymKind::Ref, ..
+    } = &n.data
+    else {
+        return None;
+    };
     let id = table.def_of(n)?;
     if table.unfixed_ref(n) {
         return None;
@@ -162,7 +181,11 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
             def.assignments,
             def.ref_count() as u32,
             // terser `self.size(compressor)`: one character when it will be mangled.
-            if crate::eval::mangled_size(n) { 1 } else { def.name.len() },
+            if crate::eval::mangled_size(n) {
+                1
+            } else {
+                def.name.len()
+            },
             exposed(def, at.env),
         )
     };
@@ -171,7 +194,10 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
     // single and its value no longer than the name (`is_const_symbol_short_than_init_value`).
     if let Some(keep) = at.top_retain {
         let def = &table.defs[id];
-        if def.global && keep.retains(&def.name) && (def.orig_count != 1 || crate::size::size(&fixed) > def.name.len()) {
+        if def.global
+            && keep.retains(&def.name)
+            && (def.orig_count != 1 || crate::size::size(&fixed) > def.name.len())
+        {
             // `def.fixed = false` (`def.single_use = false` is not kept).
             def.suppress_fixed.set(true);
             return None;
@@ -185,14 +211,24 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
     if single && parent.is_some_and(is_pure_or_noinline_call) {
         single = false;
     }
-    if single && parent.is_some_and(|p| matches!(p.data, Data::Export { .. })) && is_lambda(&fixed) && func_name(&fixed).is_some() {
+    if single
+        && parent.is_some_and(|p| matches!(p.data, Data::Export { .. }))
+        && is_lambda(&fixed)
+        && func_name(&fixed).is_some()
+    {
         single = false;
     }
-    if single && (value_side_effects(&fixed) || value_may_throw(&fixed) || class_side_effects(&fixed, table)) {
+    if single
+        && (value_side_effects(&fixed)
+            || value_may_throw(&fixed)
+            || class_side_effects(&fixed, table))
+    {
         single = false;
     }
     // A class is not inlined into another scope (`inline.js`).
-    if matches!(fixed.data, Data::Class { .. }) && self_scope(table, at.parents, n, id) != Some(scope) {
+    if matches!(fixed.data, Data::Class { .. })
+        && self_scope(table, at.parents, n, id) != Some(scope)
+    {
         return None;
     }
     if single && is_lambda_or_class(&fixed) {
@@ -200,10 +236,12 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
     }
     if single && is_lambda_or_class(&fixed) {
         // `scope_encloses_variables_in_this_scope(nearest_scope, fixed)`
-        let conflict = nearest_scope(table, at.parents).is_some_and(|s| scope_encloses_conflict(table, s, &fixed));
+        let conflict = nearest_scope(table, at.parents)
+            .is_some_and(|s| scope_encloses_conflict(table, s, &fixed));
         let direct_call = parent.is_some_and(|p| call_targets(p, n));
         let recursive_name = named_recursive(table, &fixed);
-        single = (self_scope(table, at.parents, n, id) == Some(scope) && !conflict) || (direct_call && !conflict && !recursive_name);
+        single = (self_scope(table, at.parents, n, id) == Some(scope) && !conflict)
+            || (direct_call && !conflict && !recursive_name);
     }
     if single {
         let def = &table.defs[id];
@@ -213,8 +251,12 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
         // flags) that keep their definitions.
         // `fixed.parent_scope` is where the lambda is written: for an IIFE
         // parameter that is the caller's scope, not the definition's.
-        let parent_scope = table.scope_of(&fixed).and_then(|s| table.scope_parent.get(s).copied().flatten()).unwrap_or(scope);
-        let cross_scope = is_lambda_or_class(&fixed) && nearest_scope(table, at.parents) != Some(parent_scope);
+        let parent_scope = table
+            .scope_of(&fixed)
+            .and_then(|s| table.scope_parent.get(s).copied().flatten())
+            .unwrap_or(scope);
+        let cross_scope =
+            is_lambda_or_class(&fixed) && nearest_scope(table, at.parents) != Some(parent_scope);
         if cross_scope {
             let copy = table.clone_deep(&fixed);
             count_clone_refs(table, &fixed);
@@ -231,7 +273,13 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
         // to the function expression's name (the declaration's body stays in the
         // tree until `drop_unused` drops it), and gives each copied node the
         // flags of its original. The top node is new, without flags.
-        let recursive = matches!(fixed.data, Data::Func { kind: FuncKind::Decl, .. }) && def.recursive_refs > 0;
+        let recursive = matches!(
+            fixed.data,
+            Data::Func {
+                kind: FuncKind::Decl,
+                ..
+            }
+        ) && def.recursive_refs > 0;
         if recursive {
             let top = fixed.id();
             let copy = ast::deep_clone_with(&fixed, &mut |old, new| {
@@ -240,7 +288,14 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
                     (at.copy_flags)(old, new);
                 }
                 // `node.thedef = lambda_def`: the lambda's name has no `fixed` value.
-                if matches!(old.data, Data::Symbol { kind: SymKind::Ref, .. }) && table.def_of(old) == Some(id) {
+                if matches!(
+                    old.data,
+                    Data::Symbol {
+                        kind: SymKind::Ref,
+                        ..
+                    }
+                ) && table.def_of(old) == Some(id)
+                {
                     table.fresh_ref_nodes.borrow_mut().insert(new.id());
                 }
             });
@@ -268,7 +323,13 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
             return None;
         }
         let same_scope = def.references.iter().all(|r| {
-            table.ref_scope.borrow().get(r).copied().map(|s| if def.block_scoped { s } else { table.fn_of.get(s).copied().unwrap_or(s) }) == Some(def.scope)
+            table.ref_scope.borrow().get(r).copied().map(|s| {
+                if def.block_scoped {
+                    s
+                } else {
+                    table.fn_of.get(s).copied().unwrap_or(s)
+                }
+            }) == Some(def.scope)
         });
         if !same_scope {
             return None;
@@ -291,7 +352,12 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
         return None;
     }
     use crate::eval::Lit;
-    let lit = if is_literal(&fixed) { None } else { crate::eval::eval_lit(&fixed, Some(table), at.parents).or_else(|| eval_num(&fixed).map(Lit::Num)) };
+    let lit = if is_literal(&fixed) {
+        None
+    } else {
+        crate::eval::eval_lit(&fixed, Some(table), at.parents)
+            .or_else(|| eval_num(&fixed).map(Lit::Num))
+    };
     // terser compares `replace.size(compressor)` and `fixed.size(compressor)`: mangled names
     // count 1, and the stack's top is this reference.
     let size = |node: &N| crate::size::size_in(node, std::slice::from_ref(n), true);
@@ -301,9 +367,28 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
         match lit? {
             Lit::Num(num) if num.is_finite() => {
                 let node = if num < 0.0 || (num == 0.0 && num.is_sign_negative()) {
-                    span_node(&fixed, Data::Unary { op: "-".into(), expr: span_node(&fixed, Data::Number { value: -num, raw: String::new() }), prefix: true })
+                    span_node(
+                        &fixed,
+                        Data::Unary {
+                            op: "-".into(),
+                            expr: span_node(
+                                &fixed,
+                                Data::Number {
+                                    value: -num,
+                                    raw: String::new(),
+                                },
+                            ),
+                            prefix: true,
+                        },
+                    )
                 } else {
-                    span_node(&fixed, Data::Number { value: num, raw: String::new() })
+                    span_node(
+                        &fixed,
+                        Data::Number {
+                            value: num,
+                            raw: String::new(),
+                        },
+                    )
                 };
                 let len = size(&node);
                 (node, len)
@@ -312,29 +397,61 @@ fn inline_ref_at(n: &N, table: &SymTable, at: &At) -> Option<N> {
             // replacement is `OPTIMIZED`, so it prints as `Infinity`.
             Lit::Num(num) if num.is_infinite() => {
                 let inf = span_node(&fixed, Data::Infinity);
-                let node = if num < 0.0 { span_node(&fixed, Data::Unary { op: "-".into(), expr: inf, prefix: true }) } else { inf };
+                let node = if num < 0.0 {
+                    span_node(
+                        &fixed,
+                        Data::Unary {
+                            op: "-".into(),
+                            expr: inf,
+                            prefix: true,
+                        },
+                    )
+                } else {
+                    inf
+                };
                 let len = size(&node);
                 (node, len)
             }
             // `make_node_from_constant(NaN)` is `AST_NaN`.
             Lit::Num(num) if num.is_nan() => {
-                let node = span_node(&fixed, Data::Number { value: f64::NAN, raw: String::new() });
+                let node = span_node(
+                    &fixed,
+                    Data::Number {
+                        value: f64::NAN,
+                        raw: String::new(),
+                    },
+                );
                 let len = size(&node);
                 (node, len)
             }
             Lit::Str(v) => {
-                let node = span_node(&fixed, Data::String { value: v, quote: '"', units: None });
+                let node = span_node(
+                    &fixed,
+                    Data::String {
+                        value: v,
+                        quote: '"',
+                        units: None,
+                    },
+                );
                 let len = size(&node);
                 (node, len)
             }
             // `make_node_from_constant` gives `AST_True` / `AST_False`. The
             // replacement is `OPTIMIZED`, so it prints as `true` / `false`.
-            Lit::Bool(b) => (span_node(&fixed, if b { Data::True } else { Data::False }), if b { 4 } else { 5 }),
+            Lit::Bool(b) => (
+                span_node(&fixed, if b { Data::True } else { Data::False }),
+                if b { 4 } else { 5 },
+            ),
             Lit::Null => (span_node(&fixed, Data::Null), 4),
             Lit::Undef => (void0(&fixed), 6),
             // `make_node_from_constant`: `AST_BigInt` of `val.toString()`.
             Lit::BigInt(v) => {
-                let node = span_node(&fixed, Data::BigInt { value: v.to_string() });
+                let node = span_node(
+                    &fixed,
+                    Data::BigInt {
+                        value: v.to_string(),
+                    },
+                );
                 let len = size(&node);
                 (node, len)
             }
@@ -382,7 +499,11 @@ pub(crate) fn lambda_copy(table: &SymTable, fixed: &N) -> N {
 fn eval_num(n: &N) -> Option<f64> {
     match &n.data {
         Data::Number { value, .. } => Some(*value),
-        Data::Unary { op, expr, prefix: true } => {
+        Data::Unary {
+            op,
+            expr,
+            prefix: true,
+        } => {
             let v = eval_num(expr)?;
             match op.as_str() {
                 "+" => Some(v),
@@ -505,7 +626,12 @@ fn walk(n: &N, tw: &mut Tw) {
             pop(tw);
             tw.in_loop = saved;
         }
-        Data::For { init, cond, step, body } => {
+        Data::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
             reset_block_of(n, tw);
             if let Some(init) = init {
                 walk(init, tw);
@@ -528,7 +654,11 @@ fn walk(n: &N, tw: &mut Tw) {
             pop(tw);
             tw.in_loop = saved;
         }
-        Data::Try { body, catch, finally } => {
+        Data::Try {
+            body,
+            catch,
+            finally,
+        } => {
             push(tw);
             tw.in_try += 1;
             walk(body, tw);
@@ -559,21 +689,24 @@ fn walk(n: &N, tw: &mut Tw) {
             if let Some(value) = value {
                 if let Some(id) = def_of(tw, name) {
                     // A `let`/`const` inside a loop is a fresh binding each iteration.
-            // terser keeps it (reduce_vars does not inline it); `var` is hoisted once and can be.
-            // `arguments` is the arguments object, not an ordinary binding.
-            // A block binding inside a loop or `try`, or a `var` that might not run, is not fixed.
-            let block = tw.table.defs[id].block_scoped;
-            let special = tw.table.defs[id].name == "arguments"
-                || (block && (tw.in_loop != 0 || tw.in_try != 0))
-                ;
-            if special {
-                        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                    // terser keeps it (reduce_vars does not inline it); `var` is hoisted once and can be.
+                    // `arguments` is the arguments object, not an ordinary binding.
+                    // A block binding inside a loop or `try`, or a `var` that might not run, is not fixed.
+                    let block = tw.table.defs[id].block_scoped;
+                    let special = tw.table.defs[id].name == "arguments"
+                        || (block && (tw.in_loop != 0 || tw.in_try != 0));
+                    if special {
+                        tw.undef.remove(&id);
+                        tw.table.defs[id].fixed_null = false;
+                        tw.table.defs[id].fixed = None;
                         walk(value, tw);
                         tw.parents.pop();
                         return;
                     }
                     if safe_to_assign_value(tw, id, true) {
-                        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(Rc::clone(value));
+                        tw.undef.remove(&id);
+                        tw.table.defs[id].fixed_null = false;
+                        tw.table.defs[id].fixed = Some(Rc::clone(value));
                         tw.loop_ids.insert(id, tw.in_loop);
                         mark(tw, id, false);
                         walk(value, tw);
@@ -581,13 +714,20 @@ fn walk(n: &N, tw: &mut Tw) {
                         tw.parents.pop();
                         return;
                     } else {
-                        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                        tw.undef.remove(&id);
+                        tw.table.defs[id].fixed_null = false;
+                        tw.table.defs[id].fixed = None;
                     }
                 }
                 walk(value, tw);
             }
         }
-        Data::Assign { op, left, right, logical } => {
+        Data::Assign {
+            op,
+            left,
+            right,
+            logical,
+        } => {
             // terser `reduce-vars.js` `AST_Assign`: a destructuring target is suppressed.
             if matches!(left.data, Data::Destructuring { .. }) {
                 suppress(left, tw);
@@ -598,7 +738,9 @@ fn walk(n: &N, tw: &mut Tw) {
             let logical = *logical;
             let eq = op == "=";
             let handled = 'assign: {
-                let Some(id) = sym_ref(left).and_then(|()| def_of(tw, left)) else { break 'assign false };
+                let Some(id) = sym_ref(left).and_then(|()| def_of(tw, left)) else {
+                    break 'assign false;
+                };
                 let safe = safe_to_assign_value(tw, id, true);
                 tw.table.defs[id].assignments = tw.table.defs[id].assignments.saturating_add(1);
                 if !safe {
@@ -627,7 +769,14 @@ fn walk(n: &N, tw: &mut Tw) {
                 let new_fixed = match fixed {
                     Some(old) if !eq => {
                         tw.table.defs[id].chained = true;
-                        span_node(n, Data::Binary { op: op[..op.len() - 1].into(), left: old, right: Rc::clone(right) })
+                        span_node(
+                            n,
+                            Data::Binary {
+                                op: op[..op.len() - 1].into(),
+                                left: old,
+                                right: Rc::clone(right),
+                            },
+                        )
                     }
                     _ => Rc::clone(right),
                 };
@@ -660,7 +809,9 @@ fn walk(n: &N, tw: &mut Tw) {
                 // `++` on a `const` drops `fixed`. The read stays the name (`reassign_const`).
                 if tw.table.defs[id].is_const {
                     tw.table.defs[id].assignments = tw.table.defs[id].assignments.saturating_add(1);
-                    tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                    tw.undef.remove(&id);
+                    tw.table.defs[id].fixed_null = false;
+                    tw.table.defs[id].fixed = None;
                     walk(expr, tw);
                     tw.parents.pop();
                     return;
@@ -676,18 +827,35 @@ fn walk(n: &N, tw: &mut Tw) {
                             n,
                             Data::Binary {
                                 op: bin_op.into(),
-                                left: span_node(n, Data::Unary { op: "+".into(), expr: fixed, prefix: true }),
-                                right: span_node(n, Data::Number { value: 1.0, raw: "1".into() }),
+                                left: span_node(
+                                    n,
+                                    Data::Unary {
+                                        op: "+".into(),
+                                        expr: fixed,
+                                        prefix: true,
+                                    },
+                                ),
+                                right: span_node(
+                                    n,
+                                    Data::Number {
+                                        value: 1.0,
+                                        raw: "1".into(),
+                                    },
+                                ),
                             },
                         );
-                        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(value);
+                        tw.undef.remove(&id);
+                        tw.table.defs[id].fixed_null = false;
+                        tw.table.defs[id].fixed = Some(value);
                         mark(tw, id, true);
                         true
                     } else {
                         false
                     }
                 } else {
-                    tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                    tw.undef.remove(&id);
+                    tw.table.defs[id].fixed_null = false;
+                    tw.table.defs[id].fixed = None;
                     false
                 }
             } else {
@@ -697,16 +865,23 @@ fn walk(n: &N, tw: &mut Tw) {
                 walk(expr, tw);
             }
         }
-        Data::Symbol { kind: SymKind::Ref, .. } => {
+        Data::Symbol {
+            kind: SymKind::Ref, ..
+        } => {
             // terser `reduce-vars.js` `AST_SymbolRef`.
             if let Some(id) = def_of(tw, n) {
                 on_ref(tw, id, n);
             }
         }
-        Data::Symbol { kind: SymKind::Catch, .. } => {
+        Data::Symbol {
+            kind: SymKind::Catch,
+            ..
+        } => {
             // terser `reduce-vars.js` `AST_SymbolCatch`: a catch binding is not fixed.
             if let Some(id) = def_of(tw, n) {
-                tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                tw.undef.remove(&id);
+                tw.table.defs[id].fixed_null = false;
+                tw.table.defs[id].fixed = None;
             }
         }
         // `AST_Switch` and `AST_Catch` are `AST_Block`s: `reset_block_variables`, then the
@@ -726,7 +901,12 @@ fn walk_children(n: &N, tw: &mut Tw) {
     match &n.data {
         // terser `reduce-vars.js` `AST_Call`: the callee, then the arguments (not `_walk`'s order).
         // An optional call pushes a frame it never pops (`AST_Chain` unrolls it).
-        Data::Call { expr, args, optional, .. } => {
+        Data::Call {
+            expr,
+            args,
+            optional,
+            ..
+        } => {
             walk(expr, tw);
             if *optional {
                 push(tw);
@@ -745,16 +925,27 @@ fn walk_children(n: &N, tw: &mut Tw) {
         }
         // terser `reduce-vars.js` `AST_PropAccess`: an optional access pushes
         // a frame before its property (popped at `AST_Chain`).
-        Data::Dot { expr, optional: true, .. } => {
+        Data::Dot {
+            expr,
+            optional: true,
+            ..
+        } => {
             walk(expr, tw);
             push(tw);
         }
-        Data::Sub { expr, prop, optional: true } => {
+        Data::Sub {
+            expr,
+            prop,
+            optional: true,
+        } => {
             walk(expr, tw);
             push(tw);
             walk(prop, tw);
         }
-        Data::ForIn { init, object, body } | Data::ForOf { init, object, body, .. } => {
+        Data::ForIn { init, object, body }
+        | Data::ForOf {
+            init, object, body, ..
+        } => {
             reset_block_of(n, tw);
             // terser `reduce-vars.js` `AST_ForIn`: `suppress(this.init)` clears `fixed`.
             suppress(init, tw);
@@ -792,7 +983,13 @@ fn walk_children(n: &N, tw: &mut Tw) {
             walk(body, tw);
             pop(tw);
         }
-        Data::Export { value, definition, names, module_name, .. } => {
+        Data::Export {
+            value,
+            definition,
+            names,
+            module_name,
+            ..
+        } => {
             if let Some(v) = value {
                 walk(v, tw);
             }
@@ -803,7 +1000,9 @@ fn walk_children(n: &N, tw: &mut Tw) {
             // reference to `c` (its own optimizer leaves it alone).
             if let (Some(names), None) = (names, module_name) {
                 for m in names {
-                    let Data::NameMap { name, .. } = &m.data else { continue };
+                    let Data::NameMap { name, .. } = &m.data else {
+                        continue;
+                    };
                     if let Some(id) = tw.table.def_of(name) {
                         on_ref(tw, id, name);
                     }
@@ -832,8 +1031,14 @@ fn reset_def(tw: &mut Tw, id: usize) {
     // terser `def.orig[0] instanceof AST_SymbolFunarg && def.scope.uses_arguments`.
     // A function declaration named `arguments` joins the implicit `arguments` parameter
     // (`orig[0]`) of a function, not of the toplevel.
-    let uses_args = tw.table.scope_uses_arguments.get(d.scope).copied().unwrap_or(false);
-    let funarg_args = (d.funarg || (d.name == "arguments" && d.is_defun && d.scope != 0)) && uses_args;
+    let uses_args = tw
+        .table
+        .scope_uses_arguments
+        .get(d.scope)
+        .copied()
+        .unwrap_or(false);
+    let funarg_args =
+        (d.funarg || (d.name == "arguments" && d.is_defun && d.scope != 0)) && uses_args;
     tw.undef.remove(&id);
     let d = &mut tw.table.defs[id];
     if d.pinned || funarg_args {
@@ -844,7 +1049,13 @@ fn reset_def(tw: &mut Tw, id: usize) {
         // A function expression's name a `var` redeclares has the `var`'s `init`.
         // A function declaration of the same name is `init` whichever comes
         // first (`def_function`: `if (!def.init || def.init instanceof AST_Defun)`).
-        let defun_init = matches!(d.init.as_ref().map(|i| &i.data), Some(Data::Func { kind: FuncKind::Decl, .. }));
+        let defun_init = matches!(
+            d.init.as_ref().map(|i| &i.data),
+            Some(Data::Func {
+                kind: FuncKind::Decl,
+                ..
+            })
+        );
         if d.var_decl && !defun_init {
             d.fixed = None;
             d.fixed_null = true;
@@ -868,7 +1079,8 @@ fn reset_variables(tw: &mut Tw, scope: usize) {
     for id in ids {
         reset_def(tw, id);
         if tw.table.defs[id].fixed_null {
-            tw.null_safe.insert(id, (tw.safe.len() - 1, tw.gens[tw.safe.len() - 1]));
+            tw.null_safe
+                .insert(id, (tw.safe.len() - 1, tw.gens[tw.safe.len() - 1]));
             mark(tw, id, true);
         } else if tw.table.defs[id].fixed.is_some() {
             tw.loop_ids.insert(id, tw.in_loop);
@@ -941,8 +1153,15 @@ fn safe_to_read(tw: &mut Tw, id: usize) -> bool {
         if d.funarg || d.name == "arguments" {
             return false;
         }
-        let zero = Node::new(Data::Number { value: 0.0, raw: "0".into() });
-        d.fixed = Some(Node::new(Data::Unary { op: "void".into(), expr: zero, prefix: true }));
+        let zero = Node::new(Data::Number {
+            value: 0.0,
+            raw: "0".into(),
+        });
+        d.fixed = Some(Node::new(Data::Unary {
+            op: "void".into(),
+            expr: zero,
+            prefix: true,
+        }));
         d.fixed_null = false;
     }
     true
@@ -977,7 +1196,12 @@ fn safe_to_assign_value(tw: &mut Tw, id: usize, value_node: bool) -> bool {
         return false;
     }
     let d = &tw.table.defs[id];
-    if d.fixed.is_none() && d.init.is_none() && d.assignments == 0 && d.references.is_empty() && !safe_flag(tw, id).unwrap_or(false) {
+    if d.fixed.is_none()
+        && d.init.is_none()
+        && d.assignments == 0
+        && d.references.is_empty()
+        && !safe_flag(tw, id).unwrap_or(false)
+    {
         // `fixed === undefined` in terser means the def was never reset. Treat a known def as reset.
     }
     // `HOP` is hasOwnProperty: only a mark on the current frame counts.
@@ -998,7 +1222,13 @@ fn safe_to_assign_value(tw: &mut Tw, id: usize, value_node: bool) -> bool {
     if d.is_defun {
         // `def.fixed instanceof AST_Defun`: the write is in the declaring scope.
         // Once reassigned, `orig` still holds the `AST_SymbolDefun`.
-        let declared_here = matches!(d.fixed.as_ref().map(|f| &f.data), Some(Data::Func { kind: FuncKind::Decl, .. }));
+        let declared_here = matches!(
+            d.fixed.as_ref().map(|f| &f.data),
+            Some(Data::Func {
+                kind: FuncKind::Decl,
+                ..
+            })
+        );
         let scope = d.scope;
         return declared_here && defun_scope(tw) == Some(scope);
     }
@@ -1029,8 +1259,11 @@ fn ref_once(tw: &Tw, id: usize) -> bool {
 fn on_ref(tw: &mut Tw, id: usize, node: &N) {
     tw.table.defs[id].references.push(node.id());
     let mut fixed_value = None;
-    if (tw.table.defs[id].fixed.is_none() && !tw.table.defs[id].fixed_null) || !safe_to_read(tw, id) {
-        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+    if (tw.table.defs[id].fixed.is_none() && !tw.table.defs[id].fixed_null) || !safe_to_read(tw, id)
+    {
+        tw.undef.remove(&id);
+        tw.table.defs[id].fixed_null = false;
+        tw.table.defs[id].fixed = None;
         tw.table.defs[id].single_use = SingleUse::No;
     } else if let Some(fixed) = tw.table.defs[id].fixed.clone() {
         fixed_value = Some(Rc::clone(&fixed));
@@ -1055,7 +1288,9 @@ fn on_ref(tw: &mut Tw, id: usize, node: &N) {
             if matches!(tw.table.defs[id].single_use, SingleUse::Yes) {
                 tw.table.defs[id].single_use = SingleUse::Modified;
             } else {
-                tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+                tw.undef.remove(&id);
+                tw.table.defs[id].fixed_null = false;
+                tw.table.defs[id].fixed = None;
             }
         }
     }
@@ -1070,7 +1305,15 @@ fn on_ref(tw: &mut Tw, id: usize, node: &N) {
 /// property reads happen before the value escapes. Transparent parents
 /// (array, `&&`, object value, property read) recurse and then fall through,
 /// so a value use still sets `direct_access`.
-fn mark_escaped(tw: &mut Tw, id: usize, node: &N, value: Option<N>, level: usize, depth: u32, scope: Option<usize>) {
+fn mark_escaped(
+    tw: &mut Tw,
+    id: usize,
+    node: &N,
+    value: Option<N>,
+    level: usize,
+    depth: u32,
+    scope: Option<usize>,
+) {
     if let Some(v) = &value {
         if is_constant_value(v) || matches!(v.data, Data::Class { stmt: false, .. }) {
             return;
@@ -1085,10 +1328,20 @@ fn mark_escaped(tw: &mut Tw, id: usize, node: &N, value: Option<N>, level: usize
     let node_ptr = syms::ptr(node);
     let def_scope = tw.table.defs[id].scope;
     let escapes = match &parent.data {
-        Data::Assign { op, right, logical, .. } if (*logical || op == "=") && syms::ptr(right) == node_ptr => true,
+        Data::Assign {
+            op, right, logical, ..
+        } if (*logical || op == "=") && syms::ptr(right) == node_ptr => true,
         Data::Call { expr, is_new, .. } if *is_new || syms::ptr(expr) != node_ptr => true,
-        Data::Return { value: Some(v) } | Data::Throw { value: v } if syms::ptr(v) == node_ptr && node_scope_differs(tw, node, level, def_scope) => true,
-        Data::Yield { expr: Some(v), .. } if syms::ptr(v) == node_ptr && node_scope_differs(tw, node, level, def_scope) => true,
+        Data::Return { value: Some(v) } | Data::Throw { value: v }
+            if syms::ptr(v) == node_ptr && node_scope_differs(tw, node, level, def_scope) =>
+        {
+            true
+        }
+        Data::Yield { expr: Some(v), .. }
+            if syms::ptr(v) == node_ptr && node_scope_differs(tw, node, level, def_scope) =>
+        {
+            true
+        }
         Data::VarDef { value: Some(v), .. } if syms::ptr(v) == node_ptr => true,
         _ => false,
     };
@@ -1097,12 +1350,22 @@ fn mark_escaped(tw: &mut Tw, id: usize, node: &N, value: Option<N>, level: usize
         return;
     }
     let mut held = false;
-    if matches!(parent.data, Data::Array { .. } | Data::Await { .. } | Data::Spread { .. })
-        || matches!(&parent.data, Data::Binary { op, .. } if matches!(op.as_str(), "&&" | "||" | "??"))
+    if matches!(
+        parent.data,
+        Data::Array { .. } | Data::Await { .. } | Data::Spread { .. }
+    ) || matches!(&parent.data, Data::Binary { op, .. } if matches!(op.as_str(), "&&" | "||" | "??"))
         || matches!(&parent.data, Data::Cond { cond, .. } if syms::ptr(cond) != node_ptr)
         || matches!(&parent.data, Data::Seq { exprs } if exprs.last().is_some_and(|e| syms::ptr(e) == node_ptr))
     {
-        mark_escaped(tw, id, &parent, Some(Rc::clone(&parent)), level + 1, depth, scope);
+        mark_escaped(
+            tw,
+            id,
+            &parent,
+            Some(Rc::clone(&parent)),
+            level + 1,
+            depth,
+            scope,
+        );
     } else if matches!(&parent.data, Data::Prop { value: v, .. } if syms::ptr(v) == node_ptr) {
         if let Some(obj) = parent_at(tw, level + 1).map(Rc::clone) {
             mark_escaped(tw, id, &obj, Some(Rc::clone(&obj)), level + 2, depth, scope);
@@ -1161,15 +1424,23 @@ fn parent_at<'a>(tw: &'a Tw<'_>, level: usize) -> Option<&'a N> {
 /// The binder has no scope for them; true when one lies between the symbol and `ref_scope`.
 /// A `let` / `const` in a `for` head belongs to that loop's scope, so it is not crossed for `id`.
 fn in_unbound_block_scope(tw: &Tw, level: usize, id: usize) -> bool {
-    let Some(start) = tw.parents.len().checked_sub(1 + level) else { return false };
+    let Some(start) = tw.parents.len().checked_sub(1 + level) else {
+        return false;
+    };
     for i in (1..=start).rev() {
         let (child, parent) = (&tw.parents[i], &tw.parents[i - 1]);
         if tw.table.scope_of(child).is_some() {
             return false;
         }
         match &parent.data {
-            Data::For { init, .. } => return !init.as_ref().is_some_and(|init| declares_lexical(tw.table, init, id)),
-            Data::ForIn { init, .. } | Data::ForOf { init, .. } => return !declares_lexical(tw.table, init, id),
+            Data::For { init, .. } => {
+                return !init
+                    .as_ref()
+                    .is_some_and(|init| declares_lexical(tw.table, init, id))
+            }
+            Data::ForIn { init, .. } | Data::ForOf { init, .. } => {
+                return !declares_lexical(tw.table, init, id)
+            }
             Data::While { .. } | Data::Do { .. } => return true,
             Data::Switch { expr, .. } if syms::ptr(expr) != syms::ptr(child) => return true,
             _ => {}
@@ -1179,9 +1450,13 @@ fn in_unbound_block_scope(tw: &Tw, level: usize, id: usize) -> bool {
 }
 
 fn declares_lexical(table: &SymTable, init: &N, id: usize) -> bool {
-    let Data::Defs { kind, defs, .. } = &init.data else { return false };
+    let Data::Defs { kind, defs, .. } = &init.data else {
+        return false;
+    };
     !matches!(kind, ast::DefKind::Var)
-        && defs.iter().any(|d| matches!(&d.data, Data::VarDef { name, .. } if table.def_of(name) == Some(id)))
+        && defs
+            .iter()
+            .any(|d| matches!(&d.data, Data::VarDef { name, .. } if table.def_of(name) == Some(id)))
 }
 
 fn ref_scope(tw: &Tw, level: usize) -> Option<usize> {
@@ -1199,8 +1474,18 @@ fn ref_scope(tw: &Tw, level: usize) -> Option<usize> {
 /// `! ~ - + void` of a constant (`AST_Constant` here includes a regular expression).
 fn is_constant_value(n: &N) -> bool {
     match &n.data {
-        Data::Number { .. } | Data::String { .. } | Data::BigInt { .. } | Data::True | Data::False | Data::Null | Data::Infinity => true,
-        Data::Unary { op, expr, prefix: true } if matches!(op.as_str(), "!" | "~" | "-" | "+" | "void") => {
+        Data::Number { .. }
+        | Data::String { .. }
+        | Data::BigInt { .. }
+        | Data::True
+        | Data::False
+        | Data::Null
+        | Data::Infinity => true,
+        Data::Unary {
+            op,
+            expr,
+            prefix: true,
+        } if matches!(op.as_str(), "!" | "~" | "-" | "+" | "void") => {
             matches!(expr.data, Data::RegExp { .. }) || is_constant_value(expr)
         }
         _ => false,
@@ -1233,7 +1518,13 @@ fn read_property(tw: &Tw, obj: &N, key: &str, numeric: bool) -> Option<N> {
         Data::Object { props } => {
             let mut found = None;
             for prop in props.iter().rev() {
-                let Data::Prop { method: None, key: Key::Static { name, .. }, value, .. } = &prop.data else {
+                let Data::Prop {
+                    method: None,
+                    key: Key::Static { name, .. },
+                    value,
+                    ..
+                } = &prop.data
+                else {
                     return None;
                 };
                 if found.is_none() && name == key {
@@ -1257,7 +1548,8 @@ fn prop_read(tw: &Tw, parent: &N, node_ptr: usize, value: Option<&N>) -> Option<
         }
         Data::Sub { expr, prop, .. } if syms::ptr(expr) == node_ptr => {
             let numeric = matches!(prop.data, Data::Number { .. });
-            let next = const_key(prop).and_then(|key| value.and_then(|v| read_property(tw, v, &key, numeric)));
+            let next = const_key(prop)
+                .and_then(|key| value.and_then(|v| read_property(tw, v, &key, numeric)));
             let found = next.is_some();
             Some((found, next))
         }
@@ -1268,23 +1560,51 @@ fn prop_read(tw: &Tw, parent: &N, node_ptr: usize, value: Option<&N>) -> Option<
 /// terser `lib/compress/inference.js` `is_lhs` for a reference sitting on an assignment or update.
 /// terser `inference.js` `is_modified`. `level` 0 is the reference's parent.
 fn is_modified(tw: &Tw, node: &N, value: Option<&N>, level: usize, immutable: bool) -> bool {
-    let Some(parent) = parent_at(tw, level) else { return false };
+    let Some(parent) = parent_at(tw, level) else {
+        return false;
+    };
     let np = syms::ptr(node);
     // `is_lhs`
     match &parent.data {
-        Data::Unary { op, expr, .. } if matches!(op.as_str(), "++" | "--" | "delete") && syms::ptr(expr) == np => return true,
+        Data::Unary { op, expr, .. }
+            if matches!(op.as_str(), "++" | "--" | "delete") && syms::ptr(expr) == np =>
+        {
+            return true
+        }
         Data::Assign { left, .. } if syms::ptr(left) == np => return true,
-        Data::ForIn { init, .. } | Data::ForOf { init, .. } if syms::ptr(init) == np => return true,
+        Data::ForIn { init, .. } | Data::ForOf { init, .. } if syms::ptr(init) == np => {
+            return true
+        }
         _ => {}
     }
     if !immutable {
         if let Data::Call { expr, is_new, .. } = &parent.data {
             if syms::ptr(expr) == np {
-                let arrow = value.is_some_and(|v| matches!(v.data, Data::Func { kind: FuncKind::Arrow, .. }));
+                let arrow = value.is_some_and(|v| {
+                    matches!(
+                        v.data,
+                        Data::Func {
+                            kind: FuncKind::Arrow,
+                            ..
+                        }
+                    )
+                });
                 let class = value.is_some_and(|v| matches!(v.data, Data::Class { .. }));
                 let pure = crate::call::pure_effects(parent).is_some();
-                let function = value.is_some_and(|v| matches!(v.data, Data::Func { kind: FuncKind::Expr, .. }));
-                if !arrow && !class && !pure && (!function || (!*is_new && value.is_some_and(crate::eval::contains_this))) {
+                let function = value.is_some_and(|v| {
+                    matches!(
+                        v.data,
+                        Data::Func {
+                            kind: FuncKind::Expr,
+                            ..
+                        }
+                    )
+                });
+                if !arrow
+                    && !class
+                    && !pure
+                    && (!function || (!*is_new && value.is_some_and(crate::eval::contains_this)))
+                {
                     return true;
                 }
             }
@@ -1296,7 +1616,9 @@ fn is_modified(tw: &Tw, node: &N, value: Option<&N>, level: usize, immutable: bo
             is_modified(tw, &parent, Some(&parent), level + 1, false)
         }
         Data::Prop { value: v, .. } if syms::ptr(v) == np => {
-            let Some(obj) = parent_at(tw, level + 1).map(Rc::clone) else { return false };
+            let Some(obj) = parent_at(tw, level + 1).map(Rc::clone) else {
+                return false;
+            };
             is_modified(tw, &obj, Some(&obj), level + 2, false)
         }
         Data::Dot { expr, prop, .. } if syms::ptr(expr) == np => {
@@ -1332,8 +1654,13 @@ enum PropKey {
 /// terser `common.js` `read_property` on an array or object literal.
 fn read_prop_lit(obj: &N, key: &PropKey) -> Option<N> {
     match (&obj.data, key) {
-        (Data::Array { elements }, PropKey::Index(i)) if i.fract() == 0.0 && *i >= 0.0 => elements.get(*i as usize).cloned(),
-        (Data::Array { elements }, PropKey::Name(n)) => n.parse::<usize>().ok().and_then(|i| elements.get(i).cloned()),
+        (Data::Array { elements }, PropKey::Index(i)) if i.fract() == 0.0 && *i >= 0.0 => {
+            elements.get(*i as usize).cloned()
+        }
+        (Data::Array { elements }, PropKey::Name(n)) => n
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| elements.get(i).cloned()),
         (Data::Object { props }, _) => {
             let want = match key {
                 PropKey::Name(n) => n.clone(),
@@ -1342,11 +1669,20 @@ fn read_prop_lit(obj: &N, key: &PropKey) -> Option<N> {
             let mut found = None;
             for p in props.iter().rev() {
                 match &p.data {
-                    Data::Prop { key: Key::Static { name, .. }, value, method: None, .. } if *name == want => {
+                    Data::Prop {
+                        key: Key::Static { name, .. },
+                        value,
+                        method: None,
+                        ..
+                    } if *name == want => {
                         found = Some(Rc::clone(value));
                         break;
                     }
-                    Data::Prop { key: Key::Static { .. }, method: None, .. } => {}
+                    Data::Prop {
+                        key: Key::Static { .. },
+                        method: None,
+                        ..
+                    } => {}
                     _ => return None,
                 }
             }
@@ -1372,25 +1708,41 @@ fn is_constant_expr(n: &N) -> bool {
 }
 
 fn is_literal(n: &N) -> bool {
-    matches!(n.data, Data::Number { .. } | Data::String { .. } | Data::True | Data::False | Data::Null)
+    matches!(
+        n.data,
+        Data::Number { .. } | Data::String { .. } | Data::True | Data::False | Data::Null
+    )
 }
 
 /// terser `lib/compress/inference.js` `has_side_effects` for the nodes a fixed value can be.
 fn has_side_effects(n: &N) -> bool {
     match &n.data {
         // `AST_Constant` (a regexp and a bigint included) and `this`.
-        Data::Number { .. } | Data::String { .. } | Data::BigInt { .. } | Data::RegExp { .. } | Data::Infinity => false,
+        Data::Number { .. }
+        | Data::String { .. }
+        | Data::BigInt { .. }
+        | Data::RegExp { .. }
+        | Data::Infinity => false,
         Data::True | Data::False | Data::Null | Data::This => false,
-        Data::Unary { op, expr, .. } => matches!(op.as_str(), "delete" | "++" | "--") || has_side_effects(expr),
+        Data::Unary { op, expr, .. } => {
+            matches!(op.as_str(), "delete" | "++" | "--") || has_side_effects(expr)
+        }
         Data::Binary { left, right, .. } => has_side_effects(left) || has_side_effects(right),
-        Data::Symbol { kind: SymKind::Ref, .. } => false,
+        Data::Symbol {
+            kind: SymKind::Ref, ..
+        } => false,
         Data::Hole => false,
-        Data::Array { elements } => elements.iter().any(|e| matches!(e.data, Data::Spread { .. }) || has_side_effects(e)),
+        Data::Array { elements } => elements
+            .iter()
+            .any(|e| matches!(e.data, Data::Spread { .. }) || has_side_effects(e)),
         // `AST_ObjectKeyVal`: the computed key and the value; a method or accessor:
         // the computed key only.
         Data::Object { props } => props.iter().any(|p| match &p.data {
-            Data::Prop { key, value, method, .. } => {
-                matches!(key, Key::Computed(k) if has_side_effects(k)) || (method.is_none() && has_side_effects(value))
+            Data::Prop {
+                key, value, method, ..
+            } => {
+                matches!(key, Key::Computed(k) if has_side_effects(k))
+                    || (method.is_none() && has_side_effects(value))
             }
             _ => true,
         }),
@@ -1403,10 +1755,15 @@ fn has_side_effects(n: &N) -> bool {
 /// terser `lib/compress/inference.js` `may_throw` for literals.
 fn may_throw(n: &N) -> bool {
     match &n.data {
-        Data::Array { elements } => elements.iter().any(|e| matches!(e.data, Data::Spread { .. }) || may_throw(e)),
+        Data::Array { elements } => elements
+            .iter()
+            .any(|e| matches!(e.data, Data::Spread { .. }) || may_throw(e)),
         Data::Object { props } => props.iter().any(|p| match &p.data {
-            Data::Prop { key, value, method, .. } => {
-                matches!(key, Key::Computed(k) if may_throw(k)) || (method.is_none() && may_throw(value))
+            Data::Prop {
+                key, value, method, ..
+            } => {
+                matches!(key, Key::Computed(k) if may_throw(k))
+                    || (method.is_none() && may_throw(value))
             }
             _ => true,
         }),
@@ -1424,7 +1781,11 @@ fn exposed(def: &SymbolDef, env: &Env) -> bool {
     if !def.global {
         return false;
     }
-    if def.is_defun { !env.toplevel_funcs } else { !env.toplevel_vars }
+    if def.is_defun {
+        !env.toplevel_funcs
+    } else {
+        !env.toplevel_vars
+    }
 }
 
 /// terser `reduce-vars.js` `suppress`: every symbol under `node` loses `fixed`.
@@ -1432,8 +1793,16 @@ fn suppress(n: &N, tw: &mut Tw) {
     match &n.data {
         Data::Symbol { .. } => {
             if let Some(id) = def_of(tw, n) {
-                tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
-                if matches!(n.data, Data::Symbol { kind: SymKind::Ref, .. }) {
+                tw.undef.remove(&id);
+                tw.table.defs[id].fixed_null = false;
+                tw.table.defs[id].fixed = None;
+                if matches!(
+                    n.data,
+                    Data::Symbol {
+                        kind: SymKind::Ref,
+                        ..
+                    }
+                ) {
                     tw.table.defs[id].references.push(n.id());
                 }
             }
@@ -1454,17 +1823,26 @@ fn suppress(n: &N, tw: &mut Tw) {
 /// run before a `var` initializer it reads (directly or through other function
 /// declarations), so such a variable is not fixed.
 fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
-    let Some(parent_scope) = tw.table.scope_of(parent) else { return };
+    let Some(parent_scope) = tw.table.scope_of(parent) else {
+        return;
+    };
     // `walk(parent, ...)`: function declarations, not inside other scopes or
     // expression statements.
     fn collect(n: &N, top: bool, out: &mut Vec<N>) {
         if !top {
             match &n.data {
-                Data::Func { kind: FuncKind::Decl, .. } => {
+                Data::Func {
+                    kind: FuncKind::Decl,
+                    ..
+                } => {
                     out.push(Rc::clone(n));
                     return;
                 }
-                Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. } | Data::Toplevel { .. } | Data::Simple { .. } => return,
+                Data::Func { .. }
+                | Data::Class { .. }
+                | Data::StaticBlock { .. }
+                | Data::Toplevel { .. }
+                | Data::Simple { .. } => return,
                 _ => {}
             }
         }
@@ -1479,8 +1857,15 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
     let mut symbols_of_interest: FxSet<usize> = FxSet::default();
     let mut defuns_of_interest: FxSet<usize> = FxSet::default();
     for defun in &defuns {
-        let Data::Func { name: Some(fname), .. } = &defun.data else { continue };
-        let Some(fname_def) = tw.table.def_of(fname) else { continue };
+        let Data::Func {
+            name: Some(fname), ..
+        } = &defun.data
+        else {
+            continue;
+        };
+        let Some(fname_def) = tw.table.def_of(fname) else {
+            continue;
+        };
         // `defun.enclosed`: definitions read inside the function and declared
         // outside it (in `parent`'s function scope, after the filter below).
         let mut enclosed: Vec<usize> = Vec::new();
@@ -1504,7 +1889,10 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         for id in enclosed {
             let d = &tw.table.defs[id];
             let fixed_false = d.fixed.is_none() && !d.fixed_null && !tw.undef.contains(&id);
-            if fixed_false || id == fname_def || tw.table.fn_of.get(d.scope).copied() != Some(parent_scope) {
+            if fixed_false
+                || id == fname_def
+                || tw.table.fn_of.get(d.scope).copied() != Some(parent_scope)
+            {
                 continue;
             }
             symbols_of_interest.insert(id);
@@ -1591,7 +1979,12 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         last_write: HashMap::default(),
     };
     visit(parent, None, &mut order);
-    let Order { mut first_read, mut read_at, last_write, .. } = order;
+    let Order {
+        mut first_read,
+        mut read_at,
+        last_write,
+        ..
+    } = order;
     // Move each function's first read as early as the reads of the functions
     // that call it (a `Map` iterated while it grows).
     let mut i = 0;
@@ -1630,7 +2023,9 @@ fn handle_defined_after_hoist(parent: &N, tw: &mut Tw) {
         i += 1;
     }
     for (defun, defs) in deps {
-        let Some(&(_, defun_first_read)) = read_at.get(&defun).map(|&p| &first_read[p]) else { continue };
+        let Some(&(_, defun_first_read)) = read_at.get(&defun).map(|&p| &first_read[p]) else {
+            continue;
+        };
         for id in defs {
             let d = &mut tw.table.defs[id];
             if d.fixed.is_none() && !d.fixed_null && !tw.undef.contains(&id) {
@@ -1697,7 +2092,9 @@ fn def_of(tw: &Tw, n: &N) -> Option<usize> {
 
 fn sym_ref(n: &N) -> Option<()> {
     match &n.data {
-        Data::Symbol { kind: SymKind::Ref, .. } => Some(()),
+        Data::Symbol {
+            kind: SymKind::Ref, ..
+        } => Some(()),
         _ => None,
     }
 }
@@ -1707,25 +2104,63 @@ fn sym_ref(n: &N) -> Option<()> {
 /// An anonymous IIFE's parameters become fixed to the call arguments so the
 /// body can inline them: `(function(a){ return a })(1)`.
 fn bind_iife_params(tw: &mut Tw, func: &N) {
-    let Data::Func { kind, name, args, body, .. } = &func.data else { return };
+    let Data::Func {
+        kind,
+        name,
+        args,
+        body,
+        ..
+    } = &func.data
+    else {
+        return;
+    };
     if name.is_some() || matches!(kind, FuncKind::Decl) {
         return;
     }
     // `this.uses_arguments`: the scope analysis's flag (the nested arrows count, dead code
     // already gone does not matter), the body as written when the function is new.
     let uses_args = match tw.table.scope_of(func) {
-        Some(s) => !matches!(kind, FuncKind::Arrow) && tw.table.scope_uses_arguments.get(s).copied().unwrap_or(false),
+        Some(s) => {
+            !matches!(kind, FuncKind::Arrow)
+                && tw
+                    .table
+                    .scope_uses_arguments
+                    .get(s)
+                    .copied()
+                    .unwrap_or(false)
+        }
         None => uses_arguments(kind, body),
     };
     if func_scope_pinned(tw.table, func) || uses_args {
         return;
     }
-    let Some(parent) = tw.parents.iter().rev().nth(1).cloned() else { return };
-    let Data::Call { expr, args: call_args, .. } = &parent.data else { return };
-    if !Rc::ptr_eq(expr, func) || call_args.iter().any(|a| matches!(a.data, Data::Spread { .. })) {
+    let Some(parent) = tw.parents.iter().rev().nth(1).cloned() else {
+        return;
+    };
+    let Data::Call {
+        expr,
+        args: call_args,
+        ..
+    } = &parent.data
+    else {
+        return;
+    };
+    if !Rc::ptr_eq(expr, func)
+        || call_args
+            .iter()
+            .any(|a| matches!(a.data, Data::Spread { .. }))
+    {
         return;
     }
-    if args.iter().any(|a| !matches!(a.data, Data::Symbol { kind: SymKind::Funarg, .. })) {
+    if args.iter().any(|a| {
+        !matches!(
+            a.data,
+            Data::Symbol {
+                kind: SymKind::Funarg,
+                ..
+            }
+        )
+    }) {
         return;
     }
     for (i, arg) in args.iter().enumerate() {
@@ -1735,11 +2170,15 @@ fn bind_iife_params(tw: &mut Tw, func: &N) {
         }
         // `d.fixed === undefined`, else `d.fixed = false`.
         if !tw.undef.contains(&id) {
-            tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = None;
+            tw.undef.remove(&id);
+            tw.table.defs[id].fixed_null = false;
+            tw.table.defs[id].fixed = None;
             continue;
         }
         let value = call_args.get(i).cloned().unwrap_or_else(|| void0(func));
-        tw.undef.remove(&id); tw.table.defs[id].fixed_null = false; tw.table.defs[id].fixed = Some(value);
+        tw.undef.remove(&id);
+        tw.table.defs[id].fixed_null = false;
+        tw.table.defs[id].fixed = Some(value);
         tw.loop_ids.insert(id, tw.in_loop);
         mark(tw, id, true);
     }
@@ -1754,8 +2193,17 @@ fn uses_arguments(kind: &FuncKind, body: &[N]) -> bool {
 
 fn mentions_arguments(n: &N) -> bool {
     match &n.data {
-        Data::Symbol { name, kind: SymKind::Ref, .. } if name == "arguments" => true,
-        Data::Func { kind: FuncKind::Arrow, args, body, .. } => args.iter().any(mentions_arguments) || body.iter().any(mentions_arguments),
+        Data::Symbol {
+            name,
+            kind: SymKind::Ref,
+            ..
+        } if name == "arguments" => true,
+        Data::Func {
+            kind: FuncKind::Arrow,
+            args,
+            body,
+            ..
+        } => args.iter().any(mentions_arguments) || body.iter().any(mentions_arguments),
         Data::Func { .. } => false,
         _ => {
             let mut hit = false;
@@ -1775,7 +2223,12 @@ fn is_lambda_or_class(n: &N) -> bool {
 
 fn func_name(n: &N) -> Option<String> {
     match &n.data {
-        Data::Func { name: Some(name), .. } | Data::Class { name: Some(name), .. } => sym_str(name),
+        Data::Func {
+            name: Some(name), ..
+        }
+        | Data::Class {
+            name: Some(name), ..
+        } => sym_str(name),
         _ => None,
     }
 }
@@ -1785,7 +2238,9 @@ fn func_scope_pinned(table: &SymTable, func: &N) -> bool {
     fn pins(n: &N, top: bool) -> bool {
         match &n.data {
             Data::With { .. } => true,
-            Data::Call { expr, .. } if matches!(&expr.data, Data::Symbol { name, kind: SymKind::Ref, .. } if name == "eval") => true,
+            Data::Call { expr, .. } if matches!(&expr.data, Data::Symbol { name, kind: SymKind::Ref, .. } if name == "eval") => {
+                true
+            }
             Data::Func { .. } if !top => false,
             _ => {
                 let mut hit = false;
@@ -1798,7 +2253,8 @@ fn func_scope_pinned(table: &SymTable, func: &N) -> bool {
         return true;
     }
     table
-        .scope_of(func).as_ref()
+        .scope_of(func)
+        .as_ref()
         .copied()
         .and_then(|s| table.scope_pinned.get(s).copied())
         .unwrap_or(false)
@@ -1811,7 +2267,11 @@ fn is_recursive_ref(tw: &Tw, id: usize) -> bool {
 
 fn is_recursive_at(table: &SymTable, parents: &[N], id: usize) -> bool {
     let name = table.defs[id].name.clone();
-    parents.iter().rev().skip(1).any(|parent| name_defines(table, parent, id, &name))
+    parents
+        .iter()
+        .rev()
+        .skip(1)
+        .any(|parent| name_defines(table, parent, id, &name))
 }
 
 fn name_defines(table: &SymTable, node: &N, id: usize, name: &str) -> bool {
@@ -1829,7 +2289,13 @@ fn name_defines(table: &SymTable, node: &N, id: usize, name: &str) -> bool {
         Some(scope) => scope == table.defs[id].scope,
         // A function expression built from the declaration (`expr_value`):
         // terser points its recursive refs at the new lambda name.
-        None => matches!(named.data, Data::Symbol { kind: SymKind::Lambda, .. }),
+        None => matches!(
+            named.data,
+            Data::Symbol {
+                kind: SymKind::Lambda,
+                ..
+            }
+        ),
     }
 }
 
@@ -1837,7 +2303,9 @@ fn name_defines(table: &SymTable, node: &N, id: usize, name: &str) -> bool {
 /// optimizer that moves the reference (a flatten, a collapse) does not change, lifted
 /// out of block scopes as `symbol_scope` does. Without a bound scope, `symbol_scope`.
 fn self_scope(table: &SymTable, parents: &[N], n: &N, id: usize) -> Option<usize> {
-    let Some(mut s) = table.ref_scope_of(n) else { return symbol_scope(table, parents, id) };
+    let Some(mut s) = table.ref_scope_of(n) else {
+        return symbol_scope(table, parents, id);
+    };
     if !block_decl(&table.defs[id]) {
         while table.fn_of.get(s).is_some_and(|&f| f != s) && !table.class_scopes.contains(&s) {
             match table.scope_parent.get(s).copied().flatten() {
@@ -1853,7 +2321,12 @@ fn self_scope(table: &SymTable, parents: &[N], n: &N, id: usize) -> Option<usize
 fn nearest_scope(table: &SymTable, parents: &[N]) -> Option<usize> {
     // The root is scope 0. `hoist` may have rebuilt the toplevel node, so its
     // pointer is not in `node_scope`.
-    parents.iter().rev().skip(1).find_map(|n| table.scope_of(n)).or(Some(0))
+    parents
+        .iter()
+        .rev()
+        .skip(1)
+        .find_map(|n| table.scope_of(n))
+        .or(Some(0))
 }
 
 /// terser `AST_SymbolRef.scope` of the reference at the end of `parents` to `id`: the
@@ -1863,8 +2336,15 @@ fn nearest_scope(table: &SymTable, parents: &[N]) -> Option<usize> {
 fn symbol_scope(table: &SymTable, parents: &[N], id: usize) -> Option<usize> {
     let block_decl = block_decl(&table.defs[id]);
     for n in parents.iter().rev().skip(1) {
-        let Some(scope) = table.scope_of(n) else { continue };
-        if block_decl || matches!(n.data, Data::Func { .. } | Data::Class { .. } | Data::Toplevel { .. }) {
+        let Some(scope) = table.scope_of(n) else {
+            continue;
+        };
+        if block_decl
+            || matches!(
+                n.data,
+                Data::Func { .. } | Data::Class { .. } | Data::Toplevel { .. }
+            )
+        {
             return Some(scope);
         }
     }
@@ -1875,7 +2355,12 @@ fn symbol_scope(table: &SymTable, parents: &[N], id: usize) -> Option<usize> {
 
 /// A name `figure_out_scope` leaves in its block scope.
 fn block_decl(def: &SymbolDef) -> bool {
-    def.block_scoped || def.lexical || matches!(def.init.as_ref().map(|i| &i.data), Some(Data::Class { stmt: true, .. }))
+    def.block_scoped
+        || def.lexical
+        || matches!(
+            def.init.as_ref().map(|i| &i.data),
+            Some(Data::Class { stmt: true, .. })
+        )
 }
 
 /// terser `lib/compress/inline.js` `inline_into_symbolref` lambda and class checks.
@@ -1889,7 +2374,12 @@ fn lambda_inline_ok(table: &SymTable, at: &At, id: usize, fixed: &N, sym: &N) ->
     };
     let sym_scope = self_scope(table, at.parents, sym, id);
     let cross = sym_scope != Some(def_scope);
-    if cross && (escaped == 1 || scope_is_inlined(table, fixed) || within_array_or_object(at.parents) || !at.reduce_funcs) {
+    if cross
+        && (escaped == 1
+            || scope_is_inlined(table, fixed)
+            || within_array_or_object(at.parents)
+            || !at.reduce_funcs)
+    {
         return false;
     }
     if is_recursive_at(table, at.parents, id) {
@@ -1907,13 +2397,27 @@ fn lambda_inline_ok(table: &SymTable, at: &At, id: usize, fixed: &N, sym: &N) ->
 
 /// terser `common.js` `retain_top_func`: `TOP` is on a defun of the toplevel body.
 fn retain_top(table: &SymTable, at: &At, func: &N) -> bool {
-    let Some(keep) = at.top_retain else { return false };
-    let Data::Func { kind: FuncKind::Decl, name: Some(name), .. } = &func.data else { return false };
-    table.def_of(name).is_some_and(|id| table.defs[id].global) && sym_str(name).is_some_and(|n| keep.retains(&n))
+    let Some(keep) = at.top_retain else {
+        return false;
+    };
+    let Data::Func {
+        kind: FuncKind::Decl,
+        name: Some(name),
+        ..
+    } = &func.data
+    else {
+        return false;
+    };
+    table.def_of(name).is_some_and(|id| table.defs[id].global)
+        && sym_str(name).is_some_and(|n| keep.retains(&n))
 }
 
 fn scope_is_inlined(table: &SymTable, func: &N) -> bool {
-    table.scope_of(func).as_ref().copied().is_some_and(|s| node_is_inlined(table, s, func))
+    table
+        .scope_of(func)
+        .as_ref()
+        .copied()
+        .is_some_and(|s| node_is_inlined(table, s, func))
 }
 
 /// terser `has_flag(fn, INLINED)`: the flag is on the nodes `mark_inlined` reached, not on
@@ -1935,7 +2439,10 @@ fn mark_inlined(table: &SymTable, mut scope: Option<usize>, parents: &[N]) {
         if id != 0 && table.fn_of.get(id).copied() == Some(id) {
             flagged.insert(id);
             let list = nodes.entry(id).or_default();
-            for p in parents.iter().filter(|p| matches!(p.data, Data::Func { .. }) && table.scope_of(p) == Some(id)) {
+            for p in parents
+                .iter()
+                .filter(|p| matches!(p.data, Data::Func { .. }) && table.scope_of(p) == Some(id))
+            {
                 if !list.contains(&p.id()) {
                     list.push(p.id());
                 }
@@ -1950,7 +2457,10 @@ fn within_array_or_object(parents: &[N]) -> bool {
         if is_statement(&node.data) {
             return false;
         }
-        if matches!(node.data, Data::Array { .. } | Data::Object { .. } | Data::Prop { .. }) {
+        if matches!(
+            node.data,
+            Data::Array { .. } | Data::Object { .. } | Data::Prop { .. }
+        ) {
             return true;
         }
     }
@@ -1965,7 +2475,10 @@ fn is_statement(data: &Data) -> bool {
             | Data::Return { .. }
             | Data::Throw { .. }
             | Data::Defs { .. }
-            | Data::Func { kind: FuncKind::Decl, .. }
+            | Data::Func {
+                kind: FuncKind::Decl,
+                ..
+            }
             | Data::Block { .. }
             | Data::Toplevel { .. }
             | Data::For { .. }
@@ -1991,7 +2504,11 @@ fn is_statement(data: &Data) -> bool {
 
 fn call_targets(parent: &N, sym: &N) -> bool {
     match &parent.data {
-        Data::Call { expr, is_new: false, .. } => Rc::ptr_eq(expr, sym),
+        Data::Call {
+            expr,
+            is_new: false,
+            ..
+        } => Rc::ptr_eq(expr, sym),
         _ => false,
     }
 }
@@ -1999,11 +2516,14 @@ fn call_targets(parent: &N, sym: &N) -> bool {
 /// terser `parent.is_callee_pure(compressor) || has_annotation(parent, _NOINLINE)`,
 /// the annotation half.
 fn is_pure_or_noinline_call(n: &N) -> bool {
-    matches!(n.data, Data::Call { .. }) && (crate::call::is_callee_pure(n) || n.has_annotation(ast::ANN_NOINLINE))
+    matches!(n.data, Data::Call { .. })
+        && (crate::call::is_callee_pure(n) || n.has_annotation(ast::ANN_NOINLINE))
 }
 
 fn named_recursive(table: &SymTable, func: &N) -> bool {
-    let Some(name) = func_name(func) else { return false };
+    let Some(name) = func_name(func) else {
+        return false;
+    };
     let name_node = match &func.data {
         Data::Func { name: Some(n), .. } | Data::Class { name: Some(n), .. } => n,
         _ => return false,
@@ -2013,20 +2533,29 @@ fn named_recursive(table: &SymTable, func: &N) -> bool {
             return true;
         }
     }
-    let Some(&scope) = table.scope_of(func).as_ref() else { return false };
+    let Some(&scope) = table.scope_of(func).as_ref() else {
+        return false;
+    };
     table.scope_defs.get(&scope).is_some_and(|ids| {
-        ids.iter().any(|&id| table.defs[id].name == name && table.defs[id].recursive_refs > 0)
+        ids.iter()
+            .any(|&id| table.defs[id].name == name && table.defs[id].recursive_refs > 0)
     })
 }
 
 /// terser `lib/compress/inline.js` `scope_encloses_variables_in_this_scope`.
 fn scope_encloses_conflict(table: &SymTable, nearest: usize, func: &N) -> bool {
-    let Some(&func_scope) = table.scope_of(func).as_ref() else { return true };
+    let Some(&func_scope) = table.scope_of(func).as_ref() else {
+        return true;
+    };
     let found = func_refs(func, table);
     let injected = injected_scopes(table, &found.nested);
     found.refs.iter().any(|(node, id, _)| {
-        let Data::Symbol { name, .. } = &node.data else { return false };
-        if defined_inside(table, *id, func_scope, &found.nested) || injected_var(table, &injected, name) {
+        let Data::Symbol { name, .. } = &node.data else {
+            return false;
+        };
+        if defined_inside(table, *id, func_scope, &found.nested)
+            || injected_var(table, &injected, name)
+        {
             return false;
         }
         find_var(table, nearest, name).is_some_and(|other| other != *id)
@@ -2037,16 +2566,23 @@ fn scope_encloses_conflict(table: &SymTable, nearest: usize, func: &N) -> bool {
 /// resolves each reference to a name outside it and pushes it onto that
 /// definition, so the original and the copy both count until the next pass.
 fn count_clone_refs(table: &SymTable, func: &N) {
-    let Some(func_scope) = table.scope_of(func) else { return };
+    let Some(func_scope) = table.scope_of(func) else {
+        return;
+    };
     let found = func_refs(func, table);
     let injected = injected_scopes(table, &found.nested);
     for (node, id, count) in &found.refs {
-        let Data::Symbol { name, .. } = &node.data else { continue };
-        if defined_inside(table, *id, func_scope, &found.nested) || injected_var(table, &injected, name) {
+        let Data::Symbol { name, .. } = &node.data else {
+            continue;
+        };
+        if defined_inside(table, *id, func_scope, &found.nested)
+            || injected_var(table, &injected, name)
+        {
             continue;
         }
         let def = &table.defs[*id];
-        def.clone_refs.set(def.clone_refs.get().saturating_add(*count));
+        def.clone_refs
+            .set(def.clone_refs.get().saturating_add(*count));
     }
 }
 
@@ -2056,13 +2592,17 @@ fn count_clone_refs(table: &SymTable, func: &N) {
 /// has removed since). Recorded by the copy's declaration names
 /// (`SymTable.fresh_refs`), for `get_lhs`.
 fn note_fresh_defs(table: &SymTable, func: &N, copy: &N) {
-    let Some(func_scope) = table.scope_of(func) else { return };
+    let Some(func_scope) = table.scope_of(func) else {
+        return;
+    };
     let found = func_refs(func, table);
     let nested = &found.nested;
     let mut refs: HashMap<usize, usize> = HashMap::default();
     let mut decls: Vec<(ast::NodeId, usize)> = Vec::new();
     each_node(copy, &mut |node| {
-        let Data::Symbol { kind, .. } = &node.data else { return };
+        let Data::Symbol { kind, .. } = &node.data else {
+            return;
+        };
         let Some(id) = table.def_of(node) else { return };
         if !defined_inside(table, id, func_scope, nested) {
             return;
@@ -2076,7 +2616,13 @@ fn note_fresh_defs(table: &SymTable, func: &N, copy: &N) {
     });
     let mut fresh = table.fresh_refs.borrow_mut();
     for (node, id) in decls {
-        fresh.insert(node, (refs.get(&id).copied().unwrap_or(0), table.defs[id].replaced.get()));
+        fresh.insert(
+            node,
+            (
+                refs.get(&id).copied().unwrap_or(0),
+                table.defs[id].replaced.get(),
+            ),
+        );
     }
 }
 
@@ -2090,7 +2636,9 @@ fn injected_var(table: &SymTable, scopes: &[usize], name: &str) -> bool {
         return false;
     }
     let injected = table.injected_vars.borrow();
-    scopes.iter().any(|sc| injected.get(sc).is_some_and(|names| names.contains(name)))
+    scopes
+        .iter()
+        .any(|sc| injected.get(sc).is_some_and(|names| names.contains(name)))
 }
 
 /// The scopes of `nested` that have injected names at all: what [`injected_var`] asks.
@@ -2099,14 +2647,23 @@ fn injected_scopes(table: &SymTable, nested: &FxSet<usize>) -> Vec<usize> {
     if injected.is_empty() {
         return Vec::new();
     }
-    nested.iter().copied().filter(|sc| injected.get(sc).is_some_and(|names| !names.is_empty())).collect()
+    nested
+        .iter()
+        .copied()
+        .filter(|sc| injected.get(sc).is_some_and(|names| !names.is_empty()))
+        .collect()
 }
 
 /// The definition is in `func_scope` or below it, or below a scope `nested`
 /// in it by position (an inlined copy keeps its scope ids; a block in it the
 /// optimizer rebuilt has no scope node of its own any more, but its
 /// definitions still chain up to the copy's function).
-fn defined_inside(table: &SymTable, def_id: usize, func_scope: usize, nested: &FxSet<usize>) -> bool {
+fn defined_inside(
+    table: &SymTable,
+    def_id: usize,
+    func_scope: usize,
+    nested: &FxSet<usize>,
+) -> bool {
     let mut scope = table.defs[def_id].scope;
     loop {
         if scope == func_scope || nested.contains(&scope) {
@@ -2161,7 +2718,10 @@ fn indexed_def(table: &SymTable, scope: usize, ids: &[usize], name: &str) -> Opt
             index.serial = table.serial;
             index.scopes.clear();
         }
-        let (done, names) = index.scopes.entry(scope).or_insert_with(|| (0, HashMap::default()));
+        let (done, names) = index
+            .scopes
+            .entry(scope)
+            .or_insert_with(|| (0, HashMap::default()));
         for &id in &ids[*done..] {
             let key: &str = &table.defs[id].name;
             if !names.contains_key(key) {
@@ -2254,11 +2814,19 @@ fn join_expr(a: CExpr, b: CExpr) -> CExpr {
 
 /// terser `inference.js` `all_refs_local`.
 fn all_refs_local(func: &N, table: &SymTable, scope: Option<usize>) -> CExpr {
-    let Some(&func_scope) = table.scope_of(func).as_ref() else { return CExpr::No };
+    let Some(&func_scope) = table.scope_of(func).as_ref() else {
+        return CExpr::No;
+    };
     if node_is_inlined(table, func_scope, func) {
         return CExpr::No;
     }
-    let arrow = matches!(func.data, Data::Func { kind: FuncKind::Arrow, .. });
+    let arrow = matches!(
+        func.data,
+        Data::Func {
+            kind: FuncKind::Arrow,
+            ..
+        }
+    );
     let found = func_refs(func, table);
     if arrow && found.has_this {
         return CExpr::No;
@@ -2269,9 +2837,13 @@ fn all_refs_local(func: &N, table: &SymTable, scope: Option<usize>) -> CExpr {
     let mut result = CExpr::Yes;
     for (node, id, _) in &found.refs {
         let id = *id;
-        let Data::Symbol { name, .. } = &node.data else { continue };
+        let Data::Symbol { name, .. } = &node.data else {
+            continue;
+        };
         // Locals and names defined in a nested function are not free references.
-        if defined_inside(table, id, func_scope, &found.nested) || injected_var(table, &injected, name) {
+        if defined_inside(table, id, func_scope, &found.nested)
+            || injected_var(table, &injected, name)
+        {
             continue;
         }
         let Some(scope) = scope else { return CExpr::No };
@@ -2304,20 +2876,38 @@ fn value_side_effects(n: &N) -> bool {
 /// keys and static initializers run when the class is evaluated. A read of an
 /// undeclared name there is an effect (`AST_SymbolRef.has_side_effects`).
 fn class_side_effects(n: &N, table: &SymTable) -> bool {
-    let Data::Class { extends, props, .. } = &n.data else { return false };
+    let Data::Class { extends, props, .. } = &n.data else {
+        return false;
+    };
     let fx = |e: &N| match &e.data {
-        Data::Symbol { kind: SymKind::Ref, name, .. } => {
+        Data::Symbol {
+            kind: SymKind::Ref,
+            name,
+            ..
+        } => {
             table.def_of(e).is_none_or(|id| table.defs[id].undeclared)
-                && !matches!(name.as_str(), "Number" | "String" | "Array" | "Object" | "Function" | "Promise")
+                && !matches!(
+                    name.as_str(),
+                    "Number" | "String" | "Array" | "Object" | "Function" | "Promise"
+                )
         }
         _ => has_side_effects(e) || may_throw(e),
     };
     extends.as_ref().is_some_and(|e| fx(e))
         || props.iter().any(|p| match &p.data {
-            Data::Field { key, value, static_, .. } => {
-                matches!(key, Key::Computed(k) if fx(k)) || (*static_ && value.as_ref().is_some_and(|v| fx(v)))
+            Data::Field {
+                key,
+                value,
+                static_,
+                ..
+            } => {
+                matches!(key, Key::Computed(k) if fx(k))
+                    || (*static_ && value.as_ref().is_some_and(|v| fx(v)))
             }
-            Data::Prop { key: Key::Computed(k), .. } => fx(k),
+            Data::Prop {
+                key: Key::Computed(k),
+                ..
+            } => fx(k),
             Data::StaticBlock { body } => !body.is_empty(),
             _ => false,
         })
@@ -2333,14 +2923,28 @@ fn value_may_throw(n: &N) -> bool {
 /// Declaration forms become expressions when they replace a reference.
 fn expr_value(n: &N) -> N {
     match &n.data {
-        Data::Func { kind: FuncKind::Decl, name, args, body, async_, generator } => span_node(
+        Data::Func {
+            kind: FuncKind::Decl,
+            name,
+            args,
+            body,
+            async_,
+            generator,
+        } => span_node(
             n,
             Data::Func {
                 kind: FuncKind::Expr,
                 // terser `make_node(AST_Function, fixed, fixed)`: the name is
                 // now an `AST_SymbolLambda` bound inside the function.
                 name: name.as_ref().map(|nm| match &nm.data {
-                    Data::Symbol { name, quote, .. } => span_node(nm, Data::Symbol { name: name.clone(), kind: SymKind::Lambda, quote: *quote }),
+                    Data::Symbol { name, quote, .. } => span_node(
+                        nm,
+                        Data::Symbol {
+                            name: name.clone(),
+                            kind: SymKind::Lambda,
+                            quote: *quote,
+                        },
+                    ),
                     _ => Rc::clone(nm),
                 }),
                 // A fresh copy, so the original declaration and the inlined
@@ -2354,14 +2958,26 @@ fn expr_value(n: &N) -> N {
                 generator: *generator,
             },
         ),
-        Data::Class { stmt: true, name, extends, props } => span_node(
+        Data::Class {
+            stmt: true,
+            name,
+            extends,
+            props,
+        } => span_node(
             n,
             Data::Class {
                 stmt: false,
                 // A new `AST_SymbolClass` node, so a rebind does not move the
                 // declaration's name into the expression's scope.
                 name: name.as_ref().map(|nm| match &nm.data {
-                    Data::Symbol { name, quote, .. } => span_node(nm, Data::Symbol { name: name.clone(), kind: SymKind::Class, quote: *quote }),
+                    Data::Symbol { name, quote, .. } => span_node(
+                        nm,
+                        Data::Symbol {
+                            name: name.clone(),
+                            kind: SymKind::Class,
+                            quote: *quote,
+                        },
+                    ),
                     _ => Rc::clone(nm),
                 }),
                 extends: extends.clone(),
@@ -2373,7 +2989,9 @@ fn expr_value(n: &N) -> N {
 }
 
 fn self_recursive(name: &Option<N>, body: &[N]) -> bool {
-    let Some(nm) = name.as_ref().and_then(|n| sym_str(n)) else { return false };
+    let Some(nm) = name.as_ref().and_then(|n| sym_str(n)) else {
+        return false;
+    };
     fn rec(n: &N, nm: &str) -> bool {
         if matches!(&n.data, Data::Symbol { name, kind: SymKind::Ref, .. } if name == nm) {
             return true;
@@ -2386,20 +3004,47 @@ fn self_recursive(name: &Option<N>, body: &[N]) -> bool {
 }
 
 fn chase_fixed(tw: &Tw, n: &N) -> N {
-    let Data::Symbol { kind: SymKind::Ref, .. } = &n.data else { return Rc::clone(n) };
-    let Some(id) = def_of(tw, n) else { return Rc::clone(n) };
-    tw.table.defs[id].fixed.clone().unwrap_or_else(|| Rc::clone(n))
+    let Data::Symbol {
+        kind: SymKind::Ref, ..
+    } = &n.data
+    else {
+        return Rc::clone(n);
+    };
+    let Some(id) = def_of(tw, n) else {
+        return Rc::clone(n);
+    };
+    tw.table.defs[id]
+        .fixed
+        .clone()
+        .unwrap_or_else(|| Rc::clone(n))
 }
 
 fn void0(span: &N) -> N {
     span_node(
         span,
-        Data::Unary { op: "void".into(), expr: span_node(span, Data::Number { value: 0.0, raw: "0".into() }), prefix: true },
+        Data::Unary {
+            op: "void".into(),
+            expr: span_node(
+                span,
+                Data::Number {
+                    value: 0.0,
+                    raw: "0".into(),
+                },
+            ),
+            prefix: true,
+        },
     )
 }
 
 fn num_node(value: f64) -> N {
-    Node::new(Data::Number { value, raw: if value == 0.0 { "0".into() } else { String::new() } })
+    Node::new(Data::Number {
+        value,
+        raw: if value == 0.0 {
+            "0".into()
+        } else {
+            String::new()
+        },
+    })
 }
 
 /// new: terser `make_node(X, span, ..)` (il 297). The `Defun` to `Function` rewrite is terser's

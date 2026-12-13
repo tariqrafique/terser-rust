@@ -14,10 +14,15 @@ fn main() {
         size_of::<String>(),
         size_of::<Vec<ast::N>>()
     );
-    let Some(file) = std::env::args().nth(1) else { return };
+    let Some(file) = std::env::args().nth(1) else {
+        return;
+    };
     let src = std::fs::read_to_string(file).unwrap();
-    let opts: serde_json::Value = serde_json::from_str(r#"{"compress":true,"mangle":true,"module":true}"#).unwrap();
-    let Ok(ast) = parser::parse_with(&src, &parser::ParseOptions::from_minify(&opts)) else { return };
+    let opts: serde_json::Value =
+        serde_json::from_str(r#"{"compress":true,"mangle":true,"module":true}"#).unwrap();
+    let Ok(ast) = parser::parse_with(&src, &parser::ParseOptions::from_minify(&opts)) else {
+        return;
+    };
     let mut counts: std::collections::BTreeMap<&'static str, (usize, usize)> = Default::default();
     let mut total = 0usize;
     let mut heap = 0usize;
@@ -28,7 +33,9 @@ fn main() {
             ast::Data::String { value, .. } => value.capacity(),
             ast::Data::Number { raw, .. } => raw.capacity(),
             ast::Data::Dot { prop, .. } => prop.capacity(),
-            ast::Data::Binary { op, .. } | ast::Data::Assign { op, .. } | ast::Data::Unary { op, .. } => op.capacity(),
+            ast::Data::Binary { op, .. }
+            | ast::Data::Assign { op, .. }
+            | ast::Data::Unary { op, .. } => op.capacity(),
             ast::Data::Call { args, .. } => args.capacity() * 8,
             ast::Data::Func { args, body, .. } => (args.capacity() + body.capacity()) * 8,
             ast::Data::Block { body } | ast::Data::Toplevel { body } => body.capacity() * 8,
@@ -44,7 +51,12 @@ fn main() {
         e.1 += extra;
         false
     });
-    println!("nodes={} extra_heap={} ({} B/node)", total, heap, heap / total.max(1));
+    println!(
+        "nodes={} extra_heap={} ({} B/node)",
+        total,
+        heap,
+        heap / total.max(1)
+    );
     let mut v: Vec<_> = counts.into_iter().collect();
     v.sort_by_key(|(_, c)| std::cmp::Reverse(c.0));
     for (k, (c, h)) in v.iter().take(16) {

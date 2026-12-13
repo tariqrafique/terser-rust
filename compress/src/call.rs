@@ -5,9 +5,9 @@
 //! or a direct single-statement body that does not need a new binding.
 //! Also `is_callee_pure` (`pure_funcs`) and `AST_Toplevel.drop_console`.
 
-use ast::{Data, FuncKind, Key, N, Node, SymKind};
-use std::cell::Cell;
 use ast::fx::FxHashSet as HashSet;
+use ast::{Data, FuncKind, Key, Node, SymKind, N};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::eval;
@@ -21,7 +21,10 @@ pub(crate) fn optimize(n: &N, cx: &Cx) -> Option<N> {
     if OPT_DEPTH.with(|d| d.get()) > 6 {
         return None;
     }
-    let Data::Call { expr, args, is_new, .. } = &n.data else {
+    let Data::Call {
+        expr, args, is_new, ..
+    } = &n.data
+    else {
         return None;
     };
     if *is_new {
@@ -35,17 +38,30 @@ pub(crate) fn optimize(n: &N, cx: &Cx) -> Option<N> {
     let resolved = resolve_callee(expr, cx, ann.noinline);
     // Unused-argument trimming runs before `inline_into_call`, including for globals.
     let (func, args, trimmed) = match &resolved.func {
-        Some(func) if cx.opts.unused && !uses_arguments(func, cx) => trim_unused(func, &args, resolved.direct, cx),
+        Some(func) if cx.opts.unused && !uses_arguments(func, cx) => {
+            trim_unused(func, &args, resolved.direct, cx)
+        }
         _ => (resolved.func, args, false),
     };
     // `console.assert(c, ..)` with a condition that evaluates to `1` or `true`
     // is `void 0` (index.js 1744).
-    if let Data::Dot { expr: obj, prop, .. } = &expr.data {
-        if prop == "assert" && matches!(&obj.data, Data::Symbol { name, kind: SymKind::Ref, .. } if name == "console" && !cx.declared_ref(obj, name)) {
+    if let Data::Dot {
+        expr: obj, prop, ..
+    } = &expr.data
+    {
+        if prop == "assert"
+            && matches!(&obj.data, Data::Symbol { name, kind: SymKind::Ref, .. } if name == "console" && !cx.declared_ref(obj, name))
+        {
             if let Some(cond) = args.first() {
                 let table = cx.syms.as_ref().filter(|_| cx.opts.reduce_vars);
-                let value = if cx.opts.evaluate { eval::eval_lit(cond, table, &cx.parents) } else { None };
-                if matches!(value, Some(eval::Lit::Bool(true))) || matches!(value, Some(eval::Lit::Num(v)) if v == 1.0) {
+                let value = if cx.opts.evaluate {
+                    eval::eval_lit(cond, table, &cx.parents)
+                } else {
+                    None
+                };
+                if matches!(value, Some(eval::Lit::Bool(true)))
+                    || matches!(value, Some(eval::Lit::Num(v)) if v == 1.0)
+                {
                     return Some(polish(void0(n), cx));
                 }
             }
@@ -85,7 +101,12 @@ pub(crate) fn optimize(n: &N, cx: &Cx) -> Option<N> {
             how = Some("drop_empty");
         }
         if slot.is_some() {
-            crate::trace::fill(slot, inlined.as_ref().map(|out| trace_inline_call(n, expr, &args, how, out)));
+            crate::trace::fill(
+                slot,
+                inlined
+                    .as_ref()
+                    .map(|out| trace_inline_call(n, expr, &args, how, out)),
+            );
         }
         if let Some(rewritten) = inlined {
             if !resolved.direct {
@@ -110,11 +131,29 @@ pub(crate) fn optimize(n: &N, cx: &Cx) -> Option<N> {
 
 /// The `inline_call` trace event: the call as terser's `inline_into_call` sees it
 /// (unused arguments trimmed, the callee as it was) and what replaced it.
-fn trace_inline_call(n: &N, expr: &N, args: &[N], how: Option<&'static str>, out: &N) -> (&'static str, Vec<(&'static str, serde_json::Value)>) {
-    let call = atom(n, Data::Call { expr: Rc::clone(expr), args: args.to_vec(), optional: false, is_new: false });
+fn trace_inline_call(
+    n: &N,
+    expr: &N,
+    args: &[N],
+    how: Option<&'static str>,
+    out: &N,
+) -> (&'static str, Vec<(&'static str, serde_json::Value)>) {
+    let call = atom(
+        n,
+        Data::Call {
+            expr: Rc::clone(expr),
+            args: args.to_vec(),
+            optional: false,
+            is_new: false,
+        },
+    );
     (
         "inline_call",
-        crate::trace::fields!(how = how.unwrap_or("?"), call = crate::trace::code(&call), out = crate::trace::code(out)),
+        crate::trace::fields!(
+            how = how.unwrap_or("?"),
+            call = crate::trace::code(&call),
+            out = crate::trace::code(out)
+        ),
     )
 }
 
@@ -136,7 +175,12 @@ fn finish_call(n: &N, expr: &N, args: &[N], trimmed: bool, spread: bool) -> Opti
     // keep: `self.args.length = pos` and `inline_array_like_spread(self.args)` edit the call (index.js 1696, 1741).
     Some(edit(
         n,
-        Data::Call { expr: Rc::clone(expr), args: args.to_vec(), optional: *optional, is_new: false },
+        Data::Call {
+            expr: Rc::clone(expr),
+            args: args.to_vec(),
+            optional: *optional,
+            is_new: false,
+        },
     ))
 }
 
@@ -149,28 +193,55 @@ struct Resolved {
 /// `inline_into_call`: a global callee is not substituted when `toplevel.funcs` is off.
 fn resolve_callee(expr: &N, cx: &Cx, noinline: bool) -> Resolved {
     if matches!(expr.data, Data::Func { .. }) {
-        return Resolved { func: Some(Rc::clone(expr)), direct: true, stop: false };
+        return Resolved {
+            func: Some(Rc::clone(expr)),
+            direct: true,
+            stop: false,
+        };
     }
     if !cx.opts.reduce_vars || noinline {
-        return Resolved { func: None, direct: false, stop: false };
+        return Resolved {
+            func: None,
+            direct: false,
+            stop: false,
+        };
     }
     let Some(fixed) = fixed_lambda(expr, cx) else {
-        return Resolved { func: None, direct: false, stop: false };
+        return Resolved {
+            func: None,
+            direct: false,
+            stop: false,
+        };
     };
     if retain_top(cx, &fixed) {
-        return Resolved { func: None, direct: false, stop: true };
+        return Resolved {
+            func: None,
+            direct: false,
+            stop: true,
+        };
     }
     // `inline_into_call` returns for a global callee, but `def_optimize(AST_Call)`
     // has already trimmed the arguments against `fn.fixed_value()` (a global
     // `const` keeps its fixed value when exposed).
     if def_flag(expr, cx, |d| d.global) && !cx.opts.toplevel_funcs {
-        return Resolved { func: Some(fixed), direct: false, stop: true };
+        return Resolved {
+            func: Some(fixed),
+            direct: false,
+            stop: true,
+        };
     }
-    Resolved { func: Some(fixed), direct: false, stop: false }
+    Resolved {
+        func: Some(fixed),
+        direct: false,
+        stop: false,
+    }
 }
 
 fn fixed_lambda(expr: &N, cx: &Cx) -> Option<N> {
-    let Data::Symbol { kind: SymKind::Ref, .. } = &expr.data else {
+    let Data::Symbol {
+        kind: SymKind::Ref, ..
+    } = &expr.data
+    else {
         return None;
     };
     let table = cx.syms.as_ref()?;
@@ -196,11 +267,20 @@ fn retain_top(cx: &Cx, func: &N) -> bool {
     let Some(keep) = cx.opts.top_retain.as_ref() else {
         return false;
     };
-    let Data::Func { kind: FuncKind::Decl, name: Some(name), .. } = &func.data else {
+    let Data::Func {
+        kind: FuncKind::Decl,
+        name: Some(name),
+        ..
+    } = &func.data
+    else {
         return false;
     };
     // `has_flag(fn, TOP)`: a defun of the toplevel body.
-    let global = cx.syms.as_ref().and_then(|t| t.def_of(name).map(|id| t.defs[id].global)).unwrap_or(false);
+    let global = cx
+        .syms
+        .as_ref()
+        .and_then(|t| t.def_of(name).map(|id| t.defs[id].global))
+        .unwrap_or(false);
     global && sym_str(name).is_some_and(|n| keep.retains(n))
 }
 
@@ -234,7 +314,7 @@ fn call_ann(n: &N) -> Ann {
 /// `return_true` (no callee is pure), a list (or a string, through
 /// `String.prototype.includes`) holds the printed callees that are pure. A function
 /// option runs only when the harness mapped it to a port stand-in.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(crate) enum PureFuncs {
     #[default]
     None,
@@ -242,19 +322,45 @@ pub(crate) enum PureFuncs {
     Substring(String),
     /// `function(node) { return !~node.args[0].print_to_string().indexOf(s); }`
     FirstArgPrintLacks(String),
+    Callback(std::sync::Arc<dyn Fn(&N) -> bool + Send + Sync>),
+}
+
+impl std::fmt::Debug for PureFuncs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("None"),
+            Self::List(names) => f.debug_tuple("List").field(names).finish(),
+            Self::Substring(value) => f.debug_tuple("Substring").field(value).finish(),
+            Self::FirstArgPrintLacks(value) => {
+                f.debug_tuple("FirstArgPrintLacks").field(value).finish()
+            }
+            Self::Callback(_) => f.write_str("Callback"),
+        }
+    }
 }
 
 impl PureFuncs {
     pub(crate) fn of(v: &serde_json::Value) -> Self {
         use serde_json::Value;
         match v {
-            Value::Array(items) => PureFuncs::List(items.iter().map(|i| match i {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            }).collect()),
+            Value::Array(items) => PureFuncs::List(
+                items
+                    .iter()
+                    .map(|i| match i {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .collect(),
+            ),
             Value::String(s) if !s.is_empty() => PureFuncs::Substring(s.clone()),
-            Value::Object(obj) if obj.get("__terser_type").and_then(Value::as_str) == Some("Function") => {
-                match obj.get("port").and_then(Value::as_str).and_then(|p| p.strip_prefix("first_arg_print_lacks:")) {
+            Value::Object(obj)
+                if obj.get("__terser_type").and_then(Value::as_str) == Some("Function") =>
+            {
+                match obj
+                    .get("port")
+                    .and_then(Value::as_str)
+                    .and_then(|p| p.strip_prefix("first_arg_print_lacks:"))
+                {
                     Some(s) => PureFuncs::FirstArgPrintLacks(s.to_string()),
                     None => PureFuncs::None,
                 }
@@ -276,7 +382,10 @@ impl PureFuncs {
             }
             PureFuncs::Substring(list) => list.contains(codegen::print_fragment(expr).as_str()),
             // `node.args[0]` undefined throws in terser; no test reaches it.
-            PureFuncs::FirstArgPrintLacks(s) => args.first().is_some_and(|a| codegen::print_fragment(a).contains(s.as_str())),
+            PureFuncs::FirstArgPrintLacks(s) => args
+                .first()
+                .is_some_and(|a| codegen::print_fragment(a).contains(s.as_str())),
+            PureFuncs::Callback(callback) => callback(n),
         }
     }
 }
@@ -292,8 +401,17 @@ thread_local! {
     static PURE_OPTIONS: std::cell::RefCell<PureOptions> = std::cell::RefCell::new(PureOptions::default());
 }
 
-pub(crate) fn set_pure_options(opts: PureOptions) {
-    PURE_OPTIONS.with(|p| *p.borrow_mut() = opts);
+pub(crate) fn set_pure_options(opts: PureOptions) -> PureOptionsGuard {
+    let previous = PURE_OPTIONS.with(|p| std::mem::replace(&mut *p.borrow_mut(), opts));
+    PureOptionsGuard(previous)
+}
+
+pub(crate) struct PureOptionsGuard(PureOptions);
+
+impl Drop for PureOptionsGuard {
+    fn drop(&mut self) {
+        PURE_OPTIONS.with(|p| *p.borrow_mut() = std::mem::take(&mut self.0));
+    }
 }
 
 /// terser `inference.js` `AST_Call.is_callee_pure` (an `AST_New` too): an annotated
@@ -332,8 +450,24 @@ fn fresh_copy(v: &N, cx: &Cx) -> N {
     }
 }
 
-fn inline_into_call(n: &N, expr: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: bool) -> Option<N> {
-    let Data::Func { kind, name, args: params, body, async_, generator } = &func.data else {
+fn inline_into_call(
+    n: &N,
+    expr: &N,
+    func: &N,
+    args: &[N],
+    cx: &Cx,
+    ann: &Ann,
+    direct: bool,
+) -> Option<N> {
+    let Data::Func {
+        kind,
+        name,
+        args: params,
+        body,
+        async_,
+        generator,
+    } = &func.data
+    else {
         return None;
     };
     let callee_pure = is_callee_pure(n);
@@ -347,17 +481,30 @@ fn inline_into_call(n: &N, expr: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, d
                 let mut exprs: Vec<N> = args.to_vec();
                 // terser `returned.clone(true)`: a fresh copy without optimizer
                 // flags, so a returned lambda is compressed again.
-                exprs.push(value.as_ref().map(|v| fresh_copy(v, cx)).unwrap_or_else(|| void0(n)));
+                exprs.push(
+                    value
+                        .as_ref()
+                        .map(|v| fresh_copy(v, cx))
+                        .unwrap_or_else(|| void0(n)),
+                );
                 crate::trace::set_how("const_return");
                 return Some(crate::sequence::make_and_optimize(n, exprs, cx));
             }
             if params.len() == 1
                 && is_simple_funarg(&params[0])
                 && args.len() < 2
-                && args.first().map(|a| !matches!(a.data, Data::Spread { .. })).unwrap_or(true)
+                && args
+                    .first()
+                    .map(|a| !matches!(a.data, Data::Spread { .. }))
+                    .unwrap_or(true)
             {
                 if let Some(value) = value {
-                    if let Data::Symbol { name: ret, kind: SymKind::Ref, .. } = &value.data {
+                    if let Data::Symbol {
+                        name: ret,
+                        kind: SymKind::Ref,
+                        ..
+                    } = &value.data
+                    {
                         if sym_str(&params[0]) == Some(ret.as_str()) {
                             let replacement = match args.first() {
                                 Some(arg) => polish(Rc::clone(arg), cx),
@@ -384,7 +531,15 @@ fn inline_into_call(n: &N, expr: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, d
         let table = cx.syms.as_ref()?;
         let copy = crate::reduce_vars::lambda_copy(table, func);
         crate::trace::set_how("inline_annotation");
-        let call = atom(n, Data::Call { expr: copy, args: args.to_vec(), optional: false, is_new: false });
+        let call = atom(
+            n,
+            Data::Call {
+                expr: copy,
+                args: args.to_vec(),
+                optional: false,
+                is_new: false,
+            },
+        );
         return Some(polish(call, cx));
     }
     None
@@ -410,10 +565,20 @@ fn flatten_call(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: bool) -
 }
 
 fn flatten_call_inner(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: bool) -> Option<N> {
-    let Data::Func { kind, name, args: params, body, .. } = &func.data else {
+    let Data::Func {
+        kind,
+        name,
+        args: params,
+        body,
+        ..
+    } = &func.data
+    else {
         return None;
     };
-    if args.iter().any(|a| matches!(a.data, Data::Spread { .. })) || uses_arguments(func, cx) || cx.parent_is_class() {
+    if args.iter().any(|a| matches!(a.data, Data::Spread { .. }))
+        || uses_arguments(func, cx)
+        || cx.parent_is_class()
+    {
         return None;
     }
     if name.is_some() && matches!(kind, FuncKind::Expr) {
@@ -426,10 +591,17 @@ fn flatten_call_inner(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: b
     // `exp === fn`, an `@__INLINE__` call, or a single-use fixed lambda.
     let single_ref = !direct
         && cx.opts.unused
-        && def_flag(_expr_of(n), cx, |d| d.ref_count() == 1 && d.recursive_refs == 0)
+        && def_flag(_expr_of(n), cx, |d| {
+            d.ref_count() == 1 && d.recursive_refs == 0
+        })
         && !inside_own_lambda(_expr_of(n), func, cx)
         && cx.syms.as_ref().is_none_or(|table| {
-            let site = cx.parents.iter().rev().find_map(|p| table.scope_of(p)).or(Some(0));
+            let site = cx
+                .parents
+                .iter()
+                .rev()
+                .find_map(|p| table.scope_of(p))
+                .or(Some(0));
             crate::reduce_vars::lambda_is_constant(func, table, site)
         })
         && !free_ref_shadowed(func, cx);
@@ -468,7 +640,17 @@ fn flatten_call_inner(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: b
         match pname {
             Some(pn) if !inj.conflicts(&pn) && !declared.contains(&pn) => {
                 let value = value.or_else(|| inj.in_loop.then(|| void0(n)));
-                append_var(&mut decls, &mut exprs, &mut declared, &inj, p, &pn, value, n, cx);
+                append_var(
+                    &mut decls,
+                    &mut exprs,
+                    &mut declared,
+                    &inj,
+                    p,
+                    &pn,
+                    value,
+                    n,
+                    cx,
+                );
             }
             _ => {
                 if let Some(v) = value {
@@ -482,15 +664,47 @@ fn flatten_call_inner(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: b
     // `flatten_vars`
     let mut pos = exprs.len();
     for stat in body {
-        let Data::Defs { kind: ast::DefKind::Var, defs, .. } = &stat.data else { continue };
+        let Data::Defs {
+            kind: ast::DefKind::Var,
+            defs,
+            ..
+        } = &stat.data
+        else {
+            continue;
+        };
         for d in defs {
-            let Data::VarDef { name: vn, value } = &d.data else { continue };
-            let Some(vname) = sym_str(vn).map(str::to_string) else { continue };
-            append_var(&mut decls, &mut exprs, &mut declared, &inj, vn, &vname, value.clone(), n, cx);
+            let Data::VarDef { name: vn, value } = &d.data else {
+                continue;
+            };
+            let Some(vname) = sym_str(vn).map(str::to_string) else {
+                continue;
+            };
+            append_var(
+                &mut decls,
+                &mut exprs,
+                &mut declared,
+                &inj,
+                vn,
+                &vname,
+                value.clone(),
+                n,
+                cx,
+            );
             if inj.in_loop && params.iter().all(|a| sym_str(a) != Some(vname.as_str())) {
                 let sym = ref_sym(vn, &vname);
                 same_def(vn, &sym, cx);
-                exprs.insert(pos, atom(d, Data::Assign { op: "=".into(), left: sym, right: void0(vn), logical: false }));
+                exprs.insert(
+                    pos,
+                    atom(
+                        d,
+                        Data::Assign {
+                            op: "=".into(),
+                            left: sym,
+                            right: void0(vn),
+                            logical: false,
+                        },
+                    ),
+                );
                 pos += 1;
             }
         }
@@ -499,18 +713,36 @@ fn flatten_call_inner(n: &N, func: &N, args: &[N], cx: &Cx, ann: &Ann, direct: b
     for name in &declared {
         let reads = count_reads(body, name);
         let writes = exprs.iter().filter(|e| matches!(&e.data, Data::Assign { left, .. } if sym_str(left) == Some(name.as_str()))).count();
-        cx.injected_refs.borrow_mut().insert((inj.key, name.clone()), reads + writes);
+        cx.injected_refs
+            .borrow_mut()
+            .insert((inj.key, name.clone()), reads + writes);
     }
     if !declared.is_empty() {
-        cx.injected.borrow_mut().entry(inj.key).or_default().extend(declared.iter().cloned());
+        cx.injected
+            .borrow_mut()
+            .entry(inj.key)
+            .or_default()
+            .extend(declared.iter().cloned());
         if let crate::ScopeKey::Index(index) = inj.key {
             if let Some(table) = cx.syms.as_ref() {
-                table.injected_vars.borrow_mut().entry(index).or_default().extend(declared.iter().cloned());
+                table
+                    .injected_vars
+                    .borrow_mut()
+                    .entry(index)
+                    .or_default()
+                    .extend(declared.iter().cloned());
             }
         }
     }
     if !decls.is_empty() {
-        let var = atom(func, Data::Defs { kind: ast::DefKind::Var, defs: decls, await_: false });
+        let var = atom(
+            func,
+            Data::Defs {
+                kind: ast::DefKind::Var,
+                defs: decls,
+                await_: false,
+            },
+        );
         cx.pending_vars.borrow_mut().push((inj.stmt, var));
     }
     // `expressions.map(exp => exp.clone(true))` (inline.js 673): copies without
@@ -539,18 +771,26 @@ fn inside_own_lambda(expr: &N, func: &N, cx: &Cx) -> bool {
 /// terser `inference.js` `all_refs_local` with a scope: every name `func`
 /// reads from outside must resolve to the same binding at the call site.
 fn free_ref_shadowed(func: &N, cx: &Cx) -> bool {
-    let Some(table) = cx.syms.as_ref() else { return false };
+    let Some(table) = cx.syms.as_ref() else {
+        return false;
+    };
     let site = cx.parents.iter().rev().find_map(|p| table.scope_of(p));
     let Some(site) = site else { return false };
     let mut free: Vec<N> = Vec::new();
     fn rec(n: &N, bound: &mut Vec<HashSet<String>>, out: &mut Vec<N>) {
         match &n.data {
-            Data::Symbol { name, kind: SymKind::Ref, .. } => {
+            Data::Symbol {
+                name,
+                kind: SymKind::Ref,
+                ..
+            } => {
                 if !bound.iter().any(|b| b.contains(name)) {
                     out.push(Rc::clone(n));
                 }
             }
-            Data::Func { name, args, body, .. } => {
+            Data::Func {
+                name, args, body, ..
+            } => {
                 let mut own = HashSet::default();
                 if let Some(nm) = name {
                     binding_names(nm, &mut own);
@@ -569,7 +809,14 @@ fn free_ref_shadowed(func: &N, cx: &Cx) -> bool {
                 bound.pop();
             }
             other => {
-                kids_any(other, |c| { rec(c, bound, out); false }, true);
+                kids_any(
+                    other,
+                    |c| {
+                        rec(c, bound, out);
+                        false
+                    },
+                    true,
+                );
             }
         }
     }
@@ -591,7 +838,9 @@ fn free_ref_shadowed(func: &N, cx: &Cx) -> bool {
         }
     };
     for r in free {
-        let Data::Symbol { name, .. } = &r.data else { continue };
+        let Data::Symbol { name, .. } = &r.data else {
+            continue;
+        };
         let target = table.def_of(&r).map(|id| table.defs[id].scope);
         if target.is_some_and(|t| inside_func(t)) {
             continue;
@@ -602,7 +851,10 @@ fn free_ref_shadowed(func: &N, cx: &Cx) -> bool {
                 break;
             }
             if let Some(ids) = table.scope_defs.get(&sc) {
-                if ids.iter().any(|id| table.defs[*id].name == *name && !table.defs[*id].undeclared) {
+                if ids
+                    .iter()
+                    .any(|id| table.defs[*id].name == *name && !table.defs[*id].undeclared)
+                {
                     return true;
                 }
             }
@@ -623,9 +875,20 @@ fn _expr_of(n: &N) -> &N {
 fn count_reads(body: &[N], name: &str) -> usize {
     fn rec(n: &N, name: &str) -> usize {
         match &n.data {
-            Data::Symbol { name: got, kind: SymKind::Ref, .. } if got == name => 1,
-            Data::Func { name: fname, args, body, .. } => {
-                if fname.as_ref().and_then(sym_str) == Some(name) || args.iter().any(|a| binds(a, name)) {
+            Data::Symbol {
+                name: got,
+                kind: SymKind::Ref,
+                ..
+            } if got == name => 1,
+            Data::Func {
+                name: fname,
+                args,
+                body,
+                ..
+            } => {
+                if fname.as_ref().and_then(sym_str) == Some(name)
+                    || args.iter().any(|a| binds(a, name))
+                {
                     return 0;
                 }
                 body.iter().map(|s| rec(s, name)).sum()
@@ -641,7 +904,14 @@ fn count_reads(body: &[N], name: &str) -> usize {
 }
 
 fn ref_sym(span: &N, name: &str) -> N {
-    atom(span, Data::Symbol { name: name.to_string(), kind: SymKind::Ref, quote: None })
+    atom(
+        span,
+        Data::Symbol {
+            name: name.to_string(),
+            kind: SymKind::Ref,
+            quote: None,
+        },
+    )
 }
 
 /// terser `make_node(AST_SymbolRef, name, name)`: the new symbol keeps the
@@ -653,19 +923,50 @@ fn same_def(from: &N, to: &N, cx: &Cx) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn append_var(decls: &mut Vec<N>, exprs: &mut Vec<N>, declared: &mut HashSet<String>, inj: &Inject, span: &N, name: &str, value: Option<N>, call: &N, cx: &Cx) {
+fn append_var(
+    decls: &mut Vec<N>,
+    exprs: &mut Vec<N>,
+    declared: &mut HashSet<String>,
+    inj: &Inject,
+    span: &N,
+    name: &str,
+    value: Option<N>,
+    call: &N,
+    cx: &Cx,
+) {
     // terser `already_appended`: the scope already has the name (a parameter
     // and a `var` with the same name).
     if !declared.contains(name) && !inj.scope_vars.contains(name) {
         declared.insert(name.to_string());
-        let sym = atom(span, Data::Symbol { name: name.to_string(), kind: SymKind::Var, quote: None });
+        let sym = atom(
+            span,
+            Data::Symbol {
+                name: name.to_string(),
+                kind: SymKind::Var,
+                quote: None,
+            },
+        );
         same_def(span, &sym, cx);
-        decls.push(atom(span, Data::VarDef { name: sym, value: None }));
+        decls.push(atom(
+            span,
+            Data::VarDef {
+                name: sym,
+                value: None,
+            },
+        ));
     }
     if let Some(v) = value {
         let left = ref_sym(span, name);
         same_def(span, &left, cx);
-        exprs.push(atom(call, Data::Assign { op: "=".into(), left, right: v, logical: false }));
+        exprs.push(atom(
+            call,
+            Data::Assign {
+                op: "=".into(),
+                left,
+                right: v,
+                logical: false,
+            },
+        ));
     }
 }
 
@@ -676,7 +977,10 @@ fn append_var(decls: &mut Vec<N>, exprs: &mut Vec<N>, declared: &mut HashSet<Str
 fn param_unused(p: &N, params: &[N], body: &[N]) -> bool {
     match &p.data {
         Data::Symbol { name, .. } => {
-            crate::drop_unused::param_flagged(p) || (!refs_name(body, name) && !refs_name(params, name) && !crate::drop_unused::param_seen_used(p))
+            crate::drop_unused::param_flagged(p)
+                || (!refs_name(body, name)
+                    && !refs_name(params, name)
+                    && !crate::drop_unused::param_seen_used(p))
         }
         _ => false,
     }
@@ -697,13 +1001,25 @@ fn can_flatten_body(body: &[N], inline: i32) -> Option<N> {
     };
     let span = body.first()?;
     if inline < 3 {
-        return if body.len() == 1 { ret(body.first(), span) } else { None };
+        return if body.len() == 1 {
+            ret(body.first(), span)
+        } else {
+            None
+        };
     }
     let mut stat: Option<&N> = None;
     for line in body {
         match &line.data {
-            Data::Defs { kind: ast::DefKind::Var, defs, .. } => {
-                if stat.is_some() && !defs.iter().all(|d| matches!(d.data, Data::VarDef { value: None, .. })) {
+            Data::Defs {
+                kind: ast::DefKind::Var,
+                defs,
+                ..
+            } => {
+                if stat.is_some()
+                    && !defs
+                        .iter()
+                        .all(|d| matches!(d.data, Data::VarDef { value: None, .. }))
+                {
                     return None;
                 }
             }
@@ -743,7 +1059,10 @@ struct Taken<'a> {
 
 impl Taken<'_> {
     fn contains(&self, name: &str) -> bool {
-        self.frames.iter().any(|f| f.contains(name)) || self.shared.iter().any(|s| s.contains(name)) || self.injected.contains(name) || self.scope_vars.contains(name)
+        self.frames.iter().any(|f| f.contains(name))
+            || self.shared.iter().any(|s| s.contains(name))
+            || self.injected.contains(name)
+            || self.scope_vars.contains(name)
     }
 }
 
@@ -784,9 +1103,18 @@ fn can_inject_symbols<'a>(func: &N, params: &[N], body: &[N], cx: &'a Cx) -> Opt
         let node = &stack[i];
         // `scope.block_scope.variables`: every `let` / `const` of the block
         // scope as the pass started, all cases of a `switch` included.
-        if !matches!(node.data, Data::Toplevel { .. } | Data::Func { .. } | Data::StaticBlock { .. } | Data::Class { .. }) {
+        if !matches!(
+            node.data,
+            Data::Toplevel { .. }
+                | Data::Func { .. }
+                | Data::StaticBlock { .. }
+                | Data::Class { .. }
+        ) {
             if let Some(table) = &cx.syms {
-                if let Some(defs) = table.scope_of(node).and_then(|id| table.scope_defs.get(&id)) {
+                if let Some(defs) = table
+                    .scope_of(node)
+                    .and_then(|id| table.scope_defs.get(&id))
+                {
                     block_scoped.extend(defs.iter().map(|&d| table.defs[d].name.clone()));
                 }
             }
@@ -798,13 +1126,21 @@ fn can_inject_symbols<'a>(func: &N, params: &[N], body: &[N], cx: &'a Cx) -> Opt
             Data::Toplevel { .. } | Data::Func { .. } | Data::StaticBlock { .. } => break i,
             Data::Class { .. } => return None,
             // `scope instanceof AST_SymbolRef && scope.fixed_value() instanceof AST_Scope`.
-            Data::Symbol { kind: ast::SymKind::Ref, .. }
-                if cx.syms.as_ref().filter(|t| !t.unfixed_ref(node)).and_then(|t| t.def_of(node).and_then(|d| t.defs[d].fixed.clone()))
-                    .is_some_and(|f| matches!(f.data, Data::Func { .. } | Data::Class { .. })) =>
+            Data::Symbol {
+                kind: ast::SymKind::Ref,
+                ..
+            } if cx
+                .syms
+                .as_ref()
+                .filter(|t| !t.unfixed_ref(node))
+                .and_then(|t| t.def_of(node).and_then(|d| t.defs[d].fixed.clone()))
+                .is_some_and(|f| matches!(f.data, Data::Func { .. } | Data::Class { .. })) =>
             {
                 return None;
             }
-            Data::Block { body } | Data::Default { body } | Data::Case { body, .. } => lexical_names(body, &mut block_scoped),
+            Data::Block { body } | Data::Default { body } | Data::Case { body, .. } => {
+                lexical_names(body, &mut block_scoped)
+            }
             Data::Catch { arg, .. } => {
                 if let Some(a) = arg {
                     binding_names(a, &mut block_scoped);
@@ -873,12 +1209,17 @@ fn can_inject_symbols<'a>(func: &N, params: &[N], body: &[N], cx: &'a Cx) -> Opt
                 }
                 hoisted_names(body, &mut scope_vars);
             }
-            Data::Toplevel { body } | Data::StaticBlock { body } => hoisted_names(body, &mut scope_vars),
+            Data::Toplevel { body } | Data::StaticBlock { body } => {
+                hoisted_names(body, &mut scope_vars)
+            }
             _ => {}
         }
         scope_vars
     });
-    let mut scope_vars = ScopeVars { own, injected: HashSet::default() };
+    let mut scope_vars = ScopeVars {
+        own,
+        injected: HashSet::default(),
+    };
     // Names earlier flattens added to this scope (`scope.variables`).
     let key = match cx.syms.as_ref().and_then(|t| t.scope_of(scope)) {
         Some(index) => crate::ScopeKey::Index(index),
@@ -888,17 +1229,31 @@ fn can_inject_symbols<'a>(func: &N, params: &[N], body: &[N], cx: &'a Cx) -> Opt
         taken_injected.extend(names.iter().cloned());
         scope_vars.injected.extend(names.iter().cloned());
     }
-    let taken = Taken { frames: &cx.locals, shared, injected: taken_injected, scope_vars: scope_vars.clone() };
+    let taken = Taken {
+        frames: &cx.locals,
+        shared,
+        injected: taken_injected,
+        scope_vars: scope_vars.clone(),
+    };
     let atom_name = |n: &str| matches!(n, "Infinity" | "NaN" | "undefined");
     let mut injected: Vec<String> = Vec::new();
     // `can_inject_vars`
     for stat in body {
-        let Data::Defs { kind: ast::DefKind::Var, defs, .. } = &stat.data else { continue };
+        let Data::Defs {
+            kind: ast::DefKind::Var,
+            defs,
+            ..
+        } = &stat.data
+        else {
+            continue;
+        };
         if !(inline >= 3 && safe_to_inject) {
             return None;
         }
         for d in defs.iter().rev() {
-            let Data::VarDef { name, .. } = &d.data else { return None };
+            let Data::VarDef { name, .. } = &d.data else {
+                return None;
+            };
             let Some(vn) = sym_str(name) else { return None };
             if block_scoped.contains(vn) || atom_name(vn) || taken.contains(vn) {
                 return None;
@@ -928,7 +1283,11 @@ fn can_inject_symbols<'a>(func: &N, params: &[N], body: &[N], cx: &'a Cx) -> Opt
             continue;
         }
         let Some(pn) = sym_str(p) else { return None };
-        if !(inline >= 2 && safe_to_inject) || block_scoped.contains(pn) || atom_name(pn) || taken.contains(pn) {
+        if !(inline >= 2 && safe_to_inject)
+            || block_scoped.contains(pn)
+            || atom_name(pn)
+            || taken.contains(pn)
+        {
             return None;
         }
         injected.push(pn.to_string());
@@ -942,12 +1301,20 @@ fn can_inject_symbols<'a>(func: &N, params: &[N], body: &[N], cx: &'a Cx) -> Opt
         }
     }
     let _ = func;
-    Some(Inject { stmt, in_loop, taken, scope_vars, key })
+    Some(Inject {
+        stmt,
+        in_loop,
+        taken,
+        scope_vars,
+        key,
+    })
 }
 
 fn closure_reads(n: &N, names: &[String]) -> bool {
     match &n.data {
-        Data::Func { body, args, .. } => names.iter().any(|nm| refs_name(body, nm) || args.iter().any(|a| node_refs(a, nm))),
+        Data::Func { body, args, .. } => names
+            .iter()
+            .any(|nm| refs_name(body, nm) || args.iter().any(|a| node_refs(a, nm))),
         Data::Class { .. } => names.iter().any(|nm| node_refs(n, nm)),
         other => kids_any(other, |c| closure_reads(c, names), true),
     }
@@ -969,11 +1336,23 @@ fn binding_names(n: &N, out: &mut HashSet<String>) {
 fn lexical_names(body: &[N], out: &mut HashSet<String>) {
     for s in body {
         match &s.data {
-            Data::Defs { kind: ast::DefKind::Let | ast::DefKind::Const | ast::DefKind::Using, defs, .. } => {
+            Data::Defs {
+                kind: ast::DefKind::Let | ast::DefKind::Const | ast::DefKind::Using,
+                defs,
+                ..
+            } => {
                 defs.iter().for_each(|d| binding_names(d, out));
             }
-            Data::Class { stmt: true, name: Some(nm), .. } => binding_names(nm, out),
-            Data::Func { kind: FuncKind::Decl, name: Some(nm), .. } => binding_names(nm, out),
+            Data::Class {
+                stmt: true,
+                name: Some(nm),
+                ..
+            } => binding_names(nm, out),
+            Data::Func {
+                kind: FuncKind::Decl,
+                name: Some(nm),
+                ..
+            } => binding_names(nm, out),
             _ => {}
         }
     }
@@ -982,10 +1361,27 @@ fn lexical_names(body: &[N], out: &mut HashSet<String>) {
 fn hoisted_names(body: &[N], out: &mut HashSet<String>) {
     fn rec(n: &N, out: &mut HashSet<String>) {
         match &n.data {
-            Data::Defs { kind: ast::DefKind::Var, defs, .. } => defs.iter().for_each(|d| binding_names(d, out)),
-            Data::Func { kind: FuncKind::Decl, name: Some(nm), .. } => binding_names(nm, out),
+            Data::Defs {
+                kind: ast::DefKind::Var,
+                defs,
+                ..
+            } => defs.iter().for_each(|d| binding_names(d, out)),
+            Data::Func {
+                kind: FuncKind::Decl,
+                name: Some(nm),
+                ..
+            } => binding_names(nm, out),
             Data::Func { .. } | Data::Class { .. } => {}
-            other => kids_any(other, |c| { rec(c, out); false }, true).then_some(()).unwrap_or(()),
+            other => kids_any(
+                other,
+                |c| {
+                    rec(c, out);
+                    false
+                },
+                true,
+            )
+            .then_some(())
+            .unwrap_or(()),
         }
     }
     for s in body {
@@ -999,12 +1395,18 @@ fn hoisted_names(body: &[N], out: &mut HashSet<String>) {
 fn free_refs(scope: &N, out: &mut HashSet<String>) {
     fn rec(n: &N, bound: &mut Vec<HashSet<String>>, out: &mut HashSet<String>) {
         match &n.data {
-            Data::Symbol { name, kind: SymKind::Ref, .. } => {
+            Data::Symbol {
+                name,
+                kind: SymKind::Ref,
+                ..
+            } => {
                 if !bound.iter().any(|b| b.contains(name)) {
                     out.insert(name.clone());
                 }
             }
-            Data::Func { name, args, body, .. } => {
+            Data::Func {
+                name, args, body, ..
+            } => {
                 let mut own = HashSet::default();
                 if let Some(nm) = name {
                     binding_names(nm, &mut own);
@@ -1024,10 +1426,18 @@ fn free_refs(scope: &N, out: &mut HashSet<String>) {
             }
             // Block scopes: their `let` / `const` / class names (and a catch
             // parameter) are not in the enclosing scope's `enclosed`.
-            Data::Block { .. } | Data::StaticBlock { .. } | Data::Switch { .. } | Data::For { .. } | Data::ForIn { .. } | Data::ForOf { .. } | Data::Catch { .. } => {
+            Data::Block { .. }
+            | Data::StaticBlock { .. }
+            | Data::Switch { .. }
+            | Data::For { .. }
+            | Data::ForIn { .. }
+            | Data::ForOf { .. }
+            | Data::Catch { .. } => {
                 let mut own = HashSet::default();
                 match &n.data {
-                    Data::Block { body } | Data::StaticBlock { body } => lexical_names(body, &mut own),
+                    Data::Block { body } | Data::StaticBlock { body } => {
+                        lexical_names(body, &mut own)
+                    }
                     Data::Switch { body, .. } => {
                         for arm in body {
                             if let Data::Case { body, .. } | Data::Default { body } = &arm.data {
@@ -1035,18 +1445,36 @@ fn free_refs(scope: &N, out: &mut HashSet<String>) {
                             }
                         }
                     }
-                    Data::For { init: Some(init), .. } | Data::ForIn { init, .. } | Data::ForOf { init, .. } => {
+                    Data::For {
+                        init: Some(init), ..
+                    }
+                    | Data::ForIn { init, .. }
+                    | Data::ForOf { init, .. } => {
                         lexical_names(std::slice::from_ref(init), &mut own)
                     }
                     Data::Catch { arg: Some(arg), .. } => binding_names(arg, &mut own),
                     _ => {}
                 }
                 bound.push(own);
-                kids_any(&n.data, |c| { rec(c, bound, out); false }, true);
+                kids_any(
+                    &n.data,
+                    |c| {
+                        rec(c, bound, out);
+                        false
+                    },
+                    true,
+                );
                 bound.pop();
             }
             other => {
-                kids_any(other, |c| { rec(c, bound, out); false }, true);
+                kids_any(
+                    other,
+                    |c| {
+                        rec(c, bound, out);
+                        false
+                    },
+                    true,
+                );
             }
         }
     }
@@ -1065,7 +1493,13 @@ fn drop_empty_call(n: &N, func: &N, args: &[N], cx: &Cx) -> Option<N> {
     if !cx.opts.side_effects {
         return None;
     }
-    let Data::Func { body, async_, generator, .. } = &func.data else {
+    let Data::Func {
+        body,
+        async_,
+        generator,
+        ..
+    } = &func.data
+    else {
         return None;
     };
     if *async_ || *generator || !body.iter().all(is_empty_stmt) {
@@ -1089,31 +1523,72 @@ fn optimize_new(n: &N, cx: &Cx) -> Option<N> {
     if !cx.opts.unsafe_opt {
         return None;
     }
-    let Data::Call { expr, args, is_new: true, optional } = &n.data else {
+    let Data::Call {
+        expr,
+        args,
+        is_new: true,
+        optional,
+    } = &n.data
+    else {
         return None;
     };
-    if *optional || !undeclared(expr, cx, &["Object", "RegExp", "Function", "Error", "Array"]) {
+    if *optional
+        || !undeclared(
+            expr,
+            cx,
+            &["Object", "RegExp", "Function", "Error", "Array"],
+        )
+    {
         return None;
     }
     // new: `make_node(AST_Call, self, self)`, a copy of the `new` (index.js 2046).
     let call = atom(
         n,
-        Data::Call { expr: Rc::clone(expr), args: args.clone(), optional: false, is_new: false },
+        Data::Call {
+            expr: Rc::clone(expr),
+            args: args.clone(),
+            optional: false,
+            is_new: false,
+        },
     );
     Some(polish(call, cx))
 }
 
 /// `unsafe` constructor folds in `def_optimize(AST_Call)`. `console.assert` is omitted.
 fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
-    if let Data::Dot { expr: recv, prop, optional, .. } = &expr.data {
-        if !*optional && prop == "from" && args.len() == 1 && sym_str(recv) == Some("Array") && !cx.declared_ref(recv, "Array") {
+    if let Data::Dot {
+        expr: recv,
+        prop,
+        optional,
+        ..
+    } = &expr.data
+    {
+        if !*optional
+            && prop == "from"
+            && args.len() == 1
+            && sym_str(recv) == Some("Array")
+            && !cx.declared_ref(recv, "Array")
+        {
             if let Data::Array { elements } = &args[0].data {
-                return Some(polish(atom(n, Data::Array { elements: elements.clone() }), cx));
+                return Some(polish(
+                    atom(
+                        n,
+                        Data::Array {
+                            elements: elements.clone(),
+                        },
+                    ),
+                    cx,
+                ));
             }
         }
         return unsafe_method_call(n, expr, recv, prop, args, cx);
     }
-    let Data::Symbol { name, kind: SymKind::Ref, .. } = &expr.data else {
+    let Data::Symbol {
+        name,
+        kind: SymKind::Ref,
+        ..
+    } = &expr.data
+    else {
         return None;
     };
     if !undeclared(expr, cx, &[name.as_str()]) {
@@ -1121,10 +1596,22 @@ fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
     }
     // Each rewrite is optimized where terser calls `.optimize(compressor)` on it.
     match name.as_str() {
-        "Array" if args.len() != 1 => Some(polish(atom(n, Data::Array { elements: args.to_vec() }), cx)),
+        "Array" if args.len() != 1 => Some(polish(
+            atom(
+                n,
+                Data::Array {
+                    elements: args.to_vec(),
+                },
+            ),
+            cx,
+        )),
         "Array" => match &args[0].data {
             Data::Number { value, .. } if *value <= 11.0 => {
-                let count = if *value > 0.0 { value.ceil() as usize } else { 0 };
+                let count = if *value > 0.0 {
+                    value.ceil() as usize
+                } else {
+                    0
+                };
                 let elements = (0..count).map(|_| atom(n, Data::Hole)).collect();
                 Some(atom(n, Data::Array { elements }))
             }
@@ -1132,11 +1619,19 @@ fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
         },
         "Object" if args.is_empty() => Some(atom(n, Data::Object { props: Vec::new() })),
         "String" if args.is_empty() => Some(string(n, String::new())),
-        "String" if args.len() == 1 => Some(polish(binary(n, "+", Rc::clone(&args[0]), string(n, String::new())), cx)),
+        "String" if args.len() == 1 => Some(polish(
+            binary(n, "+", Rc::clone(&args[0]), string(n, String::new())),
+            cx,
+        )),
         "Number" if args.is_empty() => Some(num(n, 0.0)),
-        "Number" if args.len() == 1 && cx.opts.unsafe_math => Some(polish(unary(n, "+", Rc::clone(&args[0])), cx)),
+        "Number" if args.len() == 1 && cx.opts.unsafe_math => {
+            Some(polish(unary(n, "+", Rc::clone(&args[0])), cx))
+        }
         "Boolean" if args.is_empty() => Some(atom(n, Data::False)),
-        "Boolean" if args.len() == 1 => Some(polish(unary(n, "!", unary(n, "!", Rc::clone(&args[0]))), cx)),
+        "Boolean" if args.len() == 1 => Some(polish(
+            unary(n, "!", unary(n, "!", Rc::clone(&args[0]))),
+            cx,
+        )),
         _ => None,
     }
 }
@@ -1154,12 +1649,38 @@ fn unsafe_method_call(n: &N, expr: &N, recv: &N, prop: &str, args: &[N], cx: &Cx
             };
             let mut call_args = vec![Rc::clone(this_arg)];
             call_args.extend(elements.iter().cloned());
-            let callee = atom(expr, Data::Dot { expr: Rc::clone(recv), prop: "call".into(), optional: false, quote: None, private: false });
-            Some(polish(atom(n, Data::Call { expr: callee, args: call_args, optional: false, is_new: false }), cx))
+            let callee = atom(
+                expr,
+                Data::Dot {
+                    expr: Rc::clone(recv),
+                    prop: "call".into(),
+                    optional: false,
+                    quote: None,
+                    private: false,
+                },
+            );
+            Some(polish(
+                atom(
+                    n,
+                    Data::Call {
+                        expr: callee,
+                        args: call_args,
+                        optional: false,
+                        is_new: false,
+                    },
+                ),
+                cx,
+            ))
         }
         // `fn.call(x, a)` is `(x, fn(a))` when `fn` does not use `this`.
         "call" => {
-            let func = if matches!(recv.data, Data::Symbol { kind: SymKind::Ref, .. }) {
+            let func = if matches!(
+                recv.data,
+                Data::Symbol {
+                    kind: SymKind::Ref,
+                    ..
+                }
+            ) {
                 if !cx.opts.reduce_vars {
                     return None;
                 }
@@ -1170,10 +1691,22 @@ fn unsafe_method_call(n: &N, expr: &N, recv: &N, prop: &str, args: &[N], cx: &Cx
             if !matches!(func.data, Data::Func { .. }) || eval::contains_this(&func) {
                 return None;
             }
-            let call = atom(n, Data::Call { expr: Rc::clone(recv), args: args.iter().skip(1).cloned().collect(), optional: false, is_new: false });
+            let call = atom(
+                n,
+                Data::Call {
+                    expr: Rc::clone(recv),
+                    args: args.iter().skip(1).cloned().collect(),
+                    optional: false,
+                    is_new: false,
+                },
+            );
             match args.first() {
                 // `make_sequence(..).optimize(compressor)` does not optimize the call.
-                Some(first) => Some(crate::sequence::make_and_optimize(n, vec![Rc::clone(first), call], cx)),
+                Some(first) => Some(crate::sequence::make_and_optimize(
+                    n,
+                    vec![Rc::clone(first), call],
+                    cx,
+                )),
                 None => Some(polish(call, cx)),
             }
         }
@@ -1185,7 +1718,12 @@ fn unsafe_method_call(n: &N, expr: &N, recv: &N, prop: &str, args: &[N], cx: &Cx
 /// Without a symbol table (or for a node it does not know) the name stack
 /// decides; it holds the names hoisted onto the root locals frame.
 fn undeclared(expr: &N, cx: &Cx, names: &[&str]) -> bool {
-    let Data::Symbol { name, kind: SymKind::Ref, .. } = &expr.data else {
+    let Data::Symbol {
+        name,
+        kind: SymKind::Ref,
+        ..
+    } = &expr.data
+    else {
         return false;
     };
     names.contains(&name.as_str()) && !cx.declared_ref(expr, name)
@@ -1193,9 +1731,9 @@ fn undeclared(expr: &N, cx: &Cx, names: &[&str]) -> bool {
 
 pub(crate) fn contains_optional(n: &N) -> bool {
     match &n.data {
-        Data::Dot { optional, expr, .. } | Data::Sub { optional, expr, .. } | Data::Call { optional, expr, .. } => {
-            *optional || contains_optional(expr)
-        }
+        Data::Dot { optional, expr, .. }
+        | Data::Sub { optional, expr, .. }
+        | Data::Call { optional, expr, .. } => *optional || contains_optional(expr),
         Data::Chain { .. } => true,
         _ => false,
     }
@@ -1225,7 +1763,10 @@ fn trim_unused(func: &N, args: &[N], direct: bool, cx: &Cx) -> (Option<N>, Vec<N
     if fn_pinned(func, cx) || args.iter().any(|a| matches!(a.data, Data::Spread { .. })) {
         return (Some(Rc::clone(func)), args.to_vec(), false);
     }
-    let Data::Func { args: params, body, .. } = &func.data else {
+    let Data::Func {
+        args: params, body, ..
+    } = &func.data
+    else {
         return (Some(Rc::clone(func)), args.to_vec(), false);
     };
     // The IIFE's unused parameters are popped later, by `drop_unused` (du 262-285).
@@ -1249,7 +1790,11 @@ fn trim_unused(func: &N, args: &[N], direct: bool, cx: &Cx) -> (Option<N>, Vec<N
             && (crate::drop_unused::param_flagged(p)
                 || (!inside_callee
                     && !crate::drop_unused::param_seen_used(p)
-                    && sym_str(p).is_some_and(|name| !func_fact(func, Rc::as_ptr(p) as usize, || refs_name(body, name) || refs_name(params, name)))))
+                    && sym_str(p).is_some_and(|name| {
+                        !func_fact(func, Rc::as_ptr(p) as usize, || {
+                            refs_name(body, name) || refs_name(params, name)
+                        })
+                    })))
     };
     let mut kept = Vec::new();
     let mut last = 0usize;
@@ -1288,19 +1833,28 @@ fn trim_unused(func: &N, args: &[N], direct: bool, cx: &Cx) -> (Option<N>, Vec<N
         last = kept.len();
     }
     kept.truncate(last);
-    let args_changed = kept.len() != args.len() || kept.iter().zip(args.iter()).any(|(a, b)| !Rc::ptr_eq(a, b));
+    let args_changed =
+        kept.len() != args.len() || kept.iter().zip(args.iter()).any(|(a, b)| !Rc::ptr_eq(a, b));
     (Some(Rc::clone(func)), kept, args_changed)
 }
 
 fn params_same(a: &N, b: &N) -> bool {
     match (&a.data, &b.data) {
-        (Data::Func { args: x, .. }, Data::Func { args: y, .. }) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| sym_str(p) == sym_str(q)),
+        (Data::Func { args: x, .. }, Data::Func { args: y, .. }) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| sym_str(p) == sym_str(q))
+        }
         _ => false,
     }
 }
 
 fn is_simple_funarg(n: &N) -> bool {
-    matches!(n.data, Data::Symbol { kind: SymKind::Funarg, .. })
+    matches!(
+        n.data,
+        Data::Symbol {
+            kind: SymKind::Funarg,
+            ..
+        }
+    )
 }
 
 thread_local! {
@@ -1318,7 +1872,12 @@ pub(crate) fn clear_func_facts() {
 
 fn func_fact(func: &N, question: usize, f: impl FnOnce() -> bool) -> bool {
     let key = (Rc::as_ptr(func) as usize, question);
-    if let Some(hit) = FUNC_FACTS.with(|m| m.borrow().get(&key).filter(|(w, _)| w.strong_count() > 0).map(|(_, v)| *v)) {
+    if let Some(hit) = FUNC_FACTS.with(|m| {
+        m.borrow()
+            .get(&key)
+            .filter(|(w, _)| w.strong_count() > 0)
+            .map(|(_, v)| *v)
+    }) {
         return hit;
     }
     let v = f();
@@ -1364,7 +1923,11 @@ fn uses_arguments(func: &N, cx: &Cx) -> bool {
 
 fn mentions_arguments(n: &N) -> bool {
     match &n.data {
-        Data::Symbol { name, kind: SymKind::Ref, .. } if name == "arguments" => true,
+        Data::Symbol {
+            name,
+            kind: SymKind::Ref,
+            ..
+        } if name == "arguments" => true,
         Data::Func { .. } => false,
         other => kids_any(other, mentions_arguments, true),
     }
@@ -1376,9 +1939,19 @@ fn refs_name(body: &[N], name: &str) -> bool {
 
 fn node_refs(n: &N, name: &str) -> bool {
     match &n.data {
-        Data::Symbol { name: got, kind: SymKind::Ref, .. } if got == name => true,
-        Data::Func { name: fname, args, body, .. } => {
-            let shadows = fname.as_ref().and_then(sym_str) == Some(name) || args.iter().any(|a| binds(a, name));
+        Data::Symbol {
+            name: got,
+            kind: SymKind::Ref,
+            ..
+        } if got == name => true,
+        Data::Func {
+            name: fname,
+            args,
+            body,
+            ..
+        } => {
+            let shadows = fname.as_ref().and_then(sym_str) == Some(name)
+                || args.iter().any(|a| binds(a, name));
             if shadows {
                 return false;
             }
@@ -1406,7 +1979,9 @@ fn contains_this(func: &N) -> bool {
         return false;
     };
     // `walk(this, ..)` reaches the parameters too (a default value reads `this`).
-    func_fact(func, 2, || args.iter().any(has_this) || body.iter().any(has_this))
+    func_fact(func, 2, || {
+        args.iter().any(has_this) || body.iter().any(has_this)
+    })
 }
 
 fn has_this(n: &N) -> bool {
@@ -1414,7 +1989,10 @@ fn has_this(n: &N) -> bool {
         // `AST_Super` is an `AST_This`.
         Data::This | Data::Super => true,
         // terser `contains_this`: an arrow is walked into, any other scope is not.
-        Data::Func { kind: FuncKind::Arrow, .. } => kids_any(&n.data, has_this, true),
+        Data::Func {
+            kind: FuncKind::Arrow,
+            ..
+        } => kids_any(&n.data, has_this, true),
         Data::Func { .. } | Data::Class { .. } => false,
         other => kids_any(other, has_this, true),
     }
@@ -1453,11 +2031,20 @@ fn is_constant_expr(n: &N) -> bool {
         | Data::Infinity
         | Data::RegExp { .. }
         | Data::BigInt { .. } => true,
-        Data::Unary { op, expr, .. } if !matches!(op.as_str(), "++" | "--" | "delete") => is_constant_expr(expr),
-        Data::Binary { op, left, right } if !op.ends_with('=') => is_constant_expr(left) && is_constant_expr(right),
+        Data::Unary { op, expr, .. } if !matches!(op.as_str(), "++" | "--" | "delete") => {
+            is_constant_expr(expr)
+        }
+        Data::Binary { op, left, right } if !op.ends_with('=') => {
+            is_constant_expr(left) && is_constant_expr(right)
+        }
         Data::Array { elements } => elements.iter().all(is_constant_expr),
         Data::Object { props } => props.iter().all(|p| match &p.data {
-            Data::Prop { method: None, key, value, .. } => match key {
+            Data::Prop {
+                method: None,
+                key,
+                value,
+                ..
+            } => match key {
                 Key::Computed(expr) => is_constant_expr(expr) && is_constant_expr(value),
                 _ => is_constant_expr(value),
             },
@@ -1469,7 +2056,14 @@ fn is_constant_expr(n: &N) -> bool {
 }
 
 fn lambda_constant(n: &N) -> bool {
-    let Data::Func { kind, name, args, body, .. } = &n.data else {
+    let Data::Func {
+        kind,
+        name,
+        args,
+        body,
+        ..
+    } = &n.data
+    else {
         return false;
     };
     let mut bound = HashSet::default();
@@ -1503,8 +2097,18 @@ fn lambda_constant(n: &N) -> bool {
 fn has_free(n: &N, bound: &HashSet<String>, arrow: bool) -> bool {
     match &n.data {
         Data::This if arrow => true,
-        Data::Symbol { name, kind: SymKind::Ref, .. } => !bound.contains(name),
-        Data::Func { kind, name, args, body, .. } => {
+        Data::Symbol {
+            name,
+            kind: SymKind::Ref,
+            ..
+        } => !bound.contains(name),
+        Data::Func {
+            kind,
+            name,
+            args,
+            body,
+            ..
+        } => {
             let mut inner = bound.clone();
             if let Some(name) = name.as_ref().and_then(sym_str) {
                 inner.insert(name.to_string());
@@ -1558,155 +2162,339 @@ fn kid_visit(data: &Data, mut f: impl FnMut(&N) -> bool) -> Option<bool> {
         | Data::Dot { expr: body, .. }
         | Data::Chain { expr: body }
         | Data::Finally { body } => {
-            if f(body) { return Some(true); }
+            if f(body) {
+                return Some(true);
+            }
             true
         }
-        Data::Return { value: None } | Data::Break { label: None } | Data::Continue { label: None } | Data::Yield { expr: None, .. } => true,
-        Data::Yield { expr: Some(body), .. } | Data::Break { label: Some(body) } | Data::Continue { label: Some(body) } => {
-            if f(body) { return Some(true); }
+        Data::Return { value: None }
+        | Data::Break { label: None }
+        | Data::Continue { label: None }
+        | Data::Yield { expr: None, .. } => true,
+        Data::Yield {
+            expr: Some(body), ..
+        }
+        | Data::Break { label: Some(body) }
+        | Data::Continue { label: Some(body) } => {
+            if f(body) {
+                return Some(true);
+            }
             true
         }
         Data::Binary { left, right, .. }
         | Data::Assign { left, right, .. }
         | Data::DefaultAssign { left, right }
-        | Data::PrivateIn { key: left, value: right } => {
-            if f(left) { return Some(true); }
-            if f(right) { return Some(true); }
+        | Data::PrivateIn {
+            key: left,
+            value: right,
+        } => {
+            if f(left) {
+                return Some(true);
+            }
+            if f(right) {
+                return Some(true);
+            }
             true
         }
         Data::Sub { expr, prop, .. } => {
-            if f(expr) { return Some(true); }
-            if f(prop) { return Some(true); }
+            if f(expr) {
+                return Some(true);
+            }
+            if f(prop) {
+                return Some(true);
+            }
             true
         }
         Data::Cond { cond, cons, alt } => {
-            if f(cond) { return Some(true); }
-            if f(cons) { return Some(true); }
-            if f(alt) { return Some(true); }
+            if f(cond) {
+                return Some(true);
+            }
+            if f(cons) {
+                return Some(true);
+            }
+            if f(alt) {
+                return Some(true);
+            }
             true
         }
         Data::Call { expr, args, .. } => {
-            if f(expr) { return Some(true); }
-            for k in args.iter() { if f(k) { return Some(true); } }
+            if f(expr) {
+                return Some(true);
+            }
+            for k in args.iter() {
+                if f(k) {
+                    return Some(true);
+                }
+            }
             true
         }
-        Data::Array { elements } | Data::Seq { exprs: elements } | Data::Block { body: elements } | Data::Default { body: elements } | Data::StaticBlock { body: elements } | Data::Toplevel { body: elements } => {
-            for k in elements.iter() { if f(k) { return Some(true); } }
+        Data::Array { elements }
+        | Data::Seq { exprs: elements }
+        | Data::Block { body: elements }
+        | Data::Default { body: elements }
+        | Data::StaticBlock { body: elements }
+        | Data::Toplevel { body: elements } => {
+            for k in elements.iter() {
+                if f(k) {
+                    return Some(true);
+                }
+            }
             true
         }
         Data::Object { props } => {
-            for k in props.iter() { if f(k) { return Some(true); } }
+            for k in props.iter() {
+                if f(k) {
+                    return Some(true);
+                }
+            }
             true
         }
         Data::Prop { key, value, .. } => {
             if let Key::Computed(expr) = key {
-                if f(expr) { return Some(true); }
+                if f(expr) {
+                    return Some(true);
+                }
             }
-            if f(value) { return Some(true); }
+            if f(value) {
+                return Some(true);
+            }
             true
         }
         Data::Field { key, value, .. } => {
             if let Key::Computed(expr) = key {
-                if f(expr) { return Some(true); }
+                if f(expr) {
+                    return Some(true);
+                }
             }
             if let Some(value) = value {
-                if f(value) { return Some(true); }
+                if f(value) {
+                    return Some(true);
+                }
             }
             true
         }
         Data::If { cond, body, alt } => {
-            if f(cond) { return Some(true); }
-            if f(body) { return Some(true); }
+            if f(cond) {
+                return Some(true);
+            }
+            if f(body) {
+                return Some(true);
+            }
             if let Some(alt) = alt {
-                if f(alt) { return Some(true); }
+                if f(alt) {
+                    return Some(true);
+                }
             }
             true
         }
-        Data::For { init, cond, step, body } => {
-            if let Some(v) = init { if f(v) { return Some(true); } }
-            if let Some(v) = cond { if f(v) { return Some(true); } }
-            if let Some(v) = step { if f(v) { return Some(true); } }
-            if f(body) { return Some(true); }
+        Data::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
+            if let Some(v) = init {
+                if f(v) {
+                    return Some(true);
+                }
+            }
+            if let Some(v) = cond {
+                if f(v) {
+                    return Some(true);
+                }
+            }
+            if let Some(v) = step {
+                if f(v) {
+                    return Some(true);
+                }
+            }
+            if f(body) {
+                return Some(true);
+            }
             true
         }
         Data::While { cond, body } | Data::Do { body, cond } => {
-            if f(cond) { return Some(true); }
-            if f(body) { return Some(true); }
+            if f(cond) {
+                return Some(true);
+            }
+            if f(body) {
+                return Some(true);
+            }
             true
         }
-        Data::ForIn { init, object, body } | Data::ForOf { init, object, body, .. } => {
-            if f(init) { return Some(true); }
-            if f(object) { return Some(true); }
-            if f(body) { return Some(true); }
+        Data::ForIn { init, object, body }
+        | Data::ForOf {
+            init, object, body, ..
+        } => {
+            if f(init) {
+                return Some(true);
+            }
+            if f(object) {
+                return Some(true);
+            }
+            if f(body) {
+                return Some(true);
+            }
             true
         }
         Data::Switch { expr, body } => {
-            if f(expr) { return Some(true); }
-            for k in body.iter() { if f(k) { return Some(true); } }
+            if f(expr) {
+                return Some(true);
+            }
+            for k in body.iter() {
+                if f(k) {
+                    return Some(true);
+                }
+            }
             true
         }
         Data::Case { expr, body } => {
-            if f(expr) { return Some(true); }
-            for k in body.iter() { if f(k) { return Some(true); } }
+            if f(expr) {
+                return Some(true);
+            }
+            for k in body.iter() {
+                if f(k) {
+                    return Some(true);
+                }
+            }
             true
         }
-        Data::Try { body, catch, finally } => {
-            if f(body) { return Some(true); }
-            if let Some(v) = catch { if f(v) { return Some(true); } }
-            if let Some(v) = finally { if f(v) { return Some(true); } }
+        Data::Try {
+            body,
+            catch,
+            finally,
+        } => {
+            if f(body) {
+                return Some(true);
+            }
+            if let Some(v) = catch {
+                if f(v) {
+                    return Some(true);
+                }
+            }
+            if let Some(v) = finally {
+                if f(v) {
+                    return Some(true);
+                }
+            }
             true
         }
         Data::Catch { arg, body } => {
-            if let Some(arg) = arg { if f(arg) { return Some(true); } }
-            if f(body) { return Some(true); }
+            if let Some(arg) = arg {
+                if f(arg) {
+                    return Some(true);
+                }
+            }
+            if f(body) {
+                return Some(true);
+            }
             true
         }
         Data::Labeled { label, body } | Data::With { expr: label, body } => {
-            if f(label) { return Some(true); }
-            if f(body) { return Some(true); }
+            if f(label) {
+                return Some(true);
+            }
+            if f(body) {
+                return Some(true);
+            }
             true
         }
-        Data::Class { name, extends, props, .. } => {
-            if let Some(name) = name { if f(name) { return Some(true); } }
-            if let Some(extends) = extends { if f(extends) { return Some(true); } }
-            for k in props.iter() { if f(k) { return Some(true); } }
+        Data::Class {
+            name,
+            extends,
+            props,
+            ..
+        } => {
+            if let Some(name) = name {
+                if f(name) {
+                    return Some(true);
+                }
+            }
+            if let Some(extends) = extends {
+                if f(extends) {
+                    return Some(true);
+                }
+            }
+            for k in props.iter() {
+                if f(k) {
+                    return Some(true);
+                }
+            }
             true
         }
         Data::Defs { defs, .. } => {
-            for k in defs.iter() { if f(k) { return Some(true); } }
+            for k in defs.iter() {
+                if f(k) {
+                    return Some(true);
+                }
+            }
             true
         }
         Data::VarDef { name, value } => {
-            if f(name) { return Some(true); }
-            if let Some(value) = value { if f(value) { return Some(true); } }
+            if f(name) {
+                return Some(true);
+            }
+            if let Some(value) = value {
+                if f(value) {
+                    return Some(true);
+                }
+            }
             true
         }
         Data::Destructuring { names, .. } => {
-            for k in names.iter() { if f(k) { return Some(true); } }
+            for k in names.iter() {
+                if f(k) {
+                    return Some(true);
+                }
+            }
             true
         }
-        Data::Func { name, args, body, .. } => {
-            if let Some(name) = name { if f(name) { return Some(true); } }
-            for k in args.iter() { if f(k) { return Some(true); } }
-            for k in body.iter() { if f(k) { return Some(true); } }
+        Data::Func {
+            name, args, body, ..
+        } => {
+            if let Some(name) = name {
+                if f(name) {
+                    return Some(true);
+                }
+            }
+            for k in args.iter() {
+                if f(k) {
+                    return Some(true);
+                }
+            }
+            for k in body.iter() {
+                if f(k) {
+                    return Some(true);
+                }
+            }
             true
         }
         Data::Template { segments } => {
             for seg in segments {
                 if let ast::Seg::Expr(expr) = seg {
-                    if f(expr) { return Some(true); }
+                    if f(expr) {
+                        return Some(true);
+                    }
                 }
             }
             true
         }
         Data::TaggedTemplate { tag, template } => {
-            if f(tag) { return Some(true); }
-            if f(template) { return Some(true); }
+            if f(tag) {
+                return Some(true);
+            }
+            if f(template) {
+                return Some(true);
+            }
             true
         }
         _ => false,
     };
-    if handled { Some(false) } else { None }
+    if handled {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 fn sym_str(n: &N) -> Option<&str> {
@@ -1752,7 +2540,11 @@ fn finish_seq(span: &N, exprs: Vec<N>, cx: &Cx) -> N {
 
 fn is_void_pure(n: &N) -> bool {
     match &n.data {
-        Data::Unary { op, expr, prefix: true } if op == "void" => eval::is_pure(expr),
+        Data::Unary {
+            op,
+            expr,
+            prefix: true,
+        } if op == "void" => eval::is_pure(expr),
         _ => false,
     }
 }
@@ -1778,11 +2570,24 @@ fn edit(orig: &N, data: Data) -> N {
 }
 
 fn num(orig: &N, value: f64) -> N {
-    atom(orig, Data::Number { value, raw: String::new() })
+    atom(
+        orig,
+        Data::Number {
+            value,
+            raw: String::new(),
+        },
+    )
 }
 
 fn unary(orig: &N, op: &str, expr: N) -> N {
-    atom(orig, Data::Unary { op: op.into(), expr, prefix: true })
+    atom(
+        orig,
+        Data::Unary {
+            op: op.into(),
+            expr,
+            prefix: true,
+        },
+    )
 }
 
 fn void0(orig: &N) -> N {
@@ -1790,12 +2595,30 @@ fn void0(orig: &N) -> N {
 }
 
 fn string(orig: &N, value: String) -> N {
-    let quote = if value.contains('"') && !value.contains('\'') { '\'' } else { '"' };
-    atom(orig, Data::String { value, quote, units: None })
+    let quote = if value.contains('"') && !value.contains('\'') {
+        '\''
+    } else {
+        '"'
+    };
+    atom(
+        orig,
+        Data::String {
+            value,
+            quote,
+            units: None,
+        },
+    )
 }
 
 fn binary(orig: &N, op: &str, left: N, right: N) -> N {
-    atom(orig, Data::Binary { op: op.into(), left, right })
+    atom(
+        orig,
+        Data::Binary {
+            op: op.into(),
+            left,
+            right,
+        },
+    )
 }
 
 fn seq_node(span: &N, exprs: Vec<N>) -> N {
@@ -1817,7 +2640,12 @@ impl DropConsole {
     pub(crate) fn of(v: &serde_json::Value) -> Option<Self> {
         use serde_json::Value;
         match v {
-            Value::Array(items) => Some(DropConsole::Methods(items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())),
+            Value::Array(items) => Some(DropConsole::Methods(
+                items
+                    .iter()
+                    .filter_map(|i| i.as_str().map(str::to_string))
+                    .collect(),
+            )),
             Value::Null | Value::Bool(false) => None,
             Value::Number(n) if n.as_f64().is_none_or(|f| f == 0.0 || f.is_nan()) => None,
             Value::String(s) if s.is_empty() => None,
@@ -1829,13 +2657,24 @@ impl DropConsole {
 /// terser `index.js` `AST_Toplevel.drop_console`, run before the first pass. A
 /// `console` call becomes `void 0`; a used `console.log.bind(..)` keeps the call with
 /// an empty function (`SQUEEZED`, added to `squeezed`) and no arguments.
-pub(crate) fn drop_console(root: &N, opts: &DropConsole, strict: bool, squeezed: &mut ast::IdBits) -> N {
+pub(crate) fn drop_console(
+    root: &N,
+    opts: &DropConsole,
+    strict: bool,
+    squeezed: &mut ast::IdBits,
+) -> N {
     let table = crate::syms::bind_strict(root, strict);
     let mut parents: Vec<N> = Vec::new();
     drop_console_in(root, opts, &table, &mut parents, squeezed)
 }
 
-fn drop_console_in(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, parents: &mut Vec<N>, squeezed: &mut ast::IdBits) -> N {
+fn drop_console_in(
+    n: &N,
+    opts: &DropConsole,
+    table: &crate::syms::SymTable,
+    parents: &mut Vec<N>,
+    squeezed: &mut ast::IdBits,
+) -> N {
     let mut n = Rc::clone(n);
     let mut edited = false;
     match drop_console_call(&n, opts, table, parents, squeezed) {
@@ -1854,14 +2693,30 @@ fn drop_console_in(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, par
         r
     });
     parents.pop();
-    if changed || edited { out } else { n }
+    if changed || edited {
+        out
+    } else {
+        n
+    }
 }
 
 /// The `TreeTransformer` callback: `Ok` replaces the call, `Err` is the call edited in
 /// place (the transformer then descends into it).
-fn drop_console_call(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, parents: &[N], squeezed: &mut ast::IdBits) -> Option<Result<N, N>> {
+fn drop_console_call(
+    n: &N,
+    opts: &DropConsole,
+    table: &crate::syms::SymTable,
+    parents: &[N],
+    squeezed: &mut ast::IdBits,
+) -> Option<Result<N, N>> {
     // `self.TYPE !== "Call"`: not `new`.
-    let Data::Call { expr: exp, optional, is_new: false, .. } = &n.data else {
+    let Data::Call {
+        expr: exp,
+        optional,
+        is_new: false,
+        ..
+    } = &n.data
+    else {
         return None;
     };
     let (exp_obj, exp_prop) = match &exp.data {
@@ -1876,8 +2731,14 @@ fn drop_console_call(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, p
     loop {
         let (inner, prop) = match &name.data {
             Data::Dot { expr, prop, .. } => (expr, Some(prop.as_str())),
-            Data::Sub { expr, .. } | Data::Call { expr, .. } | Data::Chain { expr } | Data::Unary { expr, .. } | Data::Await { expr } => (expr, None),
-            Data::Yield { expr: Some(expr), .. } => (expr, None),
+            Data::Sub { expr, .. }
+            | Data::Call { expr, .. }
+            | Data::Chain { expr }
+            | Data::Unary { expr, .. }
+            | Data::Await { expr } => (expr, None),
+            Data::Yield {
+                expr: Some(expr), ..
+            } => (expr, None),
             _ => break,
         };
         property = prop;
@@ -1890,24 +2751,74 @@ fn drop_console_call(n: &N, opts: &DropConsole, table: &crate::syms::SymTable, p
         }
     }
     // `is_undeclared_ref(name) && name.name == "console"`.
-    let Data::Symbol { name: sym, kind: SymKind::Ref, .. } = &name.data else {
+    let Data::Symbol {
+        name: sym,
+        kind: SymKind::Ref,
+        ..
+    } = &name.data
+    else {
         return None;
     };
-    if sym != "console" || !table.def_of(name).is_some_and(|id| table.defs[id].undeclared) {
+    if sym != "console"
+        || !table
+            .def_of(name)
+            .is_some_and(|id| table.defs[id].undeclared)
+    {
         return None;
     }
-    if depth == 3 && !exp_prop.is_some_and(|p| p == "call" || p == "apply") && is_used_in_expression(n, parents) {
+    if depth == 3
+        && !exp_prop.is_some_and(|p| p == "call" || p == "apply")
+        && is_used_in_expression(n, parents)
+    {
         // `exp.expression = make_empty_function(self); self.args = []`.
-        let empty = atom(n, Data::Func { kind: FuncKind::Expr, name: None, args: Vec::new(), body: Vec::new(), async_: false, generator: false });
+        let empty = atom(
+            n,
+            Data::Func {
+                kind: FuncKind::Expr,
+                name: None,
+                args: Vec::new(),
+                body: Vec::new(),
+                async_: false,
+                generator: false,
+            },
+        );
         squeezed.insert(empty.id());
         let new_exp = match &exp.data {
-            Data::Dot { prop, optional, quote, private, .. } => {
-                edit(exp, Data::Dot { expr: empty, prop: prop.clone(), optional: *optional, quote: *quote, private: *private })
-            }
-            Data::Sub { prop, optional, .. } => edit(exp, Data::Sub { expr: empty, prop: Rc::clone(prop), optional: *optional }),
+            Data::Dot {
+                prop,
+                optional,
+                quote,
+                private,
+                ..
+            } => edit(
+                exp,
+                Data::Dot {
+                    expr: empty,
+                    prop: prop.clone(),
+                    optional: *optional,
+                    quote: *quote,
+                    private: *private,
+                },
+            ),
+            Data::Sub { prop, optional, .. } => edit(
+                exp,
+                Data::Sub {
+                    expr: empty,
+                    prop: Rc::clone(prop),
+                    optional: *optional,
+                },
+            ),
             _ => return None,
         };
-        return Some(Err(edit(n, Data::Call { expr: new_exp, args: Vec::new(), optional: *optional, is_new: false })));
+        return Some(Err(edit(
+            n,
+            Data::Call {
+                expr: new_exp,
+                args: Vec::new(),
+                optional: *optional,
+                is_new: false,
+            },
+        )));
     }
     Some(Ok(void0(n)))
 }
@@ -1923,14 +2834,20 @@ fn is_used_in_expression(n: &N, parents: &[N]) -> bool {
                     // Detect `(0, x.noThis)()`.
                     let grandparent = i.checked_sub(1).map(|g| &parents[g]);
                     let binding = match (grandparent, exprs.get(1)) {
-                        (Some(gp), Some(val)) => requires_sequence_to_maintain_binding(gp, parent, val),
+                        (Some(gp), Some(val)) => {
+                            requires_sequence_to_maintain_binding(gp, parent, val)
+                        }
                         _ => false,
                     };
                     return !(exprs.len() > 2 || exprs.len() == 1 || !binding);
                 }
             }
-            Data::Unary { op, prefix: true, .. } if op == "void" => return false,
-            Data::Unary { op, prefix: true, .. } if matches!(op.as_str(), "typeof" | "+" | "-" | "!" | "~") => {}
+            Data::Unary {
+                op, prefix: true, ..
+            } if op == "void" => return false,
+            Data::Unary {
+                op, prefix: true, ..
+            } if matches!(op.as_str(), "typeof" | "+" | "-" | "!" | "~") => {}
             Data::Simple { .. } | Data::Labeled { .. } => return false,
             _ if parent.is_scope() => return false,
             _ => return true,
@@ -1943,10 +2860,16 @@ fn is_used_in_expression(n: &N, parents: &[N]) -> bool {
 /// terser `common.js` `requires_sequence_to_maintain_binding`.
 fn requires_sequence_to_maintain_binding(parent: &N, orig: &N, val: &N) -> bool {
     match &parent.data {
-        Data::Unary { op, prefix: true, .. } if op == "delete" => true,
+        Data::Unary {
+            op, prefix: true, ..
+        } if op == "delete" => true,
         Data::Call { expr, .. } if Rc::ptr_eq(expr, orig) => match &val.data {
             Data::Chain { .. } | Data::Dot { .. } | Data::Sub { .. } => true,
-            Data::Symbol { name, kind: SymKind::Ref, .. } => name == "eval",
+            Data::Symbol {
+                name,
+                kind: SymKind::Ref,
+                ..
+            } => name == "eval",
             _ => false,
         },
         _ => false,

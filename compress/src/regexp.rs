@@ -67,7 +67,11 @@ impl Parser<'_> {
             self.pos += 1;
             alts.push(self.seq()?);
         }
-        Some(if alts.len() == 1 { alts.pop()? } else { Re::Alt(alts) })
+        Some(if alts.len() == 1 {
+            alts.pop()?
+        } else {
+            Re::Alt(alts)
+        })
     }
 
     fn seq(&mut self) -> Option<Re> {
@@ -129,7 +133,12 @@ impl Parser<'_> {
         self.pos += 1;
         let ch = char::from_u32(c as u32)?;
         let unit = |u: u16| Some(Re::Unit(u));
-        let class = |item: Item| Some(Re::Class { negated: false, items: vec![item] });
+        let class = |item: Item| {
+            Some(Re::Class {
+                negated: false,
+                items: vec![item],
+            })
+        };
         match ch {
             'd' => class(Item::Digit(true)),
             'D' => class(Item::Digit(false)),
@@ -204,7 +213,9 @@ impl Parser<'_> {
                 0x5d => break,
                 0x5c => match self.escape(true)? {
                     Re::Unit(u) => items.push(Item::Unit(u)),
-                    Re::Class { items: mut inner, .. } => items.append(&mut inner),
+                    Re::Class {
+                        items: mut inner, ..
+                    } => items.append(&mut inner),
                     _ => return None,
                 },
                 0x2d => return None,
@@ -240,8 +251,16 @@ impl Regex {
             return None;
         }
         let src: Vec<u16> = source.encode_utf16().collect();
-        let mut p = Parser { src: &src, pos: 0, groups: 0 };
-        let re = if source == "(?:)" { Re::Seq(Vec::new()) } else { p.alt()? };
+        let mut p = Parser {
+            src: &src,
+            pos: 0,
+            groups: 0,
+        };
+        let re = if source == "(?:)" {
+            Re::Seq(Vec::new())
+        } else {
+            p.alt()?
+        };
         if p.pos != src.len() {
             return None;
         }
@@ -269,16 +288,29 @@ impl Regex {
         }
     }
 
-    fn at(&self, re: &Re, input: &[u16], pos: usize, caps: &mut Vec<Option<(usize, usize)>>, k: &mut dyn FnMut(usize, &mut Vec<Option<(usize, usize)>>) -> bool) -> bool {
+    fn at(
+        &self,
+        re: &Re,
+        input: &[u16],
+        pos: usize,
+        caps: &mut Vec<Option<(usize, usize)>>,
+        k: &mut dyn FnMut(usize, &mut Vec<Option<(usize, usize)>>) -> bool,
+    ) -> bool {
         let line_end = |u: u16| matches!(u, 10 | 13 | 0x2028 | 0x2029);
         match re {
             Re::Unit(u) => pos < input.len() && self.eq(*u, input[pos]) && k(pos + 1, caps),
-            Re::Any => pos < input.len() && (self.dot_all || !line_end(input[pos])) && k(pos + 1, caps),
+            Re::Any => {
+                pos < input.len() && (self.dot_all || !line_end(input[pos])) && k(pos + 1, caps)
+            }
             Re::Class { negated, items } => {
-                pos < input.len() && items.iter().any(|i| self.item_matches(i, input[pos])) != *negated && k(pos + 1, caps)
+                pos < input.len()
+                    && items.iter().any(|i| self.item_matches(i, input[pos])) != *negated
+                    && k(pos + 1, caps)
             }
             Re::Start => (pos == 0 || (self.multiline && line_end(input[pos - 1]))) && k(pos, caps),
-            Re::End => (pos == input.len() || (self.multiline && line_end(input[pos]))) && k(pos, caps),
+            Re::End => {
+                (pos == input.len() || (self.multiline && line_end(input[pos]))) && k(pos, caps)
+            }
             Re::WordBoundary(yes) => {
                 let before = pos > 0 && is_word(input[pos - 1]);
                 let after = pos < input.len() && is_word(input[pos]);
@@ -310,17 +342,28 @@ impl Regex {
                     None => k(pos, caps),
                     Some((a, b)) => {
                         let len = b - a;
-                        pos + len <= input.len() && (0..len).all(|i| self.eq(input[a + i], input[pos + i])) && k(pos + len, caps)
+                        pos + len <= input.len()
+                            && (0..len).all(|i| self.eq(input[a + i], input[pos + i]))
+                            && k(pos + len, caps)
                     }
                 }
             }
         }
     }
 
-    fn seq(&self, items: &[Re], input: &[u16], pos: usize, caps: &mut Vec<Option<(usize, usize)>>, k: &mut dyn FnMut(usize, &mut Vec<Option<(usize, usize)>>) -> bool) -> bool {
+    fn seq(
+        &self,
+        items: &[Re],
+        input: &[u16],
+        pos: usize,
+        caps: &mut Vec<Option<(usize, usize)>>,
+        k: &mut dyn FnMut(usize, &mut Vec<Option<(usize, usize)>>) -> bool,
+    ) -> bool {
         match items.split_first() {
             None => k(pos, caps),
-            Some((first, rest)) => self.at(first, input, pos, caps, &mut |next, caps| self.seq(rest, input, next, caps, k)),
+            Some((first, rest)) => self.at(first, input, pos, caps, &mut |next, caps| {
+                self.seq(rest, input, next, caps, k)
+            }),
         }
     }
 
@@ -334,7 +377,11 @@ impl Regex {
             groups = caps.clone();
             true
         }) {
-            return Some(Match { start: pos, end: end?, groups });
+            return Some(Match {
+                start: pos,
+                end: end?,
+                groups,
+            });
         }
         None
     }
@@ -342,7 +389,11 @@ impl Regex {
     /// `RegExpBuiltinExec` from `from` (`lastIndex`). The outer `None` is "not ported".
     pub(crate) fn exec(&self, input: &[u16], from: usize) -> Option<Option<Match>> {
         if self.sticky {
-            return Some(if from <= input.len() { self.match_at(input, from) } else { None });
+            return Some(if from <= input.len() {
+                self.match_at(input, from)
+            } else {
+                None
+            });
         }
         for pos in from..=input.len() {
             if let Some(m) = self.match_at(input, pos) {
@@ -358,9 +409,13 @@ impl Regex {
         let mut last = 0;
         let mut at = 0;
         loop {
-            let Some(m) = self.exec(input, at)? else { break };
+            let Some(m) = self.exec(input, at)? else {
+                break;
+            };
             out.extend_from_slice(&input[last..m.start]);
-            out.extend(crate::natives::expand_replacement(rep, input, m.start, m.end, &m.groups)?);
+            out.extend(crate::natives::expand_replacement(
+                rep, input, m.start, m.end, &m.groups,
+            )?);
             last = m.end;
             if !self.global {
                 break;
@@ -378,7 +433,11 @@ impl Regex {
     pub(crate) fn split(&self, input: &[u16]) -> Option<Vec<Vec<u16>>> {
         let size = input.len();
         if size == 0 {
-            return Some(if self.match_at(input, 0).is_some() { Vec::new() } else { vec![Vec::new()] });
+            return Some(if self.match_at(input, 0).is_some() {
+                Vec::new()
+            } else {
+                vec![Vec::new()]
+            });
         }
         let mut out = Vec::new();
         let mut p = 0;
@@ -437,12 +496,19 @@ pub(crate) fn valid_pattern(source: &str, flags: &str) -> bool {
         let c = chars[i];
         match c {
             '\\' => {
-                let Some(&e) = chars.get(i + 1) else { return false };
+                let Some(&e) = chars.get(i + 1) else {
+                    return false;
+                };
                 if unicode {
-                    let hex = |from: usize, n: usize| chars.get(from..from + n).is_some_and(|d| d.iter().all(|c| c.is_ascii_hexdigit()));
+                    let hex = |from: usize, n: usize| {
+                        chars
+                            .get(from..from + n)
+                            .is_some_and(|d| d.iter().all(|c| c.is_ascii_hexdigit()))
+                    };
                     let ok = match e {
-                        'd' | 'D' | 'w' | 'W' | 's' | 'S' | 'n' | 'r' | 't' | 'v' | 'f' | '/' | '\\' | '^' | '$' | '.' | '(' | ')' | '[' | ']' | '|' | '*'
-                        | '+' | '?' | '{' | '}' => true,
+                        'd' | 'D' | 'w' | 'W' | 's' | 'S' | 'n' | 'r' | 't' | 'v' | 'f' | '/'
+                        | '\\' | '^' | '$' | '.' | '(' | ')' | '[' | ']' | '|' | '*' | '+'
+                        | '?' | '{' | '}' => true,
                         'b' | 'B' => true,
                         '0' => !chars.get(i + 2).is_some_and(|d| d.is_ascii_digit()),
                         '1'..='9' => {

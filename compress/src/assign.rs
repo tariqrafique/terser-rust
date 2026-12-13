@@ -4,7 +4,7 @@
 //! `throw` becomes the value, or the plain operator when the write is `+=`.
 //! `x = (a, x - 2)` lifts to `a, x -= 2`.
 
-use ast::{Data, DefKind, Key, N, Node, Seg, SymKind};
+use ast::{Data, DefKind, Key, Node, Seg, SymKind, N};
 use std::rc::Rc;
 
 use crate::eval::{self, has_side};
@@ -27,7 +27,13 @@ fn opt(n: &N, cx: &Cx, depth: u32, drop_exit_ok: bool) -> Option<N> {
     if depth > 24 {
         return None;
     }
-    let Data::Assign { op, left, right, logical } = &n.data else {
+    let Data::Assign {
+        op,
+        left,
+        right,
+        logical,
+    } = &n.data
+    else {
         return None;
     };
     if *logical {
@@ -49,7 +55,12 @@ fn opt(n: &N, cx: &Cx, depth: u32, drop_exit_ok: bool) -> Option<N> {
 }
 
 fn self_assign(left: &N, right: &N, cx: &Cx) -> bool {
-    let Data::Symbol { name, kind: SymKind::Ref, .. } = &left.data else {
+    let Data::Symbol {
+        name,
+        kind: SymKind::Ref,
+        ..
+    } = &left.data
+    else {
         return false;
     };
     if name == "arguments" {
@@ -59,7 +70,11 @@ fn self_assign(left: &N, right: &N, cx: &Cx) -> bool {
         return false;
     }
     match &right.data {
-        Data::Symbol { name: rname, kind: SymKind::Ref, .. } => rname == name,
+        Data::Symbol {
+            name: rname,
+            kind: SymKind::Ref,
+            ..
+        } => rname == name,
         _ => false,
     }
 }
@@ -70,10 +85,19 @@ fn drop_exit(n: &N, cx: &Cx) -> Option<N> {
     if !cx.opts.dead_code || cx.parents.is_empty() {
         return None;
     }
-    let Data::Assign { op, left, right, logical: false } = &n.data else {
+    let Data::Assign {
+        op,
+        left,
+        right,
+        logical: false,
+    } = &n.data
+    else {
         return None;
     };
-    let Data::Symbol { kind: SymKind::Ref, .. } = &left.data else {
+    let Data::Symbol {
+        kind: SymKind::Ref, ..
+    } = &left.data
+    else {
         return None;
     };
     let table = cx.syms.as_ref()?;
@@ -119,7 +143,9 @@ fn drop_exit(n: &N, cx: &Cx) -> Option<N> {
         // `parent instanceof AST_Binary && parent.right === node`: `AST_Assign` and
         // `AST_DefaultAssign` are binaries too.
         let cont = match &parent.data {
-            Data::Binary { right: edge, .. } | Data::Assign { right: edge, .. } | Data::DefaultAssign { right: edge, .. } => edge.id() == node.id(),
+            Data::Binary { right: edge, .. }
+            | Data::Assign { right: edge, .. }
+            | Data::DefaultAssign { right: edge, .. } => edge.id() == node.id(),
             Data::Seq { exprs } => exprs.last().is_some_and(|e| e.id() == node.id()),
             _ => false,
         };
@@ -135,7 +161,10 @@ fn is_exit(n: &N) -> bool {
 }
 
 fn find_lambda(cx: &Cx) -> Option<&N> {
-    cx.parents.iter().rev().find(|n| matches!(n.data, Data::Func { .. }))
+    cx.parents
+        .iter()
+        .rev()
+        .find(|n| matches!(n.data, Data::Func { .. }))
 }
 
 /// terser `in_try`: a `finally`, or a `catch` that can see this exit throw, keeps the write.
@@ -189,21 +218,39 @@ fn value_may_throw(n: &N, assign: &N, cx: &Cx) -> bool {
         | Data::RegExp { .. }
         | Data::Hole => false,
         Data::Func { .. } => false,
-        Data::Symbol { name, kind: SymKind::Ref, .. } => !cx.is_declared(n, name) && !PURE_GLOBALS.contains(&name.as_str()),
-        Data::Unary { op, expr, .. } if op == "typeof" && matches!(expr.data, Data::Symbol { .. }) => false,
+        Data::Symbol {
+            name,
+            kind: SymKind::Ref,
+            ..
+        } => !cx.is_declared(n, name) && !PURE_GLOBALS.contains(&name.as_str()),
+        Data::Unary { op, expr, .. }
+            if op == "typeof" && matches!(expr.data, Data::Symbol { .. }) =>
+        {
+            false
+        }
         Data::Unary { expr, .. } => value_may_throw(expr, assign, cx),
-        Data::Binary { left, right, .. } => value_may_throw(left, assign, cx) || value_may_throw(right, assign, cx),
+        Data::Binary { left, right, .. } => {
+            value_may_throw(left, assign, cx) || value_may_throw(right, assign, cx)
+        }
         Data::Seq { exprs } => exprs.iter().any(|e| value_may_throw(e, assign, cx)),
         Data::Cond { cond, cons, alt } => {
-            value_may_throw(cond, assign, cx) || value_may_throw(cons, assign, cx) || value_may_throw(alt, assign, cx)
+            value_may_throw(cond, assign, cx)
+                || value_may_throw(cons, assign, cx)
+                || value_may_throw(alt, assign, cx)
         }
         Data::Array { elements } => elements.iter().any(|e| value_may_throw(e, assign, cx)),
         Data::Object { props } => props.iter().any(|p| prop_may_throw(p, assign, cx)),
         Data::Dot { expr, optional, .. } => {
             (!*optional && access_may_throw(expr)) || value_may_throw(expr, assign, cx)
         }
-        Data::Sub { expr, prop, optional } => {
-            (!*optional && access_may_throw(expr)) || value_may_throw(expr, assign, cx) || value_may_throw(prop, assign, cx)
+        Data::Sub {
+            expr,
+            prop,
+            optional,
+        } => {
+            (!*optional && access_may_throw(expr))
+                || value_may_throw(expr, assign, cx)
+                || value_may_throw(prop, assign, cx)
         }
         Data::Chain { expr } => value_may_throw(expr, assign, cx),
         _ => true,
@@ -212,7 +259,9 @@ fn value_may_throw(n: &N, assign: &N, cx: &Cx) -> bool {
 
 fn prop_may_throw(n: &N, assign: &N, cx: &Cx) -> bool {
     match &n.data {
-        Data::Prop { key, value, .. } => key_may_throw(key, assign, cx) || value_may_throw(value, assign, cx),
+        Data::Prop { key, value, .. } => {
+            key_may_throw(key, assign, cx) || value_may_throw(value, assign, cx)
+        }
         Data::Spread { expr } => value_may_throw(expr, assign, cx),
         _ => true,
     }
@@ -243,7 +292,10 @@ fn access_may_throw(n: &N) -> bool {
 }
 
 fn assign_without_right(n: &N, cx: &Cx) -> bool {
-    let Data::Assign { op, left, logical, .. } = &n.data else {
+    let Data::Assign {
+        op, left, logical, ..
+    } = &n.data
+    else {
         return true;
     };
     if !*logical && op == "=" && is_ref(left) && cx.lookup("use strict").is_none() {
@@ -253,7 +305,13 @@ fn assign_without_right(n: &N, cx: &Cx) -> bool {
 }
 
 fn is_ref(n: &N) -> bool {
-    matches!(n.data, Data::Symbol { kind: SymKind::Ref, .. })
+    matches!(
+        n.data,
+        Data::Symbol {
+            kind: SymKind::Ref,
+            ..
+        }
+    )
 }
 
 /// `let` / `const` directly in the function body. A `for` / `switch` / block is a different scope.
@@ -266,7 +324,9 @@ fn declared_on_lambda(func: &N, id: usize, table: &syms::SymTable) -> bool {
 
 fn decl_here(n: &N, id: usize, table: &syms::SymTable, depth: u32) -> bool {
     match &n.data {
-        Data::Defs { kind, defs, .. } if depth == 0 && matches!(kind, DefKind::Let | DefKind::Const) => {
+        Data::Defs { kind, defs, .. }
+            if depth == 0 && matches!(kind, DefKind::Let | DefKind::Const) =>
+        {
             defs.iter().any(|def| {
                 let Data::VarDef { name, .. } = &def.data else {
                     return false;
@@ -274,25 +334,41 @@ fn decl_here(n: &N, id: usize, table: &syms::SymTable, depth: u32) -> bool {
                 table.def_of(name) == Some(id)
             })
         }
-        Data::Block { body } | Data::StaticBlock { body } => body.iter().any(|s| decl_here(s, id, table, depth + 1)),
+        Data::Block { body } | Data::StaticBlock { body } => {
+            body.iter().any(|s| decl_here(s, id, table, depth + 1))
+        }
         Data::For { init, body, .. } => {
-            init.as_ref().is_some_and(|i| decl_here(i, id, table, depth + 1)) || decl_here(body, id, table, depth + 1)
+            init.as_ref()
+                .is_some_and(|i| decl_here(i, id, table, depth + 1))
+                || decl_here(body, id, table, depth + 1)
         }
         Data::ForIn { init, body, .. } | Data::ForOf { init, body, .. } => {
             decl_here(init, id, table, depth + 1) || decl_here(body, id, table, depth + 1)
         }
-        Data::While { body, .. } | Data::Do { body, .. } | Data::Labeled { body, .. } | Data::With { body, .. } => {
-            decl_here(body, id, table, depth + 1)
-        }
+        Data::While { body, .. }
+        | Data::Do { body, .. }
+        | Data::Labeled { body, .. }
+        | Data::With { body, .. } => decl_here(body, id, table, depth + 1),
         Data::If { body, alt, .. } => {
-            decl_here(body, id, table, depth) || alt.as_ref().is_some_and(|a| decl_here(a, id, table, depth))
+            decl_here(body, id, table, depth)
+                || alt.as_ref().is_some_and(|a| decl_here(a, id, table, depth))
         }
         Data::Switch { body, .. } => body.iter().any(|s| decl_here(s, id, table, depth + 1)),
-        Data::Case { body, .. } | Data::Default { body } => body.iter().any(|s| decl_here(s, id, table, depth + 1)),
-        Data::Try { body, catch, finally } => {
+        Data::Case { body, .. } | Data::Default { body } => {
+            body.iter().any(|s| decl_here(s, id, table, depth + 1))
+        }
+        Data::Try {
+            body,
+            catch,
+            finally,
+        } => {
             decl_here(body, id, table, depth + 1)
-                || catch.as_ref().is_some_and(|c| decl_here(c, id, table, depth + 1))
-                || finally.as_ref().is_some_and(|f| decl_here(f, id, table, depth + 1))
+                || catch
+                    .as_ref()
+                    .is_some_and(|c| decl_here(c, id, table, depth + 1))
+                || finally
+                    .as_ref()
+                    .is_some_and(|f| decl_here(f, id, table, depth + 1))
         }
         Data::Catch { body, .. } | Data::Finally { body } => decl_here(body, id, table, depth + 1),
         _ => false,
@@ -309,7 +385,9 @@ fn is_reachable(scope: &N, id: usize, table: &syms::SymTable) -> bool {
                 _ => false,
             });
             let deferred = match &node.data {
-                Data::Func { async_, generator, .. } => *async_ || *generator,
+                Data::Func {
+                    async_, generator, ..
+                } => *async_ || *generator,
                 _ => false,
             };
             if iife && !deferred {
@@ -327,7 +405,10 @@ fn is_nested_scope(n: &N) -> bool {
 }
 
 fn contains_ref(n: &N, id: usize, table: &syms::SymTable) -> bool {
-    if let Data::Symbol { kind: SymKind::Ref, .. } = &n.data {
+    if let Data::Symbol {
+        kind: SymKind::Ref, ..
+    } = &n.data
+    {
         if table.def_of(n) == Some(id) {
             return true;
         }
@@ -351,7 +432,13 @@ fn lift(n: &N, cx: &Cx, depth: u32) -> Option<N> {
     if cx.opts.sequences_limit <= 0 {
         return None;
     }
-    let Data::Assign { op, left, right, logical } = &n.data else {
+    let Data::Assign {
+        op,
+        left,
+        right,
+        logical,
+    } = &n.data
+    else {
         return None;
     };
     if let Data::Seq { exprs } = &left.data {
@@ -390,7 +477,12 @@ fn lift(n: &N, cx: &Cx, depth: u32) -> Option<N> {
             return Some(eval::tighten_seq(n, parts, cx));
         }
         let mut parts = exprs[..i].to_vec();
-        let rest = eval::atom(n, Data::Seq { exprs: exprs[i..].to_vec() });
+        let rest = eval::atom(
+            n,
+            Data::Seq {
+                exprs: exprs[i..].to_vec(),
+            },
+        );
         let inner = assign_node(n, op, Rc::clone(left), rest, *logical);
         let inner = opt(&inner, cx, depth + 1, false).unwrap_or(inner);
         parts.push(inner);
@@ -401,36 +493,78 @@ fn lift(n: &N, cx: &Cx, depth: u32) -> Option<N> {
 
 /// `x = x - 2` → `x -= 2`, and `x = 2 * x` → `x *= 2`.
 fn compound(n: &N, cx: &Cx) -> Option<N> {
-    let Data::Assign { op, left, right, logical: false } = &n.data else {
+    let Data::Assign {
+        op,
+        left,
+        right,
+        logical: false,
+    } = &n.data
+    else {
         return None;
     };
     if op != "=" {
         return None;
     }
-    let Data::Symbol { name, kind: SymKind::Ref, .. } = &left.data else {
+    let Data::Symbol {
+        name,
+        kind: SymKind::Ref,
+        ..
+    } = &left.data
+    else {
         return None;
     };
-    let Data::Binary { op: bop, left: bl, right: br } = &right.data else {
+    let Data::Binary {
+        op: bop,
+        left: bl,
+        right: br,
+    } = &right.data
+    else {
         return None;
     };
-    if let Data::Symbol { name: rname, kind: SymKind::Ref, .. } = &bl.data {
+    if let Data::Symbol {
+        name: rname,
+        kind: SymKind::Ref,
+        ..
+    } = &bl.data
+    {
         if rname == name && assign_ops(bop) {
             let next = format!("{bop}=");
             // keep: `self.operator = ..; self.right = ..` (index.js 3082-3092).
-            return Some(n.rebuild(Data::Assign { op: next, left: Rc::clone(left), right: Rc::clone(br), logical: false }));
+            return Some(n.rebuild(Data::Assign {
+                op: next,
+                left: Rc::clone(left),
+                right: Rc::clone(br),
+                logical: false,
+            }));
         }
     }
-    if let Data::Symbol { name: rname, kind: SymKind::Ref, .. } = &br.data {
-        if rname == name && assign_ops_commutative(bop) && !crate::conditional::has_side_effects(bl, cx) {
+    if let Data::Symbol {
+        name: rname,
+        kind: SymKind::Ref,
+        ..
+    } = &br.data
+    {
+        if rname == name
+            && assign_ops_commutative(bop)
+            && !crate::conditional::has_side_effects(bl, cx)
+        {
             let next = format!("{bop}=");
-            return Some(n.rebuild(Data::Assign { op: next, left: Rc::clone(left), right: Rc::clone(bl), logical: false }));
+            return Some(n.rebuild(Data::Assign {
+                op: next,
+                left: Rc::clone(left),
+                right: Rc::clone(bl),
+                logical: false,
+            }));
         }
     }
     None
 }
 
 fn assign_ops(op: &str) -> bool {
-    matches!(op, "+" | "-" | "/" | "*" | "%" | ">>" | "<<" | ">>>" | "|" | "^" | "&")
+    matches!(
+        op,
+        "+" | "-" | "/" | "*" | "%" | ">>" | "<<" | ">>>" | "|" | "^" | "&"
+    )
 }
 
 fn assign_ops_commutative(op: &str) -> bool {
@@ -438,5 +572,13 @@ fn assign_ops_commutative(op: &str) -> bool {
 }
 
 fn assign_node(span: &N, op: &str, left: N, right: N, logical: bool) -> N {
-    Node::make(span, Data::Assign { op: op.into(), left, right, logical })
+    Node::make(
+        span,
+        Data::Assign {
+            op: op.into(),
+            left,
+            right,
+            logical,
+        },
+    )
 }

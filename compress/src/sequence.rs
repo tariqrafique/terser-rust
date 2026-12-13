@@ -46,7 +46,11 @@ pub(crate) fn optimize(n: &N, cx: &Cx) -> Option<N> {
         return None;
     }
     let out = trim(n, exprs.iter().cloned().collect(), cx, true);
-    if Rc::ptr_eq(&out, n) { None } else { Some(out) }
+    if Rc::ptr_eq(&out, n) {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 /// terser `lib/compress/common.js` `make_sequence` followed by
@@ -102,7 +106,12 @@ pub(crate) fn lift_binary(n: &N, cx: &Cx) -> Option<N> {
             return Some(make_and_optimize(n, parts, cx));
         }
         let mut parts = exprs[..i].to_vec();
-        let rest = eval::atom(n, Data::Seq { exprs: exprs[i..].to_vec() });
+        let rest = eval::atom(
+            n,
+            Data::Seq {
+                exprs: exprs[i..].to_vec(),
+            },
+        );
         parts.push(eval::binary(n, op, Rc::clone(left), rest));
         return Some(make_and_optimize(n, parts, cx));
     }
@@ -159,7 +168,8 @@ fn trim(span: &N, exprs: Vec<N>, cx: &Cx, preserve: bool) -> N {
         kept.push(wrapped);
     }
     if let Some(original) = original {
-        if kept.len() == original.len() && kept.iter().zip(&original).all(|(a, b)| Rc::ptr_eq(a, b)) {
+        if kept.len() == original.len() && kept.iter().zip(&original).all(|(a, b)| Rc::ptr_eq(a, b))
+        {
             return Rc::clone(span);
         }
     }
@@ -199,8 +209,16 @@ fn is_undefined(n: &N, cx: &Cx) -> bool {
         return true;
     }
     match &n.data {
-        Data::Unary { op, expr, prefix: true } if op == "void" && !unary::may_side_effect(expr, cx) => true,
-        Data::Symbol { name, kind: ast::SymKind::Ref, .. } if name == "undefined" && !cx.declared_ref(n, name) => true,
+        Data::Unary {
+            op,
+            expr,
+            prefix: true,
+        } if op == "void" && !unary::may_side_effect(expr, cx) => true,
+        Data::Symbol {
+            name,
+            kind: ast::SymKind::Ref,
+            ..
+        } if name == "undefined" && !cx.declared_ref(n, name) => true,
         _ => false,
     }
 }

@@ -9,9 +9,9 @@
 //! serde_json keeps object keys sorted, so an object value's properties come out in key
 //! order, not insertion order (every test case lists them sorted).
 
-use ast::{Data, Key, N, Node, SymKind};
-use serde_json::{Map, Value};
 use ast::fx::FxHashMap as HashMap;
+use ast::{Data, Key, Node, SymKind, N};
+use serde_json::{Map, Value};
 use std::rc::Rc;
 
 use crate::syms::SymTable;
@@ -25,7 +25,10 @@ enum Define {
 /// { expression: true })` for every `@` key. A value that does not parse is left out
 /// (terser throws).
 fn defines_of(obj: &Map<String, Value>) -> HashMap<String, Define> {
-    let mut defines: HashMap<String, Define> = obj.iter().map(|(k, v)| (k.clone(), Define::Json(v.clone()))).collect();
+    let mut defines: HashMap<String, Define> = obj
+        .iter()
+        .map(|(k, v)| (k.clone(), Define::Json(v.clone())))
+        .collect();
     for (key, value) in obj {
         let Some(name) = key.strip_prefix('@') else {
             continue;
@@ -58,7 +61,12 @@ pub(crate) fn resolve_defines(root: &N, global_defs: Option<&Value>, strict: boo
     transform(root, &defines, &table, &mut parents)
 }
 
-fn transform(n: &N, defines: &HashMap<String, Define>, table: &SymTable, parents: &mut Vec<N>) -> N {
+fn transform(
+    n: &N,
+    defines: &HashMap<String, Define>,
+    table: &SymTable,
+    parents: &mut Vec<N>,
+) -> N {
     if let Some(def) = find_defs(n, "", defines, table) {
         // Climb the property accesses this node is the object of; an assigned path stays.
         let mut child = Rc::clone(n);
@@ -87,7 +95,11 @@ fn transform(n: &N, defines: &HashMap<String, Define>, table: &SymTable, parents
         r
     });
     parents.pop();
-    if changed { out } else { Rc::clone(n) }
+    if changed {
+        out
+    } else {
+        Rc::clone(n)
+    }
 }
 
 /// terser `inference.js` `is_lhs`.
@@ -101,19 +113,34 @@ fn is_lhs(node: &N, parent: &N) -> bool {
 }
 
 /// terser `_find_defs`.
-fn find_defs(n: &N, suffix: &str, defines: &HashMap<String, Define>, table: &SymTable) -> Option<N> {
+fn find_defs(
+    n: &N,
+    suffix: &str,
+    defines: &HashMap<String, Define>,
+    table: &SymTable,
+) -> Option<N> {
     match &n.data {
         Data::Chain { expr } => find_defs(expr, suffix, defines, table),
-        Data::Dot { expr, prop, .. } => find_defs(expr, &format!(".{prop}{suffix}"), defines, table),
-        Data::Symbol { name, kind: SymKind::Ref, .. } => {
+        Data::Dot { expr, prop, .. } => {
+            find_defs(expr, &format!(".{prop}{suffix}"), defines, table)
+        }
+        Data::Symbol {
+            name,
+            kind: SymKind::Ref,
+            ..
+        } => {
             // `if (!this.global()) return;`
             let global = table.def_of(n).is_none_or(|id| table.defs[id].global);
             if !global {
                 return None;
             }
-            defines.get(&format!("{name}{suffix}")).map(|d| to_node(d, n))
+            defines
+                .get(&format!("{name}{suffix}"))
+                .map(|d| to_node(d, n))
         }
-        Data::ImportMeta => defines.get(&format!("import.meta{suffix}")).map(|d| to_node(d, n)),
+        Data::ImportMeta => defines
+            .get(&format!("import.meta{suffix}"))
+            .map(|d| to_node(d, n)),
         _ => None,
     }
 }
@@ -129,7 +156,12 @@ fn to_node(def: &Define, orig: &N) -> N {
 
 fn json_node(value: &Value, orig: &N) -> N {
     match value {
-        Value::Array(items) => Node::make(orig, Data::Array { elements: items.iter().map(|v| json_node(v, orig)).collect() }),
+        Value::Array(items) => Node::make(
+            orig,
+            Data::Array {
+                elements: items.iter().map(|v| json_node(v, orig)).collect(),
+            },
+        ),
         Value::Object(obj) => Node::make(
             orig,
             Data::Object {
@@ -140,7 +172,10 @@ fn json_node(value: &Value, orig: &N) -> N {
                             orig,
                             Data::Prop {
                                 method: None,
-                                key: Key::Static { name: key.clone(), quote: None },
+                                key: Key::Static {
+                                    name: key.clone(),
+                                    quote: None,
+                                },
                                 value: json_node(v, orig),
                                 static_: false,
                                 private: false,
@@ -154,16 +189,46 @@ fn json_node(value: &Value, orig: &N) -> N {
         ),
         // `make_node_from_constant`.
         Value::String(s) => {
-            let quote = if s.contains('"') && !s.contains('\'') { '\'' } else { '"' };
-            Node::make(orig, Data::String { value: s.clone(), quote, units: None })
+            let quote = if s.contains('"') && !s.contains('\'') {
+                '\''
+            } else {
+                '"'
+            };
+            Node::make(
+                orig,
+                Data::String {
+                    value: s.clone(),
+                    quote,
+                    units: None,
+                },
+            )
         }
         Value::Number(num) => {
             let v = num.as_f64().unwrap_or(0.0);
             if 1.0 / v < 0.0 {
-                let inner = Node::make(orig, Data::Number { value: -v, raw: String::new() });
-                Node::make(orig, Data::Unary { op: "-".into(), expr: inner, prefix: true })
+                let inner = Node::make(
+                    orig,
+                    Data::Number {
+                        value: -v,
+                        raw: String::new(),
+                    },
+                );
+                Node::make(
+                    orig,
+                    Data::Unary {
+                        op: "-".into(),
+                        expr: inner,
+                        prefix: true,
+                    },
+                )
             } else {
-                Node::make(orig, Data::Number { value: v, raw: String::new() })
+                Node::make(
+                    orig,
+                    Data::Number {
+                        value: v,
+                        raw: String::new(),
+                    },
+                )
             }
         }
         Value::Bool(true) => Node::make(orig, Data::True),

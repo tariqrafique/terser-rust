@@ -10,3 +10,4 @@ description = "Scope analysis and name mangling"
 ast = { path = "../ast" }
 codegen = { path = "../codegen" }
 regex = "1"
+regress = "0.12"

@@ -4,8 +4,8 @@
 //! Operators: `!`, `typeof`, `void`, `delete`, `+`, `-`, `~`.
 //! Helpers: `inference.js` `negate` / `bitwise_negate`, `drop-side-effect-free.js`.
 
-use ast::{Data, FuncKind, Key, N, Seg, SymKind};
 use ast::fx::FxHashSet as HashSet;
+use ast::{Data, FuncKind, Key, Seg, SymKind, N};
 use std::rc::Rc;
 
 use crate::eval::{self, atom, binary, is_iife_call, is_number, num, to_int32, unary, void0};
@@ -27,7 +27,12 @@ fn optimize_inner(n: &N, cx: &Cx, active: &mut HashSet<usize>) -> N {
 }
 
 fn optimize_body(n: &N, cx: &Cx, active: &mut HashSet<usize>) -> N {
-    let Data::Unary { op, expr, prefix: true } = &n.data else {
+    let Data::Unary {
+        op,
+        expr,
+        prefix: true,
+    } = &n.data
+    else {
         return Rc::clone(n);
     };
     if !is_target(op) {
@@ -62,7 +67,12 @@ fn optimize_body(n: &N, cx: &Cx, active: &mut HashSet<usize>) -> N {
     if in_boolean_context(cx) {
         match op.as_str() {
             "!" => {
-                if let Data::Unary { op: inner, expr: value, prefix: true } = &expr.data {
+                if let Data::Unary {
+                    op: inner,
+                    expr: value,
+                    prefix: true,
+                } = &expr.data
+                {
                     if inner == "!" {
                         return Rc::clone(value);
                     }
@@ -79,7 +89,13 @@ fn optimize_body(n: &N, cx: &Cx, active: &mut HashSet<usize>) -> N {
                 }
             }
             "typeof" => {
-                if matches!(expr.data, Data::Symbol { kind: SymKind::Ref, .. }) {
+                if matches!(
+                    expr.data,
+                    Data::Symbol {
+                        kind: SymKind::Ref,
+                        ..
+                    }
+                ) {
                     return optimize_bool(true, n, cx);
                 }
                 let seq = sequence_node(n, vec![Rc::clone(expr), atom(n, Data::True)]);
@@ -92,25 +108,45 @@ fn optimize_body(n: &N, cx: &Cx, active: &mut HashSet<usize>) -> N {
     let mut operand = Rc::clone(expr);
     // `e = e.transform(compressor)`: an `AST_Infinity` not yet optimized becomes `1/0`; an
     // optimized one (an inlined constant) is returned as it is.
-    if op == "-" && matches!(operand.data, Data::Infinity) && !cx.is_squeezed(&operand) && !cx.is_optimized(&operand) {
+    if op == "-"
+        && matches!(operand.data, Data::Infinity)
+        && !cx.is_squeezed(&operand)
+        && !cx.is_optimized(&operand)
+    {
         operand = eval::infinity(expr, false);
     }
 
-    if let Data::Binary { op: bop, left, right } = &operand.data {
+    if let Data::Binary {
+        op: bop,
+        left,
+        right,
+    } = &operand.data
+    {
         if matches!(op.as_str(), "+" | "-") && matches!(bop.as_str(), "*" | "/" | "%") {
             return binary(n, bop, unary(left, op, Rc::clone(left)), Rc::clone(right));
         }
     }
 
     if cx.opts.evaluate && op == "~" {
-        if let Data::Unary { op: inner, expr: inner_expr, prefix: true } = &expr.data {
+        if let Data::Unary {
+            op: inner,
+            expr: inner_expr,
+            prefix: true,
+        } = &expr.data
+        {
             if inner == "~" && (in_32_bit_context(cx) || is_32_bit_integer(inner_expr, cx)) {
                 return Rc::clone(inner_expr);
             }
         }
-        if let Data::Binary { op: bop, left, right } = &expr.data {
+        if let Data::Binary {
+            op: bop,
+            left,
+            right,
+        } = &expr.data
+        {
             if bop == "^" {
-                let (left, right) = if matches!(&left.data, Data::Unary { op, prefix: true, .. } if op == "~") {
+                let (left, right) = if matches!(&left.data, Data::Unary { op, prefix: true, .. } if op == "~")
+                {
                     (bitwise_negate(left, true, cx), Rc::clone(right))
                 } else {
                     (Rc::clone(left), bitwise_negate(right, true, cx))
@@ -133,7 +169,13 @@ fn is_target(op: &str) -> bool {
 fn delete_keeps(e: &N) -> bool {
     matches!(
         e.data,
-        Data::Symbol { kind: SymKind::Ref, .. } | Data::Dot { .. } | Data::Sub { .. } | Data::Chain { .. } | Data::Infinity
+        Data::Symbol {
+            kind: SymKind::Ref,
+            ..
+        } | Data::Dot { .. }
+            | Data::Sub { .. }
+            | Data::Chain { .. }
+            | Data::Infinity
     )
 }
 
@@ -218,7 +260,9 @@ fn optimize_produced(n: N, cx: &Cx, active: &mut HashSet<usize>) -> N {
     match &n.data {
         Data::True => optimize_bool(true, &n, cx),
         Data::False => optimize_bool(false, &n, cx),
-        Data::Unary { op, prefix: true, .. } if is_target(op) => optimize_inner(&n, cx, active),
+        Data::Unary {
+            op, prefix: true, ..
+        } if is_target(op) => optimize_inner(&n, cx, active),
         Data::Seq { .. } => optimize_sequence(&n, cx, active),
         _ => n,
     }
@@ -251,10 +295,18 @@ fn maintain_this_binding(val: N, cx: &Cx) -> N {
         return val;
     };
     let bind = match &parent.data {
-        Data::Unary { op, prefix: true, .. } if op == "delete" => true,
-        Data::Call { expr, is_new: false, .. } if Rc::ptr_eq(expr, orig) => {
-            matches!(val.data, Data::Chain { .. } | Data::Dot { .. } | Data::Sub { .. })
-                || matches!(&val.data, Data::Symbol { name, kind: SymKind::Ref, .. } if name == "eval")
+        Data::Unary {
+            op, prefix: true, ..
+        } if op == "delete" => true,
+        Data::Call {
+            expr,
+            is_new: false,
+            ..
+        } if Rc::ptr_eq(expr, orig) => {
+            matches!(
+                val.data,
+                Data::Chain { .. } | Data::Dot { .. } | Data::Sub { .. }
+            ) || matches!(&val.data, Data::Symbol { name, kind: SymKind::Ref, .. } if name == "eval")
         }
         _ => false,
     };
@@ -272,8 +324,16 @@ fn is_undefined(n: &N, cx: &Cx) -> bool {
         return true;
     }
     match &n.data {
-        Data::Unary { op, expr, prefix: true } if op == "void" && !may_side_effect(expr, cx) => true,
-        Data::Symbol { name, kind: SymKind::Ref, .. } if name == "undefined" && !cx.declared_ref(n, name) => true,
+        Data::Unary {
+            op,
+            expr,
+            prefix: true,
+        } if op == "void" && !may_side_effect(expr, cx) => true,
+        Data::Symbol {
+            name,
+            kind: SymKind::Ref,
+            ..
+        } if name == "undefined" && !cx.declared_ref(n, name) => true,
         _ => false,
     }
 }
@@ -302,9 +362,15 @@ fn bool_stop(p: &N, self_n: &N) -> bool {
         Data::Simple { .. } => true,
         Data::Cond { cond, .. } if cond.id() == self_n.id() => true,
         Data::Do { cond, .. } | Data::While { cond, .. } if cond.id() == self_n.id() => true,
-        Data::For { cond: Some(cond), .. } if cond.id() == self_n.id() => true,
+        Data::For {
+            cond: Some(cond), ..
+        } if cond.id() == self_n.id() => true,
         Data::If { cond, .. } if cond.id() == self_n.id() => true,
-        Data::Unary { op, expr, prefix: true } if op == "!" && expr.id() == self_n.id() => true,
+        Data::Unary {
+            op,
+            expr,
+            prefix: true,
+        } if op == "!" && expr.id() == self_n.id() => true,
         _ => false,
     }
 }
@@ -334,17 +400,28 @@ pub(crate) fn in_32_bit_context_of(cx: &Cx, other_number: bool) -> bool {
         if let Data::Binary { op, left, right } = &p.data {
             if bitwise_binop(op) {
                 if other_number {
-                    let other = if left.id() == self_n.id() { right } else { left };
+                    let other = if left.id() == self_n.id() {
+                        right
+                    } else {
+                        left
+                    };
                     return is_number(other);
                 }
                 return true;
             }
         }
-        if let Data::Unary { op, prefix: true, .. } = &p.data {
+        if let Data::Unary {
+            op, prefix: true, ..
+        } = &p.data
+        {
             return op == "~";
         }
         let propagate = match &p.data {
-            Data::Binary { op, right, .. } if matches!(op.as_str(), "&&" | "||" | "??") && right.id() == self_n.id() => true,
+            Data::Binary { op, right, .. }
+                if matches!(op.as_str(), "&&" | "||" | "??") && right.id() == self_n.id() =>
+            {
+                true
+            }
             Data::Cond { cond, .. } if cond.id() != self_n.id() => true,
             Data::Seq { exprs } => exprs.last().is_some_and(|e| e.id() == self_n.id()),
             _ => false,
@@ -365,9 +442,19 @@ fn bitwise_binop(op: &str) -> bool {
 pub(crate) fn is_32_bit_integer(n: &N, cx: &Cx) -> bool {
     match &n.data {
         Data::Number { value, .. } => value.is_finite() && *value == (to_int32(*value) as f64),
-        Data::Unary { op, expr, prefix: true } if op == "~" => is_number(expr),
-        Data::Unary { op, expr, prefix: true } if op == "+" => is_32_bit_integer(expr, cx),
-        Data::Binary { op, left, right } if bitwise_binop(op) => is_number(left) || is_number(right),
+        Data::Unary {
+            op,
+            expr,
+            prefix: true,
+        } if op == "~" => is_number(expr),
+        Data::Unary {
+            op,
+            expr,
+            prefix: true,
+        } if op == "+" => is_32_bit_integer(expr, cx),
+        Data::Binary { op, left, right } if bitwise_binop(op) => {
+            is_number(left) || is_number(right)
+        }
         _ => false,
     }
 }
@@ -382,7 +469,12 @@ pub(crate) fn bitwise_negate(node: &N, force_32: bool, cx: &Cx) -> N {
         }
         return num(node, neg as f64);
     }
-    if let Data::Unary { op, expr, prefix: true } = &node.data {
+    if let Data::Unary {
+        op,
+        expr,
+        prefix: true,
+    } = &node.data
+    {
         if op == "~" && (force_32 || is_32_bit_integer(expr, cx)) {
             return Rc::clone(expr);
         }
@@ -401,7 +493,11 @@ pub(crate) fn best_of(cx: &Cx, a: &N, b: &N) -> N {
 /// terser `inference.js` `negate`.
 pub(crate) fn negate(n: &N, cx: &Cx, first: bool) -> N {
     match &n.data {
-        Data::Unary { op, expr, prefix: true } if op == "!" => Rc::clone(expr),
+        Data::Unary {
+            op,
+            expr,
+            prefix: true,
+        } if op == "!" => Rc::clone(expr),
         Data::Seq { exprs } if !exprs.is_empty() => {
             let mut xs = exprs.clone();
             let last = xs.pop().unwrap();
@@ -409,11 +505,14 @@ pub(crate) fn negate(n: &N, cx: &Cx, first: bool) -> N {
             sequence_node(n, xs)
         }
         Data::Cond { cond, cons, alt } => {
-            let alt_node = atom(n, Data::Cond {
-                cond: Rc::clone(cond),
-                cons: negate(cons, cx, false),
-                alt: negate(alt, cx, false),
-            });
+            let alt_node = atom(
+                n,
+                Data::Cond {
+                    cond: Rc::clone(cond),
+                    cons: negate(cons, cx, false),
+                    alt: negate(alt, cx, false),
+                },
+            );
             best_negation(n, alt_node, first)
         }
         Data::Binary { op, left, right } => negate_binary(n, op, left, right, cx, first),
@@ -444,7 +543,12 @@ fn negate_binary(n: &N, op: &str, left: &N, right: &N, cx: &Cx, first: bool) -> 
         _ => return unary(n, "!", Rc::clone(n)),
     };
     if op == "&&" || op == "||" {
-        let node = binary(n, flipped, negate(left, cx, first), negate(right, cx, false));
+        let node = binary(
+            n,
+            flipped,
+            negate(left, cx, first),
+            negate(right, cx, false),
+        );
         return best_negation(n, node, first);
     }
     binary(n, flipped, Rc::clone(left), Rc::clone(right))
@@ -453,13 +557,25 @@ fn negate_binary(n: &N, op: &str, left: &N, right: &N, cx: &Cx, first: bool) -> 
 /// terser `inference.js` `negate` `best`: only `alt` is wrapped in a statement when first.
 fn best_negation(orig: &N, alt: N, first: bool) -> N {
     let negated = unary(orig, "!", Rc::clone(orig));
-    let alt_size = if first { crate::size::statement_size(&alt) } else { crate::size::size(&alt) };
-    if crate::size::size(&negated) > alt_size { alt } else { negated }
+    let alt_size = if first {
+        crate::size::statement_size(&alt)
+    } else {
+        crate::size::size(&alt)
+    };
+    if crate::size::size(&negated) > alt_size {
+        alt
+    } else {
+        negated
+    }
 }
 
 fn parent_of_self(cx: &Cx) -> Option<&N> {
     let len = cx.parents.len();
-    if len < 2 { None } else { Some(&cx.parents[len - 2]) }
+    if len < 2 {
+        None
+    } else {
+        Some(&cx.parents[len - 2])
+    }
 }
 
 fn sequence_node(span: &N, exprs: Vec<N>) -> N {
@@ -499,22 +615,34 @@ pub(crate) fn may_side_effect(n: &N, cx: &Cx) -> bool {
         | Data::This
         | Data::RegExp { .. }
         | Data::Hole => false,
-        Data::Func { kind: FuncKind::Expr | FuncKind::Arrow, .. } => false,
-        Data::Unary { op, expr, .. } => matches!(op.as_str(), "delete" | "++" | "--") || may_side_effect(expr, cx),
+        Data::Func {
+            kind: FuncKind::Expr | FuncKind::Arrow,
+            ..
+        } => false,
+        Data::Unary { op, expr, .. } => {
+            matches!(op.as_str(), "delete" | "++" | "--") || may_side_effect(expr, cx)
+        }
         Data::Binary { left, right, .. } => may_side_effect(left, cx) || may_side_effect(right, cx),
-        Data::Seq { exprs } | Data::Array { elements: exprs } => exprs.iter().any(|e| may_side_effect(e, cx)),
-        Data::Cond { cond, cons, alt } => may_side_effect(cond, cx) || may_side_effect(cons, cx) || may_side_effect(alt, cx),
+        Data::Seq { exprs } | Data::Array { elements: exprs } => {
+            exprs.iter().any(|e| may_side_effect(e, cx))
+        }
+        Data::Cond { cond, cons, alt } => {
+            may_side_effect(cond, cx) || may_side_effect(cons, cx) || may_side_effect(alt, cx)
+        }
         Data::Symbol { .. } => !symbol_read_is_pure(n, cx),
         Data::Object { props } => props.iter().any(|p| prop_may_effect(p, cx)),
         // `AST_Class`: the heritage and the properties.
         Data::Class { extends, props, .. } => {
-            extends.as_ref().is_some_and(|e| may_side_effect(e, cx)) || props.iter().any(|p| prop_may_effect(p, cx))
+            extends.as_ref().is_some_and(|e| may_side_effect(e, cx))
+                || props.iter().any(|p| prop_may_effect(p, cx))
         }
         Data::Spread { expr } | Data::Chain { expr } => may_side_effect(expr, cx),
         // `AST_Call`: a pure callee (annotation, `pure_funcs`, or by `unsafe` /
         // `pure_new`) or a pure native method leaves the arguments.
         Data::Call { expr, args, .. }
-            if crate::call::is_callee_pure(n) || crate::natives::callee_pure_by_options(n, cx) || (crate::natives::is_call_pure(expr, cx) && !may_side_effect(expr, cx)) =>
+            if crate::call::is_callee_pure(n)
+                || crate::natives::callee_pure_by_options(n, cx)
+                || (crate::natives::is_call_pure(expr, cx) && !may_side_effect(expr, cx)) =>
         {
             args.iter().any(|a| may_side_effect(a, cx))
         }
@@ -526,11 +654,17 @@ pub(crate) fn may_side_effect(n: &N, cx: &Cx) -> bool {
             }
             (!*optional && crate::eval::may_throw_on_access(expr, cx)) || may_side_effect(expr, cx)
         }
-        Data::Sub { expr, prop, optional } => {
+        Data::Sub {
+            expr,
+            prop,
+            optional,
+        } => {
             if crate::eval::is_nullish(n, cx) {
                 return may_side_effect(expr, cx);
             }
-            (!*optional && crate::eval::may_throw_on_access(expr, cx)) || may_side_effect(prop, cx) || may_side_effect(expr, cx)
+            (!*optional && crate::eval::may_throw_on_access(expr, cx))
+                || may_side_effect(prop, cx)
+                || may_side_effect(expr, cx)
         }
         _ => true,
     }
@@ -538,7 +672,9 @@ pub(crate) fn may_side_effect(n: &N, cx: &Cx) -> bool {
 
 fn prop_may_effect(n: &N, cx: &Cx) -> bool {
     match &n.data {
-        Data::Prop { method, key, value, .. } => {
+        Data::Prop {
+            method, key, value, ..
+        } => {
             let key_fx = match key {
                 Key::Computed(expr) => may_side_effect(expr, cx),
                 _ => false,
@@ -547,7 +683,12 @@ fn prop_may_effect(n: &N, cx: &Cx) -> bool {
         }
         Data::Spread { expr } => may_side_effect(expr, cx),
         // `AST_ClassProperty`: a computed key, or a static initializer.
-        Data::Field { key, value, static_, .. } => {
+        Data::Field {
+            key,
+            value,
+            static_,
+            ..
+        } => {
             matches!(key, Key::Computed(expr) if may_side_effect(expr, cx))
                 || (*static_ && value.as_ref().is_some_and(|v| may_side_effect(v, cx)))
         }
@@ -562,10 +703,20 @@ fn prop_may_effect(n: &N, cx: &Cx) -> bool {
 }
 
 fn symbol_read_is_pure(n: &N, cx: &Cx) -> bool {
-    let Data::Symbol { name, kind: SymKind::Ref, .. } = &n.data else {
+    let Data::Symbol {
+        name,
+        kind: SymKind::Ref,
+        ..
+    } = &n.data
+    else {
         return false;
     };
-    if cx.is_declared(n, name) || matches!(name.as_str(), "Number" | "String" | "Array" | "Object" | "Function" | "Promise") {
+    if cx.is_declared(n, name)
+        || matches!(
+            name.as_str(),
+            "Number" | "String" | "Array" | "Object" | "Function" | "Promise"
+        )
+    {
         return true;
     }
     // `is_declared`: `unsafe && global_names(name)`.
@@ -574,7 +725,16 @@ fn symbol_read_is_pure(n: &N, cx: &Cx) -> bool {
     }
     // terser `AST_Lambda.init_scope_vars` defines `arguments` in every function but an
     // arrow, so a read inside one is declared. The binder does not define it.
-    name == "arguments" && cx.parents.iter().any(|p| matches!(p.data, Data::Func { kind: FuncKind::Decl | FuncKind::Expr | FuncKind::Accessor, .. }))
+    name == "arguments"
+        && cx.parents.iter().any(|p| {
+            matches!(
+                p.data,
+                Data::Func {
+                    kind: FuncKind::Decl | FuncKind::Expr | FuncKind::Accessor,
+                    ..
+                }
+            )
+        })
 }
 
 /// terser `lib/compress/drop-side-effect-free.js` `AST_Node#drop_side_effect_free`.
@@ -590,16 +750,35 @@ pub(crate) fn drop_side_effect_free(n: &N, cx: &Cx, first: bool) -> Option<N> {
         | Data::This
         | Data::RegExp { .. }
         | Data::Hole => None,
-        Data::Func { kind: FuncKind::Expr | FuncKind::Arrow, .. } => None,
-        Data::Class { stmt: false, name, extends, props } => drop_class(n, name.as_ref(), extends.as_ref(), props, cx),
+        Data::Func {
+            kind: FuncKind::Expr | FuncKind::Arrow,
+            ..
+        } => None,
+        Data::Class {
+            stmt: false,
+            name,
+            extends,
+            props,
+        } => drop_class(n, name.as_ref(), extends.as_ref(), props, cx),
         Data::Unary { op, expr, .. } => drop_unary(n, op, expr, cx, first),
         Data::Binary { op, left, right } => drop_binary(n, op, left, right, cx, first),
-        Data::Assign { logical, left, right, .. } => drop_assign(n, *logical, left, right, cx, first),
+        Data::Assign {
+            logical,
+            left,
+            right,
+            ..
+        } => drop_assign(n, *logical, left, right, cx, first),
         Data::Yield { .. } | Data::Await { .. } => Some(Rc::clone(n)),
         Data::Call { expr, .. } => drop_call(n, expr, cx, first),
         Data::Seq { exprs } => drop_sequence(n, exprs, cx),
         Data::Cond { cond, cons, alt } => drop_cond(n, cond, cons, alt, cx),
-        Data::Symbol { .. } => if symbol_read_is_pure(n, cx) { None } else { Some(Rc::clone(n)) },
+        Data::Symbol { .. } => {
+            if symbol_read_is_pure(n, cx) {
+                None
+            } else {
+                Some(Rc::clone(n))
+            }
+        }
         Data::Array { elements } => seq_from_parts(n, trim_list(elements, cx, first)),
         Data::Object { props } => {
             let mut parts = Vec::new();
@@ -613,7 +792,11 @@ pub(crate) fn drop_side_effect_free(n: &N, cx: &Cx, first: bool) -> Option<N> {
             seq_from_parts(n, parts)
         }
         Data::Dot { expr, optional, .. } => drop_access(n, expr, None, *optional, cx, first),
-        Data::Sub { expr, prop, optional } => drop_access(n, expr, Some(prop), *optional, cx, first),
+        Data::Sub {
+            expr,
+            prop,
+            optional,
+        } => drop_access(n, expr, Some(prop), *optional, cx, first),
         Data::Chain { expr } | Data::Spread { expr } => drop_side_effect_free(expr, cx, first),
         Data::Template { segments } => {
             let mut parts = Vec::new();
@@ -659,7 +842,12 @@ fn drop_assign(n: &N, logical: bool, left: &N, right: &N, cx: &Cx, first: bool) 
             .iter()
             .rev()
             .skip(1)
-            .filter(|p| matches!(p.data, Data::Func { .. } | Data::Class { .. } | Data::Toplevel { .. }))
+            .filter(|p| {
+                matches!(
+                    p.data,
+                    Data::Func { .. } | Data::Class { .. } | Data::Toplevel { .. }
+                )
+            })
             .find_map(|p| table.scope_of(p))
             .or(Some(0));
         crate::reduce_vars::is_constant_expression(obj, table, scope)
@@ -673,7 +861,15 @@ fn drop_assign(n: &N, logical: bool, left: &N, right: &N, cx: &Cx, first: bool) 
 /// terser `drop-side-effect-free.js` `AST_Class`.
 /// terser `drop_side_effect_free(AST_DefClass)`: the class's effects as a statement.
 pub(crate) fn drop_class_statement(n: &N, cx: &Cx) -> Option<N> {
-    let Data::Class { stmt: true, name, extends, props } = &n.data else { return Some(Rc::clone(n)) };
+    let Data::Class {
+        stmt: true,
+        name,
+        extends,
+        props,
+    } = &n.data
+    else {
+        return Some(Rc::clone(n));
+    };
     let out = drop_class(n, name.as_ref(), extends.as_ref(), props, cx)?;
     if Rc::ptr_eq(&out, n) {
         return Some(out);
@@ -701,7 +897,12 @@ fn drop_class(n: &N, name: Option<&N>, extends: Option<&N>, props: &[N], cx: &Cx
                 }
             }
             // `AST_ClassProperty`: the computed key, then a static initializer.
-            Data::Field { key, value, static_, .. } => {
+            Data::Field {
+                key,
+                value,
+                static_,
+                ..
+            } => {
                 if let ast::Key::Computed(k) = key {
                     if let Some(k) = drop_side_effect_free(k, cx, false) {
                         push_flat(&mut effects, k);
@@ -716,7 +917,10 @@ fn drop_class(n: &N, name: Option<&N>, extends: Option<&N>, props: &[N], cx: &Cx
                 }
             }
             // `AST_ConciseMethod` and the accessors: the computed key.
-            Data::Prop { key: ast::Key::Computed(k), .. } => {
+            Data::Prop {
+                key: ast::Key::Computed(k),
+                ..
+            } => {
                 if let Some(k) = drop_side_effect_free(k, cx, false) {
                     push_flat(&mut effects, k);
                 }
@@ -734,10 +938,16 @@ fn class_self_referential(name: Option<&N>, extends: Option<&N>, props: &[N], cx
     fn rec(n: &N, own: Option<(&str, Option<usize>)>, class_this: bool, cx: &Cx) -> bool {
         match &n.data {
             Data::This => return class_this,
-            Data::Symbol { kind: SymKind::Ref, name, .. } => {
-                return own.is_some_and(|(own_name, own_id)| match (own_id, cx.syms.as_ref().and_then(|t| t.def_of(n))) {
-                    (Some(a), Some(b)) => a == b,
-                    _ => name == own_name,
+            Data::Symbol {
+                kind: SymKind::Ref,
+                name,
+                ..
+            } => {
+                return own.is_some_and(|(own_name, own_id)| {
+                    match (own_id, cx.syms.as_ref().and_then(|t| t.def_of(n))) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => name == own_name,
+                    }
                 });
             }
             Data::Func { kind, .. } if *kind != FuncKind::Arrow => {
@@ -752,14 +962,21 @@ fn class_self_referential(name: Option<&N>, extends: Option<&N>, props: &[N], cx
         hit
     }
     let own = name.and_then(|nm| match &nm.data {
-        Data::Symbol { name, .. } => Some((name.as_str(), cx.syms.as_ref().and_then(|t| t.def_of(nm)))),
+        Data::Symbol { name, .. } => {
+            Some((name.as_str(), cx.syms.as_ref().and_then(|t| t.def_of(nm))))
+        }
         _ => None,
     });
     let mut parts: Vec<&N> = extends.into_iter().collect();
     for p in props {
         match &p.data {
             Data::StaticBlock { .. } => parts.push(p),
-            Data::Field { key, value, static_, .. } => {
+            Data::Field {
+                key,
+                value,
+                static_,
+                ..
+            } => {
                 if let ast::Key::Computed(k) = key {
                     parts.push(k);
                 }
@@ -767,7 +984,10 @@ fn class_self_referential(name: Option<&N>, extends: Option<&N>, props: &[N], cx
                     parts.push(v);
                 }
             }
-            Data::Prop { key: ast::Key::Computed(k), .. } => parts.push(k),
+            Data::Prop {
+                key: ast::Key::Computed(k),
+                ..
+            } => parts.push(k),
             _ => {}
         }
     }
@@ -806,7 +1026,13 @@ fn drop_call(n: &N, expr: &N, cx: &Cx, first: bool) -> Option<N> {
         // `process_expression` leaves the function as it was.
         // `process_expression` edits the function in place (it keeps its id and flags).
         let rewritten = crate::eval::process_expression(expr, false, Some(cx));
-        let Data::Call { args, optional, is_new, .. } = &n.data else {
+        let Data::Call {
+            args,
+            optional,
+            is_new,
+            ..
+        } = &n.data
+        else {
             return Some(Rc::clone(n));
         };
         return Some(ast::Node::copy(
@@ -842,7 +1068,14 @@ fn func_expr_unreferenced(expr: &N, cx: &Cx) -> bool {
 }
 
 /// terser `drop_side_effect_free(AST_Dot)` / `AST_Sub`.
-fn drop_access(n: &N, expr: &N, prop: Option<&N>, optional: bool, cx: &Cx, first: bool) -> Option<N> {
+fn drop_access(
+    n: &N,
+    expr: &N,
+    prop: Option<&N>,
+    optional: bool,
+    cx: &Cx,
+    first: bool,
+) -> Option<N> {
     // `is_nullish_shortcircuited(this)`: only the receiver runs.
     if crate::eval::is_nullish_shortcircuited(n, cx) {
         return drop_side_effect_free(expr, cx, first);
@@ -867,7 +1100,15 @@ fn drop_unary(n: &N, op: &str, expr: &N, cx: &Cx, first: bool) -> Option<N> {
         cx.set_write_only(n, !may_side_effect(expr, cx));
         return Some(Rc::clone(n));
     }
-    if op == "typeof" && matches!(expr.data, Data::Symbol { kind: SymKind::Ref, .. }) {
+    if op == "typeof"
+        && matches!(
+            expr.data,
+            Data::Symbol {
+                kind: SymKind::Ref,
+                ..
+            }
+        )
+    {
         return None;
     }
     let inner = drop_side_effect_free(expr, cx, first);
@@ -918,7 +1159,8 @@ fn drop_sequence(n: &N, exprs: &[N], cx: &Cx) -> Option<N> {
 fn drop_cond(n: &N, cond: &N, cons: &N, alt: &N, cx: &Cx) -> Option<N> {
     let c = drop_side_effect_free(cons, cx, false);
     let a = drop_side_effect_free(alt, cx, false);
-    let same = c.as_ref().is_some_and(|x| Rc::ptr_eq(x, cons)) && a.as_ref().is_some_and(|x| Rc::ptr_eq(x, alt));
+    let same = c.as_ref().is_some_and(|x| Rc::ptr_eq(x, cons))
+        && a.as_ref().is_some_and(|x| Rc::ptr_eq(x, alt));
     if same {
         return Some(Rc::clone(n));
     }
@@ -926,18 +1168,31 @@ fn drop_cond(n: &N, cond: &N, cons: &N, alt: &N, cx: &Cx) -> Option<N> {
         (None, None) => drop_side_effect_free(cond, cx, false),
         (None, Some(a)) => Some(binary(n, "||", Rc::clone(cond), a)),
         (Some(c), None) => Some(binary(n, "&&", Rc::clone(cond), c)),
-        (Some(c), Some(a)) => Some(atom(n, Data::Cond { cond: Rc::clone(cond), cons: c, alt: a })),
+        (Some(c), Some(a)) => Some(atom(
+            n,
+            Data::Cond {
+                cond: Rc::clone(cond),
+                cons: c,
+                alt: a,
+            },
+        )),
     }
 }
 
 fn drop_prop(n: &N, cx: &Cx, first: bool) -> Option<N> {
     match &n.data {
-        Data::Prop { method, key, value, .. } => {
+        Data::Prop {
+            method, key, value, ..
+        } => {
             let key_fx = match key {
                 Key::Computed(expr) => drop_side_effect_free(expr, cx, first),
                 _ => None,
             };
-            let val_fx = if method.is_some() { None } else { drop_side_effect_free(value, cx, first && key_fx.is_none()) };
+            let val_fx = if method.is_some() {
+                None
+            } else {
+                drop_side_effect_free(value, cx, first && key_fx.is_none())
+            };
             match (key_fx, val_fx) {
                 (Some(k), Some(v)) => Some(sequence_node(n, vec![k, v])),
                 (Some(k), None) => Some(k),
@@ -979,7 +1234,12 @@ pub(crate) fn opt_arguments(n: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
     if !cx.opts.arguments {
         return None;
     }
-    let Data::Symbol { name, kind: SymKind::Ref, .. } = &expr.data else {
+    let Data::Symbol {
+        name,
+        kind: SymKind::Ref,
+        ..
+    } = &expr.data
+    else {
         return None;
     };
     let Data::Number { value: index, .. } = &prop.data else {
@@ -989,8 +1249,15 @@ pub(crate) fn opt_arguments(n: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
         return None;
     }
     // `expr.scope`: the nearest function or class (block scopes are skipped).
-    let func = cx.parents.iter().rev().find(|p| matches!(p.data, Data::Func { .. } | Data::Class { .. }))?;
-    let Data::Func { kind, args, body, .. } = &func.data else {
+    let func = cx
+        .parents
+        .iter()
+        .rev()
+        .find(|p| matches!(p.data, Data::Func { .. } | Data::Class { .. }))?;
+    let Data::Func {
+        kind, args, body, ..
+    } = &func.data
+    else {
         return None;
     };
     if *kind == FuncKind::Arrow {
@@ -1033,7 +1300,14 @@ pub(crate) fn opt_arguments(n: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
         }
         if i < len {
             let name = names[i - args.len()].clone();
-            return Some(atom(n, Data::Symbol { name, kind: SymKind::Ref, quote: None }));
+            return Some(atom(
+                n,
+                Data::Symbol {
+                    name,
+                    kind: SymKind::Ref,
+                    quote: None,
+                },
+            ));
         }
         let taken = |s: &str| declared.contains(s) || seen.contains(s);
         while args.len() + names.len() <= i {
@@ -1048,7 +1322,14 @@ pub(crate) fn opt_arguments(n: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
         }
         let name = names[i - args.len()].clone();
         PENDING_PARAMS.with(|p| p.borrow_mut().insert(func.id(), names));
-        return Some(atom(n, Data::Symbol { name, kind: SymKind::Ref, quote: None }));
+        return Some(atom(
+            n,
+            Data::Symbol {
+                name,
+                kind: SymKind::Ref,
+                quote: None,
+            },
+        ));
     }
     let param = &args[*index as usize];
     if cx.lookup("use strict").is_some() {
@@ -1062,12 +1343,21 @@ pub(crate) fn opt_arguments(n: &N, expr: &N, prop: &N, cx: &Cx) -> Option<N> {
         return None;
     };
     // `make_node(AST_SymbolRef, self, argname)` and `sym.reference({})`.
-    let sym = atom(n, Data::Symbol { name: pname.clone(), kind: SymKind::Ref, quote: None });
+    let sym = atom(
+        n,
+        Data::Symbol {
+            name: pname.clone(),
+            kind: SymKind::Ref,
+            quote: None,
+        },
+    );
     // `clear_flag(argname, UNUSED)`.
     crate::drop_unused::unflag_param(param);
     if let Some(id) = table.def_of(param) {
         table.copy_binding(param, &sym);
-        table.defs[id].clone_refs.set(table.defs[id].clone_refs.get() + 1);
+        table.defs[id]
+            .clone_refs
+            .set(table.defs[id].clone_refs.get() + 1);
         let scope = table.ref_scope.borrow().get(&expr.id()).copied();
         if let Some(scope) = scope {
             table.ref_scope.borrow_mut().insert(sym.id(), scope);
@@ -1082,7 +1372,14 @@ pub(crate) fn unsafe_undefined_ref(n: &N, cx: &Cx) -> Option<N> {
     if !cx.opts.unsafe_undefined || !cx.shadowed("undefined") {
         return None;
     }
-    let r = atom(n, Data::Symbol { name: "undefined".into(), kind: SymKind::Ref, quote: None });
+    let r = atom(
+        n,
+        Data::Symbol {
+            name: "undefined".into(),
+            kind: SymKind::Ref,
+            quote: None,
+        },
+    );
     // `set_flag(ref, UNDEFINED)`.
     UNDEFINED_FLAG.with(|s| s.borrow_mut().insert(r.id()));
     Some(r)
@@ -1111,6 +1408,20 @@ thread_local! {
 
 /// The parameters `opt_arguments` added to function `func`, taken.
 pub(crate) fn take_added_params(func: &N) -> Vec<N> {
-    let names = PENDING_PARAMS.with(|p| p.borrow_mut().remove(&func.id())).unwrap_or_default();
-    names.into_iter().map(|name| atom(func, Data::Symbol { name, kind: SymKind::Funarg, quote: None })).collect()
+    let names = PENDING_PARAMS
+        .with(|p| p.borrow_mut().remove(&func.id()))
+        .unwrap_or_default();
+    names
+        .into_iter()
+        .map(|name| {
+            atom(
+                func,
+                Data::Symbol {
+                    name,
+                    kind: SymKind::Funarg,
+                    quote: None,
+                },
+            )
+        })
+        .collect()
 }

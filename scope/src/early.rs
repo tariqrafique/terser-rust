@@ -8,7 +8,7 @@
 //! pass would throw, and only when a program can have such an error (see `ast::early_check`).
 
 use crate::ScopeError;
-use ast::{Data, N, SymKind};
+use ast::{Data, SymKind, N};
 use std::collections::HashMap;
 
 /// What `def.orig` holds, as far as the redeclaration test looks at it.
@@ -62,8 +62,16 @@ pub fn check_early_errors(root: &N, module: bool) -> Result<(), ScopeError> {
 
 impl Checker {
     fn new_scope(&mut self, block: bool) -> usize {
-        let parent = if self.scopes.is_empty() { None } else { Some(self.cur) };
-        self.scopes.push(Sc { parent, block, vars: HashMap::new() });
+        let parent = if self.scopes.is_empty() {
+            None
+        } else {
+            Some(self.cur)
+        };
+        self.scopes.push(Sc {
+            parent,
+            block,
+            vars: HashMap::new(),
+        });
         self.scopes.len() - 1
     }
 
@@ -83,8 +91,19 @@ impl Checker {
     }
 
     fn syntax(&mut self, message: String, n: &N) {
-        let (line, col, pos) = n.start.as_ref().map(|t| (t.line, t.col, t.pos)).unwrap_or((1, 0, 0));
-        self.err = Some(ScopeError { name: "SyntaxError", message, line, col, pos });
+        let (line, col, pos, filename) = n
+            .start
+            .as_ref()
+            .map(|t| (t.line, t.col, t.pos, Some(t.file.clone())))
+            .unwrap_or((1, 0, 0, None));
+        self.err = Some(ScopeError {
+            name: "SyntaxError",
+            message,
+            line,
+            col,
+            pos,
+            filename,
+        });
     }
 
     /// `AST_Scope`: the toplevel, a lambda, a class or a static block.
@@ -129,9 +148,12 @@ impl Checker {
                 self.in_scope(n, None)
             }
             Data::Class { .. } => self.in_scope(n, Some(true)),
-            Data::Block { .. } | Data::Do { .. } | Data::While { .. } | Data::For { .. } | Data::ForIn { .. } | Data::ForOf { .. } => {
-                self.in_block(n)
-            }
+            Data::Block { .. }
+            | Data::Do { .. }
+            | Data::While { .. }
+            | Data::For { .. }
+            | Data::ForIn { .. }
+            | Data::ForOf { .. } => self.in_block(n),
             // The catch parameter and the statements of the clause share the scope: terser's
             // `AST_Catch` and `AST_Finally` hold their statements themselves.
             Data::Catch { arg, body } => {
@@ -168,6 +190,7 @@ impl Checker {
                             line: 0,
                             col: 0,
                             pos: 0,
+                            filename: n.start.as_ref().map(|t| t.file.clone()),
                         });
                         return;
                     }
@@ -186,8 +209,15 @@ impl Checker {
             Data::Symbol { name, kind, .. } => self.symbol(n, name, *kind),
             Data::Import { .. } | Data::Export { .. } => {
                 if self.cur != 0 {
-                    let which = if matches!(n.data, Data::Import { .. }) { "Import" } else { "Export" };
-                    self.syntax(format!("\"{which}\" statement may only appear at the top level"), n);
+                    let which = if matches!(n.data, Data::Import { .. }) {
+                        "Import"
+                    } else {
+                        "Export"
+                    };
+                    self.syntax(
+                        format!("\"{which}\" statement may only appear at the top level"),
+                        n,
+                    );
                     return;
                 }
                 self.children(n);
@@ -226,7 +256,11 @@ impl Checker {
                 // function scope above it unless the code is strict. `AST_SymbolDefun` is not
                 // an `AST_SymbolLambda`.
                 let closest = self.scopes[self.defun].parent.unwrap_or(0);
-                let target = if self.strict { closest } else { self.defun_scope_of(closest) };
+                let target = if self.strict {
+                    closest
+                } else {
+                    self.defun_scope_of(closest)
+                };
                 self.define(target, name, false, false);
             }
             SymKind::Class => {
@@ -241,7 +275,11 @@ impl Checker {
             }
             SymKind::Var | SymKind::Funarg => {
                 // `every(sym => sym === node || !(sym is let, const or using))`
-                let before = self.scopes[self.defun].vars.get(name).copied().unwrap_or_default();
+                let before = self.scopes[self.defun]
+                    .vars
+                    .get(name)
+                    .copied()
+                    .unwrap_or_default();
                 self.define(self.defun, name, false, false);
                 if before.lexical {
                     self.syntax(format!("\"{name}\" is redeclared"), n);
@@ -249,7 +287,11 @@ impl Checker {
             }
             SymKind::Let | SymKind::Const | SymKind::Using | SymKind::Catch => {
                 // `every(sym => sym === node || sym is a lambda name)`
-                let before = self.scopes[self.cur].vars.get(name).copied().unwrap_or_default();
+                let before = self.scopes[self.cur]
+                    .vars
+                    .get(name)
+                    .copied()
+                    .unwrap_or_default();
                 let lexical = kind != SymKind::Catch;
                 self.define(self.cur, name, false, lexical);
                 if before.non_lambda {
@@ -265,6 +307,7 @@ impl Checker {
                         line: 0,
                         col: 0,
                         pos: 0,
+                        filename: n.start.as_ref().map(|t| t.file.clone()),
                     });
                 }
             }

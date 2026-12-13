@@ -6,7 +6,10 @@ use std::io::{BufRead, Write};
 
 fn main() {
     // A deep program can overflow the default stack; terser has its own limits there.
-    let handle = std::thread::Builder::new().stack_size(1 << 30).spawn(run).unwrap();
+    let handle = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(run)
+        .unwrap();
     handle.join().unwrap();
 }
 
@@ -18,11 +21,24 @@ fn run() {
         let line = line.unwrap();
         let case: serde_json::Value = serde_json::from_str(&line).expect("case JSON");
         let src = case["src"].as_str().expect("src").to_string();
-        let opts = terser::Options::new(case.get("opts").cloned().unwrap_or_else(|| serde_json::json!({})));
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| terser::minify(&src, &opts)));
+        let opts = terser::Options::new(
+            case.get("opts")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({})),
+        );
+        let res =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| terser::minify(&src, &opts)));
         let v = match res {
             Ok(Ok(o)) => serde_json::json!(["ok", o.code]),
-            Ok(Err(e)) => serde_json::json!(["err", e.name(), e.message(), e.line(), e.col(), e.pos(), e.filename()]),
+            Ok(Err(e)) => serde_json::json!([
+                "err",
+                e.name(),
+                e.message(),
+                e.line(),
+                e.col(),
+                e.pos(),
+                e.filename()
+            ]),
             Err(p) => {
                 let text = p
                     .downcast_ref::<String>()

@@ -7,7 +7,7 @@
 //! still applies.
 
 use crate::{NameGen, NthIdentifier};
-use ast::{Data, Key, N, Node, ANN_KEY, ANN_MANGLEPROP};
+use ast::{Data, Key, Node, ANN_KEY, ANN_MANGLEPROP, N};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -37,7 +37,7 @@ pub struct PropOptions {
     /// `None`: terser's `base54`, with the frequency the name mangler counted.
     pub nth_identifier: Option<NthIdentifier>,
     pub only_cache: bool,
-    pub regex: Option<regex::Regex>,
+    pub regex: Option<regress::Regex>,
     pub reserved: Vec<String>,
     pub undeclared: bool,
     pub only_annotated: bool,
@@ -93,14 +93,33 @@ pub fn reserve_quoted_keys(root: &N, reserved: &mut Vec<String>) {
     };
     ast::walk(root, &mut |n| {
         match &n.data {
-            Data::Prop { key, method: None, .. } => {
-                if let Key::Static { name, quote: Some(_) } = key {
+            Data::Prop {
+                key, method: None, ..
+            } => {
+                if let Key::Static {
+                    name,
+                    quote: Some(_),
+                } = key
+                {
                     add(name);
                 }
             }
-            Data::Prop { key, private: false, .. } | Data::Field { key, private: false, .. } => {
+            Data::Prop {
+                key,
+                private: false,
+                ..
+            }
+            | Data::Field {
+                key,
+                private: false,
+                ..
+            } => {
                 // terser `node.key.name` of a quoted method, accessor or field.
-                if let Key::Static { name, quote: Some(_) } = key {
+                if let Key::Static {
+                    name,
+                    quote: Some(_),
+                } = key
+                {
                     add(name);
                 }
             }
@@ -117,12 +136,25 @@ pub fn find_annotated_props(root: &N) -> HashSet<String> {
     ast::walk(root, &mut |n| {
         if n.has_annotation(ANN_MANGLEPROP) {
             match &n.data {
-                Data::Prop { key, private: false, .. } | Data::Field { key, private: false, .. } => {
+                Data::Prop {
+                    key,
+                    private: false,
+                    ..
+                }
+                | Data::Field {
+                    key,
+                    private: false,
+                    ..
+                } => {
                     if let Some(name) = key_name(key) {
                         out.insert(name.to_string());
                     }
                 }
-                Data::Dot { prop, private: false, .. } => {
+                Data::Dot {
+                    prop,
+                    private: false,
+                    ..
+                } => {
                     out.insert(prop.clone());
                 }
                 Data::Sub { prop, .. } => {
@@ -150,7 +182,9 @@ fn chain_root(n: &N) -> &N {
             | Data::Chain { expr }
             | Data::Await { expr }
             | Data::Spread { expr } => expr,
-            Data::Yield { expr: Some(expr), .. } => expr,
+            Data::Yield {
+                expr: Some(expr), ..
+            } => expr,
             _ => return root,
         };
     }
@@ -211,7 +245,7 @@ impl Mangler<'_> {
             return false;
         }
         if let Some(re) = &self.opts.regex {
-            if !re.is_match(name) {
+            if re.find(name).is_none() {
                 return self.annotated.contains(name);
             }
         }
@@ -262,10 +296,22 @@ impl Mangler<'_> {
     }
 
     fn is_define_property(&self, callee: &N) -> bool {
-        let Data::Dot { expr, prop, optional: false, private: false, .. } = &callee.data else { return false };
+        let Data::Dot {
+            expr,
+            prop,
+            optional: false,
+            private: false,
+            ..
+        } = &callee.data
+        else {
+            return false;
+        };
         prop == "defineProperty"
             && matches!(&expr.data, Data::Symbol { name, .. } if name == "Object")
-            && !self.facts.mangled.contains_key(&(Rc::as_ptr(expr) as usize))
+            && !self
+                .facts
+                .mangled
+                .contains_key(&(Rc::as_ptr(expr) as usize))
     }
 
     /// Step 1: find candidates to mangle.
@@ -274,7 +320,9 @@ impl Mangler<'_> {
             match &n.data {
                 Data::Prop { private: true, .. } | Data::Field { private: true, .. } => {}
                 Data::Dot { private: true, .. } => {}
-                Data::Prop { key, method: None, .. } => {
+                Data::Prop {
+                    key, method: None, ..
+                } => {
                     if let Some(name) = key_name(key) {
                         if !self.keep_quoted || !key_quoted(key) {
                             self.add(name);
@@ -298,7 +346,10 @@ impl Mangler<'_> {
                 }
                 Data::Dot { prop, quote, .. } => {
                     let declared = self.opts.undeclared
-                        || !self.facts.undeclared.contains(&(Rc::as_ptr(chain_root(n)) as usize));
+                        || !self
+                            .facts
+                            .undeclared
+                            .contains(&(Rc::as_ptr(chain_root(n)) as usize));
                     if declared && (!self.keep_quoted || quote.is_none()) {
                         self.add(prop);
                     }
@@ -342,10 +393,21 @@ impl Mangler<'_> {
                 exprs[last] = new_last;
                 n.rebuild(Data::Seq { exprs })
             }
-            Data::String { value, quote, units } => {
+            Data::String {
+                value,
+                quote,
+                units,
+            } => {
                 let mangled = self.mangle(value);
                 // `clear_annotation(node, _KEY)`: a new node without annotations.
-                let out = Node::make(n, Data::String { value: mangled, quote: *quote, units: units.clone() });
+                let out = Node::make(
+                    n,
+                    Data::String {
+                        value: mangled,
+                        quote: *quote,
+                        units: units.clone(),
+                    },
+                );
                 self.done.insert(Rc::as_ptr(&out) as usize);
                 out
             }
@@ -355,16 +417,25 @@ impl Mangler<'_> {
                 if Rc::ptr_eq(&c, cons) && Rc::ptr_eq(&a, alt) {
                     return Rc::clone(n);
                 }
-                n.rebuild(Data::Cond { cond: Rc::clone(cond), cons: c, alt: a })
+                n.rebuild(Data::Cond {
+                    cond: Rc::clone(cond),
+                    cons: c,
+                    alt: a,
+                })
             }
             _ => Rc::clone(n),
         }
     }
 
     fn mangle_key(&mut self, key: &Key) -> Option<Key> {
-        let Key::Static { name, quote } = key else { return None };
+        let Key::Static { name, quote } = key else {
+            return None;
+        };
         let m = self.mangle(name);
-        (m != *name).then(|| Key::Static { name: m, quote: *quote })
+        (m != *name).then(|| Key::Static {
+            name: m,
+            quote: *quote,
+        })
     }
 
     /// Step 2: the `before` hook of the transformer. `None` leaves the node.
@@ -372,7 +443,15 @@ impl Mangler<'_> {
         match &n.data {
             Data::Prop { private: true, .. } | Data::Field { private: true, .. } => None,
             Data::Dot { private: true, .. } => None,
-            Data::Prop { key, value, method, static_, private, generator, async_ } => {
+            Data::Prop {
+                key,
+                value,
+                method,
+                static_,
+                private,
+                generator,
+                async_,
+            } => {
                 if self.keep_quoted && key_quoted(key) {
                     return None;
                 }
@@ -387,47 +466,104 @@ impl Mangler<'_> {
                     async_: *async_,
                 }))
             }
-            Data::Field { key, value, static_, private } => {
+            Data::Field {
+                key,
+                value,
+                static_,
+                private,
+            } => {
                 if self.keep_quoted && key_quoted(key) {
                     return None;
                 }
                 let key = self.mangle_key(key)?;
-                Some(n.rebuild(Data::Field { key, value: value.clone(), static_: *static_, private: *private }))
+                Some(n.rebuild(Data::Field {
+                    key,
+                    value: value.clone(),
+                    static_: *static_,
+                    private: *private,
+                }))
             }
-            Data::Dot { expr, prop, optional, quote, private } => {
+            Data::Dot {
+                expr,
+                prop,
+                optional,
+                quote,
+                private,
+            } => {
                 if self.keep_quoted && quote.is_some() {
                     return None;
                 }
                 let m = self.mangle(prop);
                 (m != *prop).then(|| {
-                    n.rebuild(Data::Dot { expr: Rc::clone(expr), prop: m, optional: *optional, quote: *quote, private: *private })
+                    n.rebuild(Data::Dot {
+                        expr: Rc::clone(expr),
+                        prop: m,
+                        optional: *optional,
+                        quote: *quote,
+                        private: *private,
+                    })
                 })
             }
-            Data::Sub { expr, prop, optional } => {
+            Data::Sub {
+                expr,
+                prop,
+                optional,
+            } => {
                 if self.keep_quoted {
                     return None;
                 }
                 let p = self.mangle_strings(prop);
-                (!Rc::ptr_eq(&p, prop)).then(|| n.rebuild(Data::Sub { expr: Rc::clone(expr), prop: p, optional: *optional }))
+                (!Rc::ptr_eq(&p, prop)).then(|| {
+                    n.rebuild(Data::Sub {
+                        expr: Rc::clone(expr),
+                        prop: p,
+                        optional: *optional,
+                    })
+                })
             }
-            Data::Call { expr, args, optional, is_new } if self.is_define_property(expr) && args.len() > 1 => {
+            Data::Call {
+                expr,
+                args,
+                optional,
+                is_new,
+            } if self.is_define_property(expr) && args.len() > 1 => {
                 let a = self.mangle_strings(&args[1]);
                 if Rc::ptr_eq(&a, &args[1]) {
                     return None;
                 }
                 let mut args = args.clone();
                 args[1] = a;
-                Some(n.rebuild(Data::Call { expr: Rc::clone(expr), args, optional: *optional, is_new: *is_new }))
+                Some(n.rebuild(Data::Call {
+                    expr: Rc::clone(expr),
+                    args,
+                    optional: *optional,
+                    is_new: *is_new,
+                }))
             }
             Data::Binary { op, left, right } if op == "in" => {
                 let l = self.mangle_strings(left);
-                (!Rc::ptr_eq(&l, left)).then(|| n.rebuild(Data::Binary { op: op.clone(), left: l, right: Rc::clone(right) }))
+                (!Rc::ptr_eq(&l, left)).then(|| {
+                    n.rebuild(Data::Binary {
+                        op: op.clone(),
+                        left: l,
+                        right: Rc::clone(right),
+                    })
+                })
             }
-            Data::String { value, quote, units }
-                if n.has_annotation(ANN_KEY) && !self.done.contains(&(Rc::as_ptr(n) as usize)) =>
-            {
+            Data::String {
+                value,
+                quote,
+                units,
+            } if n.has_annotation(ANN_KEY) && !self.done.contains(&(Rc::as_ptr(n) as usize)) => {
                 let mangled = self.mangle(value);
-                let out = Node::make(n, Data::String { value: mangled, quote: *quote, units: units.clone() });
+                let out = Node::make(
+                    n,
+                    Data::String {
+                        value: mangled,
+                        quote: *quote,
+                        units: units.clone(),
+                    },
+                );
                 self.done.insert(Rc::as_ptr(&out) as usize);
                 Some(out)
             }
@@ -456,7 +592,22 @@ impl Mangler<'_> {
 
 /// terser `mangle_properties`. `annotated` is `find_annotated_props` of the
 /// tree `minify` parsed (or of `root` for the compress tests).
-pub fn mangle_properties(root: &N, opts: &PropOptions, annotated: &HashSet<String>, facts: ScopeFacts<'_>) -> N {
+pub fn mangle_properties(
+    root: &N,
+    opts: &PropOptions,
+    annotated: &HashSet<String>,
+    facts: ScopeFacts<'_>,
+) -> N {
+    mangle_properties_with_cache(root, opts, annotated, facts).0
+}
+
+/// [`mangle_properties`] with the updated name cache.
+pub fn mangle_properties_with_cache(
+    root: &N,
+    opts: &PropOptions,
+    annotated: &HashSet<String>,
+    facts: ScopeFacts<'_>,
+) -> (N, HashMap<String, String>) {
     let mut reserved: HashSet<String> = opts.reserved.iter().cloned().collect();
     if !opts.builtins {
         reserved.extend(BUILTINS.lines().map(str::to_string));
@@ -477,7 +628,8 @@ pub fn mangle_properties(root: &N, opts: &PropOptions, annotated: &HashSet<Strin
         done: HashSet::new(),
     };
     m.scan(root);
-    m.transform(root)
+    let transformed = m.transform(root);
+    (transformed, m.cache)
 }
 
 #[cfg(test)]

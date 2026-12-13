@@ -158,7 +158,10 @@ pub fn run(args: Args) -> Result<(), String> {
                 continue;
             }
             if skip_abort.contains(&case.id)
-                && (set_name == "roundtrip" || set_name == "mangle" || set_name == "default" || set_name == "fixture")
+                && (set_name == "roundtrip"
+                    || set_name == "mangle"
+                    || set_name == "default"
+                    || set_name == "fixture")
             {
                 continue;
             }
@@ -261,7 +264,8 @@ pub fn run(args: Args) -> Result<(), String> {
     }
     println!();
     println!("total {pass}/{total}");
-    let show_rollup = args.corpora.is_empty() || args.corpora.iter().any(|name| name == "lwc-rollup");
+    let show_rollup =
+        args.corpora.is_empty() || args.corpora.iter().any(|name| name == "lwc-rollup");
     if show_rollup && rollup_files > 0 {
         println!("lwc-rollup inputs {rollup_unique} unique, {rollup_files} in the manifest");
     }
@@ -274,7 +278,10 @@ pub fn run(args: Args) -> Result<(), String> {
     if !skip_abort.is_empty()
         && (args.corpora.is_empty() || args.corpora.iter().any(|c| c == "compress"))
         && (args.sets.is_empty()
-            || args.sets.iter().any(|s| s == "roundtrip" || s == "mangle" || s == "default" || s == "fixture"))
+            || args
+                .sets
+                .iter()
+                .any(|s| s == "roundtrip" || s == "mangle" || s == "default" || s == "fixture"))
         && args.case_id.is_none()
     {
         let mut ids: Vec<_> = skip_abort
@@ -287,10 +294,7 @@ pub fn run(args: Args) -> Result<(), String> {
             .collect();
         ids.sort();
         println!();
-        println!(
-            "excluded abort (not scored, approved skip): {}",
-            ids.len()
-        );
+        println!("excluded abort (not scored, approved skip): {}", ids.len());
         for id in ids {
             println!("  {id}");
         }
@@ -381,9 +385,13 @@ fn selected(case: &Case, set_name: &str, args: &Args, failed: Option<&HashSet<St
 fn evaluate(job: &Job, timeout: Duration, full: bool) -> Outcome {
     let input = job.input.clone();
     let options = job.options.clone();
-    let result = eval_named(Some(job.id.clone()), timeout, move || match minify(&input, &options) {
-        Ok(output) => output.code.into_bytes(),
-        Err(error) => canonical_error(error.name(), &error.to_string(), error.line(), error.col()),
+    let result = eval_named(Some(job.id.clone()), timeout, move || {
+        match minify(&input, &options) {
+            Ok(output) => output.code.unwrap_or_default().into_bytes(),
+            Err(error) => {
+                canonical_error(error.name(), &error.to_string(), error.line(), error.col())
+            }
+        }
     });
     let (actual, fail) = match result {
         Ok(bytes) => (bytes, None),
@@ -500,7 +508,10 @@ fn print_full(outcome: &Outcome) {
 fn save_baseline(path: &Path, sha: &str, current: &[String]) -> Result<(), String> {
     let group_of = |line: &str| {
         let mut parts = line.split('\t');
-        (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string())
+        (
+            parts.next().unwrap_or("").to_string(),
+            parts.next().unwrap_or("").to_string(),
+        )
     };
     let ran: HashSet<(String, String)> = current.iter().map(|l| group_of(l)).collect();
     let mut shas: Vec<((String, String), String)> = Vec::new();
@@ -560,7 +571,10 @@ fn print_compare(path: &Path, current: &[String]) -> Result<(), String> {
         if let Some(rest) = line.strip_prefix("git ") {
             let parts: Vec<&str> = rest.split(' ').collect();
             if parts.len() == 3 {
-                if current.iter().any(|l| l.starts_with(&format!("{}\t{}\t", parts[0], parts[1]))) {
+                if current
+                    .iter()
+                    .any(|l| l.starts_with(&format!("{}\t{}\t", parts[0], parts[1])))
+                {
                     baseline_sha = parts[2].to_string();
                 }
             } else {
@@ -808,12 +822,21 @@ fn escape(bytes: &[u8]) -> String {
 /// `port` marker). A function not listed stays unmarked and is ignored.
 const KNOWN_FUNCTIONS: &[(&str, &str)] = &[
     // `rename/mangle_catch_nth_identifier`: `mangle.nth_identifier.get`.
-    ("function get(n) {\n            return \"foo\";\n        }", "const:foo"),
+    (
+        "function get(n) {\n            return \"foo\";\n        }",
+        "const:foo",
+    ),
     // `properties/mangle_nth_identifier`: `mangle.properties.nth_identifier.get`.
-    ("function get(n) {\n                return \"zyxwvutsrq\"[n];\n            }", "index:zyxwvutsrq"),
+    (
+        "function get(n) {\n                return \"zyxwvutsrq\"[n];\n            }",
+        "index:zyxwvutsrq",
+    ),
     // `pure_funcs/func`: `compress.pure_funcs`, pure when the first argument's
     // print has no `a`.
-    ("function(node) {\n        return !~node.args[0].print_to_string().indexOf(\"a\");\n    }", "first_arg_print_lacks:a"),
+    (
+        "function(node) {\n        return !~node.args[0].print_to_string().indexOf(\"a\");\n    }",
+        "first_arg_print_lacks:a",
+    ),
 ];
 
 /// Add `"port": <id>` to each `{"__terser_type": "Function"}` of
@@ -855,7 +878,11 @@ fn load_rollup_skips(path: &Path) -> Result<u64, String> {
         }
         let id = line.split_whitespace().next().unwrap_or("");
         if id.is_empty() {
-            return Err(format!("{}:{}: missing component", path.display(), lineno + 1));
+            return Err(format!(
+                "{}:{}: missing component",
+                path.display(),
+                lineno + 1
+            ));
         }
         count += 1;
     }

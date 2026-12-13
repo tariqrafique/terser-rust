@@ -8,21 +8,30 @@
 
 use std::rc::Rc;
 
-use ast::{Data, N, SymKind};
+use ast::{Data, SymKind, N};
 
 use crate::eval::Lit;
 use crate::Cx;
 
 /// terser `pure_prop_access_globals`.
 pub(crate) fn pure_prop_access_global(name: &str) -> bool {
-    matches!(name, "Number" | "String" | "Array" | "Object" | "Function" | "Promise")
+    matches!(
+        name,
+        "Number" | "String" | "Array" | "Object" | "Function" | "Promise"
+    )
 }
 
 /// terser `is_pure_native_method`.
 pub(crate) fn is_pure_native_method(global: &str, fname: &str) -> bool {
     let object_method = matches!(fname, "constructor" | "toString" | "valueOf");
     match global {
-        "Array" => object_method || matches!(fname, "at" | "flat" | "includes" | "indexOf" | "join" | "lastIndexOf" | "slice"),
+        "Array" => {
+            object_method
+                || matches!(
+                    fname,
+                    "at" | "flat" | "includes" | "indexOf" | "join" | "lastIndexOf" | "slice"
+                )
+        }
         "Boolean" | "Function" | "Object" => object_method,
         "Number" => object_method || matches!(fname, "toExponential" | "toFixed" | "toPrecision"),
         "RegExp" => object_method || fname == "test",
@@ -77,12 +86,36 @@ pub(crate) fn is_pure_native_static_fn(global: &str, fname: &str) -> bool {
         "Array" => fname == "isArray",
         "Math" => matches!(
             fname,
-            "abs" | "acos" | "asin" | "atan" | "ceil" | "cos" | "exp" | "floor" | "log" | "round" | "sin" | "sqrt" | "tan" | "atan2" | "pow" | "max" | "min"
+            "abs"
+                | "acos"
+                | "asin"
+                | "atan"
+                | "ceil"
+                | "cos"
+                | "exp"
+                | "floor"
+                | "log"
+                | "round"
+                | "sin"
+                | "sqrt"
+                | "tan"
+                | "atan2"
+                | "pow"
+                | "max"
+                | "min"
         ),
         "Number" => matches!(fname, "isFinite" | "isNaN"),
         "Object" => matches!(
             fname,
-            "create" | "getOwnPropertyDescriptor" | "getOwnPropertyNames" | "getPrototypeOf" | "isExtensible" | "isFrozen" | "isSealed" | "hasOwn" | "keys"
+            "create"
+                | "getOwnPropertyDescriptor"
+                | "getOwnPropertyNames"
+                | "getPrototypeOf"
+                | "isExtensible"
+                | "isFrozen"
+                | "isSealed"
+                | "hasOwn"
+                | "keys"
         ),
         "String" => fname == "fromCharCode",
         _ => false,
@@ -92,8 +125,14 @@ pub(crate) fn is_pure_native_static_fn(global: &str, fname: &str) -> bool {
 /// terser `is_pure_native_value`: known numeric values.
 pub(crate) fn is_pure_native_static_property(global: &str, name: &str) -> bool {
     match global {
-        "Math" => matches!(name, "E" | "LN10" | "LN2" | "LOG2E" | "LOG10E" | "PI" | "SQRT1_2" | "SQRT2"),
-        "Number" => matches!(name, "MAX_VALUE" | "MIN_VALUE" | "NaN" | "NEGATIVE_INFINITY" | "POSITIVE_INFINITY"),
+        "Math" => matches!(
+            name,
+            "E" | "LN10" | "LN2" | "LOG2E" | "LOG10E" | "PI" | "SQRT1_2" | "SQRT2"
+        ),
+        "Number" => matches!(
+            name,
+            "MAX_VALUE" | "MIN_VALUE" | "NaN" | "NEGATIVE_INFINITY" | "POSITIVE_INFINITY"
+        ),
         _ => false,
     }
 }
@@ -125,7 +164,14 @@ pub(crate) fn static_property(global: &str, name: &str) -> Option<Lit> {
 pub(crate) fn is_js_space(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
     )
 }
 
@@ -166,7 +212,14 @@ pub(crate) fn string_to_number(s: &str) -> f64 {
     if t.is_empty() {
         return 0.0;
     }
-    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ] {
         if let Some(digits) = t.strip_prefix(prefix) {
             return radix_value(digits, radix).unwrap_or(f64::NAN);
         }
@@ -196,7 +249,10 @@ fn radix_value(digits: &str, radix: u32) -> Option<f64> {
     for c in digits.chars() {
         let d = c.to_digit(radix)?;
         if !overflow {
-            match exact.checked_mul(radix as u128).and_then(|x| x.checked_add(d as u128)) {
+            match exact
+                .checked_mul(radix as u128)
+                .and_then(|x| x.checked_add(d as u128))
+            {
                 Some(x) => exact = x,
                 None => overflow = true,
             }
@@ -261,7 +317,13 @@ pub(crate) fn to_number(v: &Lit) -> Option<f64> {
 /// `ToIntegerOrInfinity`.
 fn to_integer(v: &Lit) -> Option<f64> {
     let n = to_number(v)?;
-    Some(if n.is_nan() { 0.0 } else if n.is_infinite() { n } else { n.trunc() + 0.0 })
+    Some(if n.is_nan() {
+        0.0
+    } else if n.is_infinite() {
+        n
+    } else {
+        n.trunc() + 0.0
+    })
 }
 
 /// `ToUint32` / `ToInt32`.
@@ -326,7 +388,10 @@ pub(crate) fn own_property(obj: &Lit, key: &str) -> Option<Lit> {
             }
             items.get(array_index(key)?).cloned()
         }
-        Lit::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()),
+        Lit::Object(entries) => entries
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone()),
         // A `RegExp`'s own property besides the getters evaluate.js reads first.
         Lit::RegExp(..) if key == "lastIndex" => Some(Lit::Num(0.0)),
         _ => None,
@@ -335,7 +400,11 @@ pub(crate) fn own_property(obj: &Lit, key: &str) -> Option<Lit> {
 
 /// A canonical array index (`"0"`, `"12"`, not `"01"` or `"1.0"`).
 fn array_index(key: &str) -> Option<usize> {
-    if key.is_empty() || (key.len() > 1 && key.starts_with('0')) || !key.bytes().all(|b| b.is_ascii_digit()) || key.len() > 10 {
+    if key.is_empty()
+        || (key.len() > 1 && key.starts_with('0'))
+        || !key.bytes().all(|b| b.is_ascii_digit())
+        || key.len() > 10
+    {
         return None;
     }
     let v: u64 = key.parse().ok()?;
@@ -357,7 +426,10 @@ pub(crate) fn object_set(entries: &mut Vec<(String, Lit)>, key: String, value: L
         return;
     }
     if let Some(i) = array_index(&key) {
-        let pos = entries.iter().position(|(k, _)| array_index(k).is_none_or(|j| j > i)).unwrap_or(entries.len());
+        let pos = entries
+            .iter()
+            .position(|(k, _)| array_index(k).is_none_or(|j| j > i))
+            .unwrap_or(entries.len());
         entries.insert(pos, (key, value));
     } else {
         entries.push((key, value));
@@ -395,7 +467,11 @@ pub(crate) fn call_static(global: &str, key: &str, args: &[Lit]) -> Option<Lit> 
                 "asin" => x()?.asin(),
                 "asinh" => {
                     let v = x()?;
-                    if v == 0.0 { v } else { v.asinh() }
+                    if v == 0.0 {
+                        v
+                    } else {
+                        v.asinh()
+                    }
                 }
                 "atan" => x()?.atan(),
                 "atan2" => x()?.atan2(num(1)?),
@@ -429,7 +505,11 @@ pub(crate) fn call_static(global: &str, key: &str, args: &[Lit]) -> Option<Lit> 
                 "log2" => x()?.log2(),
                 "max" | "min" => {
                     let max = key == "max";
-                    let mut acc = if max { f64::NEG_INFINITY } else { f64::INFINITY };
+                    let mut acc = if max {
+                        f64::NEG_INFINITY
+                    } else {
+                        f64::INFINITY
+                    };
                     let mut nan = false;
                     for a in args {
                         let v = to_number(a)?;
@@ -443,13 +523,21 @@ pub(crate) fn call_static(global: &str, key: &str, args: &[Lit]) -> Option<Lit> 
                             acc = v;
                         }
                     }
-                    if nan { f64::NAN } else { acc }
+                    if nan {
+                        f64::NAN
+                    } else {
+                        acc
+                    }
                 }
                 "pow" => js_pow(x()?, num(1)?),
                 "round" => js_round(x()?),
                 "sign" => {
                     let v = x()?;
-                    if v.is_nan() || v == 0.0 { v } else { v.signum() }
+                    if v.is_nan() || v == 0.0 {
+                        v
+                    } else {
+                        v.signum()
+                    }
                 }
                 "sin" => x()?.sin(),
                 "sinh" => x()?.sinh(),
@@ -471,7 +559,9 @@ pub(crate) fn call_static(global: &str, key: &str, args: &[Lit]) -> Option<Lit> 
                 "isFinite" => Lit::Bool(n.is_some_and(f64::is_finite)),
                 "isNaN" => Lit::Bool(n.is_some_and(f64::is_nan)),
                 "isInteger" => Lit::Bool(n.is_some_and(|n| n.is_finite() && n.trunc() == n)),
-                "isSafeInteger" => Lit::Bool(n.is_some_and(|n| n.is_finite() && n.trunc() == n && n.abs() <= 9007199254740991.0)),
+                "isSafeInteger" => Lit::Bool(n.is_some_and(|n| {
+                    n.is_finite() && n.trunc() == n && n.abs() <= 9007199254740991.0
+                })),
                 "parseFloat" => Lit::Num(parse_float(&to_string(&v))),
                 "parseInt" => Lit::Num(parse_int(&to_string(&v), &arg(1))?),
                 _ => return None,
@@ -486,16 +576,21 @@ pub(crate) fn call_static(global: &str, key: &str, args: &[Lit]) -> Option<Lit> 
             "keys" | "getOwnPropertyNames" => {
                 let names = key == "getOwnPropertyNames";
                 let keys: Vec<Lit> = match arg(0) {
-                    Lit::Object(entries) => entries.iter().map(|(k, _)| Lit::Str(k.clone())).collect(),
+                    Lit::Object(entries) => {
+                        entries.iter().map(|(k, _)| Lit::Str(k.clone())).collect()
+                    }
                     Lit::Array(items) => {
-                        let mut out: Vec<Lit> = (0..items.len()).map(|i| Lit::Str(i.to_string())).collect();
+                        let mut out: Vec<Lit> =
+                            (0..items.len()).map(|i| Lit::Str(i.to_string())).collect();
                         if names {
                             out.push(Lit::Str("length".into()));
                         }
                         out
                     }
                     Lit::Str(s) => {
-                        let mut out: Vec<Lit> = (0..units(&s).len()).map(|i| Lit::Str(i.to_string())).collect();
+                        let mut out: Vec<Lit> = (0..units(&s).len())
+                            .map(|i| Lit::Str(i.to_string()))
+                            .collect();
                         if names {
                             out.push(Lit::Str("length".into()));
                         }
@@ -509,7 +604,9 @@ pub(crate) fn call_static(global: &str, key: &str, args: &[Lit]) -> Option<Lit> 
             "hasOwn" => {
                 let k = property_key(&arg(1));
                 match arg(0) {
-                    o @ (Lit::Object(_) | Lit::Array(_) | Lit::Str(_)) => Some(Lit::Bool(own_property(&o, &k).is_some())),
+                    o @ (Lit::Object(_) | Lit::Array(_) | Lit::Str(_)) => {
+                        Some(Lit::Bool(own_property(&o, &k).is_some()))
+                    }
                     Lit::Num(_) | Lit::Bool(_) => Some(Lit::Bool(false)),
                     _ => None,
                 }
@@ -517,12 +614,17 @@ pub(crate) fn call_static(global: &str, key: &str, args: &[Lit]) -> Option<Lit> 
             "is" => {
                 let (a, b) = (arg(0), arg(1));
                 Some(Lit::Bool(match (&a, &b) {
-                    (Lit::Num(x), Lit::Num(y)) => (x.is_nan() && y.is_nan()) || (x == y && x.is_sign_negative() == y.is_sign_negative()),
+                    (Lit::Num(x), Lit::Num(y)) => {
+                        (x.is_nan() && y.is_nan())
+                            || (x == y && x.is_sign_negative() == y.is_sign_negative())
+                    }
                     _ => strict_equals(&a, &b),
                 }))
             }
             "isExtensible" | "isFrozen" | "isSealed" => match arg(0) {
-                Lit::Object(_) | Lit::Array(_) | Lit::Func(_) => Some(Lit::Bool(key == "isExtensible")),
+                Lit::Object(_) | Lit::Array(_) | Lit::Func(_) => {
+                    Some(Lit::Bool(key == "isExtensible"))
+                }
                 Lit::RegExp(..) => None,
                 _ => Some(Lit::Bool(key != "isExtensible")),
             },
@@ -566,7 +668,11 @@ fn js_round(x: f64) -> f64 {
         return -0.0;
     }
     let f = x.floor();
-    if x - f >= 0.5 { f + 1.0 } else { f }
+    if x - f >= 0.5 {
+        f + 1.0
+    } else {
+        f
+    }
 }
 
 /// JavaScript `parseFloat`.
@@ -584,7 +690,10 @@ fn parse_float(s: &str) -> f64 {
     if len == 0 {
         return f64::NAN;
     }
-    body[..len].parse::<f64>().map(|v| sign * v).unwrap_or(f64::NAN)
+    body[..len]
+        .parse::<f64>()
+        .map(|v| sign * v)
+        .unwrap_or(f64::NAN)
 }
 
 /// JavaScript `parseInt`.
@@ -661,8 +770,16 @@ fn array_method(recv: &Lit, items: &Rc<Vec<Lit>>, key: &str, args: &[Lit]) -> Op
     let arg = |i: usize| args.get(i).cloned().unwrap_or(Lit::Undef);
     let len = items.len() as f64;
     let rel = |v: &Lit, default: f64| -> Option<usize> {
-        let k = if matches!(v, Lit::Undef) { default } else { to_integer(v)? };
-        let k = if k < 0.0 { (len + k).max(0.0) } else { k.min(len) };
+        let k = if matches!(v, Lit::Undef) {
+            default
+        } else {
+            to_integer(v)?
+        };
+        let k = if k < 0.0 {
+            (len + k).max(0.0)
+        } else {
+            k.min(len)
+        };
         Some(k as usize)
     };
     match key {
@@ -678,7 +795,11 @@ fn array_method(recv: &Lit, items: &Rc<Vec<Lit>>, key: &str, args: &[Lit]) -> Op
         "slice" => {
             let start = rel(&arg(0), 0.0)?;
             let end = rel(&arg(1), len)?;
-            Some(Lit::Array(Rc::new(if start < end { items[start..end].to_vec() } else { Vec::new() })))
+            Some(Lit::Array(Rc::new(if start < end {
+                items[start..end].to_vec()
+            } else {
+                Vec::new()
+            })))
         }
         "at" => {
             let k = to_integer(&arg(0))?;
@@ -693,21 +814,35 @@ fn array_method(recv: &Lit, items: &Rc<Vec<Lit>>, key: &str, args: &[Lit]) -> Op
             let n = to_integer(&arg(1))?;
             let from = if n < 0.0 { (len + n).max(0.0) } else { n };
             let hit = (from as usize..items.len()).find(|&i| {
-                if key == "includes" { same_value_zero(&items[i], &target) } else { strict_equals(&items[i], &target) }
+                if key == "includes" {
+                    same_value_zero(&items[i], &target)
+                } else {
+                    strict_equals(&items[i], &target)
+                }
             });
-            Some(if key == "includes" { Lit::Bool(hit.is_some()) } else { Lit::Num(hit.map_or(-1.0, |i| i as f64)) })
+            Some(if key == "includes" {
+                Lit::Bool(hit.is_some())
+            } else {
+                Lit::Num(hit.map_or(-1.0, |i| i as f64))
+            })
         }
         "lastIndexOf" => {
             if items.is_empty() {
                 return Some(Lit::Num(-1.0));
             }
             let target = arg(0);
-            let n = if args.len() > 1 { to_integer(&arg(1))? } else { len - 1.0 };
+            let n = if args.len() > 1 {
+                to_integer(&arg(1))?
+            } else {
+                len - 1.0
+            };
             let from = if n < 0.0 { len + n } else { n.min(len - 1.0) };
             if from < 0.0 {
                 return Some(Lit::Num(-1.0));
             }
-            let hit = (0..=from as usize).rev().find(|&i| strict_equals(&items[i], &target));
+            let hit = (0..=from as usize)
+                .rev()
+                .find(|&i| strict_equals(&items[i], &target));
             Some(Lit::Num(hit.map_or(-1.0, |i| i as f64)))
         }
         "flat" => {
@@ -774,7 +909,14 @@ fn number_method(x: f64, key: &str, args: &[Lit]) -> Option<Lit> {
             if !(0.0..=100.0).contains(&digits) {
                 return None;
             }
-            Some(Lit::Str(to_exponential(x, if matches!(f, Lit::Undef) { None } else { Some(digits as usize) })))
+            Some(Lit::Str(to_exponential(
+                x,
+                if matches!(f, Lit::Undef) {
+                    None
+                } else {
+                    Some(digits as usize)
+                },
+            )))
         }
         "toPrecision" => {
             let p = arg(0);
@@ -801,7 +943,11 @@ fn radix_string(x: f64, radix: u32) -> Option<String> {
         return Some("NaN".into());
     }
     if x.is_infinite() {
-        return Some(if x < 0.0 { "-Infinity".into() } else { "Infinity".into() });
+        return Some(if x < 0.0 {
+            "-Infinity".into()
+        } else {
+            "Infinity".into()
+        });
     }
     if x.trunc() != x || x.abs() >= 9007199254740992.0 {
         return None;
@@ -827,7 +973,11 @@ fn exact_digits(x: f64) -> (Vec<u8>, i32) {
     let s = format!("{:.800e}", x.abs());
     let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
-    let mut digits: Vec<u8> = mant.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
+    let mut digits: Vec<u8> = mant
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .map(|b| b - b'0')
+        .collect();
     while digits.len() > 1 && digits.last() == Some(&0) {
         digits.pop();
     }
@@ -879,7 +1029,11 @@ fn to_fixed(x: f64, f: usize) -> String {
         let (digits, e) = exact_digits(x);
         // keep the digits down to 10^-f: e integer digits plus f fraction digits.
         let keep = e as i64 + f as i64;
-        let (out, e2) = if keep < 0 { (Vec::new(), e) } else { round_digits(&digits, e, keep) };
+        let (out, e2) = if keep < 0 {
+            (Vec::new(), e)
+        } else {
+            round_digits(&digits, e, keep)
+        };
         // `out` holds the value's digits from 10^(e2-1) down to 10^-f.
         let total: Vec<u8> = if out.is_empty() { Vec::new() } else { out };
         let int_len = e2.max(0) as usize;
@@ -895,7 +1049,10 @@ fn to_fixed(x: f64, f: usize) -> String {
         }
         let ints: String = all[..int_len].iter().map(|d| (b'0' + d) as char).collect();
         int_part = if ints.is_empty() { "0".into() } else { ints };
-        frac = all[int_len..int_len + f].iter().map(|d| (b'0' + d) as char).collect();
+        frac = all[int_len..int_len + f]
+            .iter()
+            .map(|d| (b'0' + d) as char)
+            .collect();
     }
     let mut s = String::new();
     if neg && (int_part.bytes().any(|b| b != b'0') || frac.bytes().any(|b| b != b'0') || x < 0.0) {
@@ -910,7 +1067,11 @@ fn to_fixed(x: f64, f: usize) -> String {
 }
 
 fn exp_suffix(e: i32) -> String {
-    if e >= 0 { format!("e+{e}") } else { format!("e-{}", -e) }
+    if e >= 0 {
+        format!("e+{e}")
+    } else {
+        format!("e-{}", -e)
+    }
 }
 
 /// `Number.prototype.toExponential`; `None` digits: as many as needed.
@@ -949,7 +1110,11 @@ fn shortest_digits(x: f64) -> (Vec<u8>, i32) {
     let s = format!("{:e}", x.abs());
     let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
-    let digits: Vec<u8> = mant.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
+    let digits: Vec<u8> = mant
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .map(|b| b - b'0')
+        .collect();
     (digits, exp + 1)
 }
 
@@ -1004,16 +1169,25 @@ fn clamp_pos(v: &Lit, len: usize, default: usize) -> Option<usize> {
 
 /// A relative position (`slice`, `at`): negative counts from the end.
 fn rel_pos(v: &Lit, len: usize, default: f64) -> Option<usize> {
-    let k = if matches!(v, Lit::Undef) { default } else { to_integer(v)? };
+    let k = if matches!(v, Lit::Undef) {
+        default
+    } else {
+        to_integer(v)?
+    };
     let len = len as f64;
-    Some(if k < 0.0 { (len + k).max(0.0) } else { k.min(len) } as usize)
+    Some(if k < 0.0 {
+        (len + k).max(0.0)
+    } else {
+        k.min(len)
+    } as usize)
 }
 
 fn find_units(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
     if needle.is_empty() {
         return Some(from.min(hay.len()));
     }
-    (from..=hay.len().saturating_sub(needle.len())).find(|&i| i + needle.len() <= hay.len() && &hay[i..i + needle.len()] == needle)
+    (from..=hay.len().saturating_sub(needle.len()))
+        .find(|&i| i + needle.len() <= hay.len() && &hay[i..i + needle.len()] == needle)
 }
 
 fn is_space_unit(u: u16) -> bool {
@@ -1059,8 +1233,13 @@ fn string_method(s: &str, key: &str, args: &[Lit]) -> Option<Lit> {
             }
             let i = i as usize;
             let first = u[i];
-            if (0xD800..0xDC00).contains(&first) && i + 1 < len && (0xDC00..0xE000).contains(&u[i + 1]) {
-                return Some(Lit::Num((((first as u32 - 0xD800) << 10) + (u[i + 1] as u32 - 0xDC00) + 0x10000) as f64));
+            if (0xD800..0xDC00).contains(&first)
+                && i + 1 < len
+                && (0xDC00..0xE000).contains(&u[i + 1])
+            {
+                return Some(Lit::Num(
+                    (((first as u32 - 0xD800) << 10) + (u[i + 1] as u32 - 0xDC00) + 0x10000) as f64,
+                ));
             }
             Some(Lit::Num(first as f64))
         }
@@ -1083,7 +1262,9 @@ fn string_method(s: &str, key: &str, args: &[Lit]) -> Option<Lit> {
         "indexOf" => {
             let needle = units(&to_string(&arg(0)));
             let from = clamp_pos(&arg(1), len, 0)?;
-            Some(Lit::Num(find_units(&u, &needle, from).map_or(-1.0, |i| i as f64)))
+            Some(Lit::Num(
+                find_units(&u, &needle, from).map_or(-1.0, |i| i as f64),
+            ))
         }
         "lastIndexOf" => {
             let needle = units(&to_string(&arg(0)));
@@ -1094,7 +1275,9 @@ fn string_method(s: &str, key: &str, args: &[Lit]) -> Option<Lit> {
                 return Some(Lit::Num(-1.0));
             }
             let top = start.min(len - needle.len());
-            let hit = (0..=top).rev().find(|&i| u[i..i + needle.len()] == needle[..]);
+            let hit = (0..=top)
+                .rev()
+                .find(|&i| u[i..i + needle.len()] == needle[..]);
             Some(Lit::Num(hit.map_or(-1.0, |i| i as f64)))
         }
         "includes" | "startsWith" | "endsWith" => {
@@ -1128,7 +1311,11 @@ fn string_method(s: &str, key: &str, args: &[Lit]) -> Option<Lit> {
             }
             let pad_len = max as usize - len;
             let pad: Vec<u16> = fill.iter().cycle().take(pad_len).copied().collect();
-            let out: Vec<u16> = if key == "padStart" { pad.into_iter().chain(u.iter().copied()).collect() } else { u.iter().copied().chain(pad).collect() };
+            let out: Vec<u16> = if key == "padStart" {
+                pad.into_iter().chain(u.iter().copied()).collect()
+            } else {
+                u.iter().copied().chain(pad).collect()
+            };
             str_lit(&out)
         }
         "repeat" => {
@@ -1197,7 +1384,9 @@ fn string_method(s: &str, key: &str, args: &[Lit]) -> Option<Lit> {
             };
             let parts: Vec<Vec<u16>> = match arg(0) {
                 Lit::Undef => vec![u.clone()],
-                Lit::RegExp(source, flags) => crate::regexp::Regex::new(&source, &flags)?.split(&u)?,
+                Lit::RegExp(source, flags) => {
+                    crate::regexp::Regex::new(&source, &flags)?.split(&u)?
+                }
                 sep => {
                     let sep = units(&to_string(&sep));
                     if limit == 0 {
@@ -1248,7 +1437,11 @@ fn string_method(s: &str, key: &str, args: &[Lit]) -> Option<Lit> {
                         if key == "replace" {
                             break;
                         }
-                        at = if p + advance > len { None } else { find_units(&u, &pat, p + advance) };
+                        at = if p + advance > len {
+                            None
+                        } else {
+                            find_units(&u, &pat, p + advance)
+                        };
                     }
                     let mut out = Vec::new();
                     let mut end = 0;
@@ -1264,7 +1457,9 @@ fn string_method(s: &str, key: &str, args: &[Lit]) -> Option<Lit> {
         }
         "search" => {
             let re = match arg(0) {
-                Lit::RegExp(source, flags) => crate::regexp::Regex::new(&source, &flags.replace('g', ""))?,
+                Lit::RegExp(source, flags) => {
+                    crate::regexp::Regex::new(&source, &flags.replace('g', ""))?
+                }
                 Lit::Undef => return Some(Lit::Num(0.0)),
                 v => crate::regexp::Regex::new(&regexp_escape_none(&to_string(&v))?, "")?,
             };
@@ -1288,7 +1483,11 @@ fn string_method(s: &str, key: &str, args: &[Lit]) -> Option<Lit> {
                     found.push(str_lit(&u[m.start..m.end])?);
                     at = if m.end == m.start { m.end + 1 } else { m.end };
                 }
-                return Some(if found.is_empty() { Lit::Null } else { Lit::Array(Rc::new(found)) });
+                return Some(if found.is_empty() {
+                    Lit::Null
+                } else {
+                    Lit::Array(Rc::new(found))
+                });
             }
             // The non-global result also has `index`, `input` and `groups`, which the
             // port's array cannot hold.
@@ -1301,11 +1500,21 @@ fn string_method(s: &str, key: &str, args: &[Lit]) -> Option<Lit> {
 /// A search string used as a pattern (`String.prototype.match("x")` is `new RegExp("x")`):
 /// only text the port's regexp subset reads the same way.
 fn regexp_escape_none(s: &str) -> Option<String> {
-    if crate::eval::regexp_is_safe(s) { Some(s.to_string()) } else { None }
+    if crate::eval::regexp_is_safe(s) {
+        Some(s.to_string())
+    } else {
+        None
+    }
 }
 
 /// `GetSubstitution`: `$$`, `$&`, `` $` ``, `$'` and `$n` / `$nn` in a replacement.
-pub(crate) fn expand_replacement(rep: &[u16], input: &[u16], start: usize, end: usize, groups: &[Option<(usize, usize)>]) -> Option<Vec<u16>> {
+pub(crate) fn expand_replacement(
+    rep: &[u16],
+    input: &[u16],
+    start: usize,
+    end: usize,
+    groups: &[Option<(usize, usize)>],
+) -> Option<Vec<u16>> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < rep.len() {
@@ -1335,7 +1544,10 @@ pub(crate) fn expand_replacement(rep: &[u16], input: &[u16], start: usize, end: 
                 }
                 0x30..=0x39 => {
                     let d1 = (next - 0x30) as usize;
-                    let two = rep.get(i + 2).filter(|c| (0x30..=0x39).contains(*c)).map(|c| d1 * 10 + (*c - 0x30) as usize);
+                    let two = rep
+                        .get(i + 2)
+                        .filter(|c| (0x30..=0x39).contains(*c))
+                        .map(|c| d1 * 10 + (*c - 0x30) as usize);
                     if let Some(n) = two.filter(|n| *n >= 1 && *n <= groups.len()) {
                         if let Some((a, b)) = groups[n - 1] {
                             out.extend_from_slice(&input[a..b]);
@@ -1374,11 +1586,28 @@ pub(crate) fn unsafe_global_call(n: &N, name: &str, args: &[N], cx: &Cx) -> Opti
     match name {
         // `self.args.length = 0`, then the rest of the optimizer.
         "Symbol" => {
-            if args.len() == 1 && matches!(args[0].data, Data::String { .. }) && cx.opts.unsafe_symbols {
-                let Data::Call { expr, optional, is_new, .. } = &n.data else {
+            if args.len() == 1
+                && matches!(args[0].data, Data::String { .. })
+                && cx.opts.unsafe_symbols
+            {
+                let Data::Call {
+                    expr,
+                    optional,
+                    is_new,
+                    ..
+                } = &n.data
+                else {
                     return None;
                 };
-                return Some(crate::eval::edit(n, Data::Call { expr: Rc::clone(expr), args: Vec::new(), optional: *optional, is_new: *is_new }));
+                return Some(crate::eval::edit(
+                    n,
+                    Data::Call {
+                        expr: Rc::clone(expr),
+                        args: Vec::new(),
+                        optional: *optional,
+                        is_new: *is_new,
+                    },
+                ));
             }
             None
         }
@@ -1401,7 +1630,10 @@ pub(crate) fn unsafe_global_call(n: &N, name: &str, args: &[N], cx: &Cx) -> Opti
                 None => String::new(),
             };
             // `rx._eval(compressor) !== rx`: a safe source that `new RegExp` accepts.
-            if !crate::eval::regexp_is_safe(&source) || !valid_flags(&flags) || !crate::regexp::valid_pattern(&source, &flags) {
+            if !crate::eval::regexp_is_safe(&source)
+                || !valid_flags(&flags)
+                || !crate::regexp::valid_pattern(&source, &flags)
+            {
                 return None;
             }
             Some(atom(n, Data::RegExp { source, flags }))
@@ -1474,10 +1706,16 @@ pub(crate) fn regexp_source_fix(source: &str) -> String {
             }
         };
         // `source[offset - 1] == "\\" && (source[offset - 2] != "\\" || an even run before)`.
-        let escaped = i >= 1 && chars[i - 1] == '\\' && (i < 2 || chars[i - 2] != '\\' || {
-            let run = chars[..i - 1].iter().rev().take_while(|c| **c == '\\').count();
-            run % 2 == 0
-        });
+        let escaped = i >= 1
+            && chars[i - 1] == '\\'
+            && (i < 2 || chars[i - 2] != '\\' || {
+                let run = chars[..i - 1]
+                    .iter()
+                    .rev()
+                    .take_while(|c| **c == '\\')
+                    .count();
+                run % 2 == 0
+            });
         if !escaped {
             out.push('\\');
         }
@@ -1502,13 +1740,19 @@ fn valid_flags(flags: &str) -> bool {
 /// `"..".charAt(..)` (`.apply` / `.call` are the call site's).
 pub(crate) fn unsafe_dot_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
     use crate::eval::{atom, binary, evaluate, is_string, string};
-    let Data::Dot { expr: recv, prop, .. } = &expr.data else {
+    let Data::Dot {
+        expr: recv, prop, ..
+    } = &expr.data
+    else {
         return None;
     };
     match prop.as_str() {
         "toString" => {
             if args.is_empty() && !crate::eval::may_throw_on_access(recv, cx) {
-                return Some(optimized(binary(n, "+", string(n, String::new()), Rc::clone(recv)), cx));
+                return Some(optimized(
+                    binary(n, "+", string(n, String::new()), Rc::clone(recv)),
+                    cx,
+                ));
             }
             None
         }
@@ -1551,7 +1795,12 @@ pub(crate) fn unsafe_dot_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N>
                 if is_string(&elements[0]) {
                     return Some(Rc::clone(&elements[0]));
                 }
-                return Some(binary(&elements[0], "+", string(n, String::new()), Rc::clone(&elements[0])));
+                return Some(binary(
+                    &elements[0],
+                    "+",
+                    string(n, String::new()),
+                    Rc::clone(&elements[0]),
+                ));
             }
             // `separator == ""`: loose equality.
             let empty_sep = match &separator {
@@ -1567,22 +1816,60 @@ pub(crate) fn unsafe_dot_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N>
                     let v: Vec<N> = rest.clone().take(2).collect();
                     is_string(&v[0]) || is_string(&v[1])
                 };
-                let first = if first_two_string { rest.next()? } else { string(n, String::new()) };
+                let first = if first_two_string {
+                    rest.next()?
+                } else {
+                    string(n, String::new())
+                };
                 let joined = rest.fold(first, |prev, el| binary(&el, "+", prev, Rc::clone(&el)));
                 return Some(optimized(joined, cx));
             }
             // `best_of(compressor, self, node)` with a copy holding the new elements.
-            let Data::Call { args: call_args, optional, is_new, .. } = &n.data else {
+            let Data::Call {
+                args: call_args,
+                optional,
+                is_new,
+                ..
+            } = &n.data
+            else {
                 return None;
             };
-            let Data::Dot { prop, optional: dot_optional, quote, private, .. } = &expr.data else {
+            let Data::Dot {
+                prop,
+                optional: dot_optional,
+                quote,
+                private,
+                ..
+            } = &expr.data
+            else {
                 return None;
             };
             let array = ast::Node::copy(recv, Data::Array { elements });
-            let dot = ast::Node::copy(expr, Data::Dot { expr: array, prop: prop.clone(), optional: *dot_optional, quote: *quote, private: *private });
-            let node = ast::Node::copy(n, Data::Call { expr: dot, args: call_args.clone(), optional: *optional, is_new: *is_new });
+            let dot = ast::Node::copy(
+                expr,
+                Data::Dot {
+                    expr: array,
+                    prop: prop.clone(),
+                    optional: *dot_optional,
+                    quote: *quote,
+                    private: *private,
+                },
+            );
+            let node = ast::Node::copy(
+                n,
+                Data::Call {
+                    expr: dot,
+                    args: call_args.clone(),
+                    optional: *optional,
+                    is_new: *is_new,
+                },
+            );
             let best = crate::size::best_of(crate::unary::first_in_statement(cx), n, &node);
-            if Rc::ptr_eq(&best, n) { None } else { Some(node) }
+            if Rc::ptr_eq(&best, n) {
+                None
+            } else {
+                Some(node)
+            }
         }
         "charAt" => {
             if !is_string(recv) {
@@ -1595,7 +1882,14 @@ pub(crate) fn unsafe_dot_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N>
             let index = crate::eval::to_int32(to_number(&index)?) as f64;
             let span = args.first().unwrap_or(expr);
             let key = crate::eval::lit_node(span, Lit::Num(index), cx);
-            let sub = atom(expr, Data::Sub { expr: Rc::clone(recv), prop: key, optional: false });
+            let sub = atom(
+                expr,
+                Data::Sub {
+                    expr: Rc::clone(recv),
+                    prop: key,
+                    optional: false,
+                },
+            );
             Some(optimized(sub, cx))
         }
         _ => None,
@@ -1606,10 +1900,18 @@ pub(crate) fn unsafe_dot_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N>
 /// `Symbol("..")` of an undeclared global, `.toString()`, `[..].join(..)`, `"..".charAt(..)`.
 pub(crate) fn unsafe_call(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N> {
     match &expr.data {
-        Data::Symbol { name, kind: SymKind::Ref, .. } if !cx.declared_ref(expr, name) => {
+        Data::Symbol {
+            name,
+            kind: SymKind::Ref,
+            ..
+        } if !cx.declared_ref(expr, name) => {
             let out = unsafe_global_call(n, name, args, cx)?;
             // `Symbol`: the optimizer goes on with the trimmed call.
-            Some(if name == "Symbol" { crate::eval::fold(&out, cx) } else { out })
+            Some(if name == "Symbol" {
+                crate::eval::fold(&out, cx)
+            } else {
+                out
+            })
         }
         Data::Dot { .. } => unsafe_dot_call(n, expr, args, cx),
         _ => None,
@@ -1657,7 +1959,10 @@ fn global_pure_fn(name: &str) -> bool {
 /// (`global_pure_fns`, the static functions of `is_pure_native_fn`) and `pure_new`.
 /// The `@__PURE__` annotation and `pure_funcs` are the call site's.
 pub(crate) fn callee_pure_by_options(call: &N, cx: &Cx) -> bool {
-    let Data::Call { expr, args, is_new, .. } = &call.data else {
+    let Data::Call {
+        expr, args, is_new, ..
+    } = &call.data
+    else {
         return false;
     };
     if cx.opts.unsafe_opt {
@@ -1667,25 +1972,37 @@ pub(crate) fn callee_pure_by_options(call: &N, cx: &Cx) -> bool {
             Data::Dot { expr, .. } | Data::Sub { expr, .. } => Some(expr),
             _ => None,
         };
-        if receiver.is_some_and(|r| matches!(&r.data, Data::Symbol { name, .. } if name == "hasOwnProperty")) {
+        if receiver.is_some_and(
+            |r| matches!(&r.data, Data::Symbol { name, .. } if name == "hasOwnProperty"),
+        ) {
             let bad = match args.first() {
                 None => true,
                 Some(arg) => match crate::eval::evaluate(arg, cx) {
                     Some(Lit::Null | Lit::Undef) => true,
                     Some(_) => false,
-                    None => matches!(&arg.data, Data::Symbol { name, kind: SymKind::Ref, .. } if !cx.declared_ref(arg, name)),
+                    None => {
+                        matches!(&arg.data, Data::Symbol { name, kind: SymKind::Ref, .. } if !cx.declared_ref(arg, name))
+                    }
                 },
             };
             if bad {
                 return false;
             }
         }
-        if matches!(&expr.data, Data::Symbol { name, kind: SymKind::Ref, .. } if !cx.declared_ref(expr, name) && global_pure_fn(name)) {
+        if matches!(&expr.data, Data::Symbol { name, kind: SymKind::Ref, .. } if !cx.declared_ref(expr, name) && global_pure_fn(name))
+        {
             return true;
         }
-        if let Data::Dot { expr: inner, prop, .. } = &expr.data {
+        if let Data::Dot {
+            expr: inner, prop, ..
+        } = &expr.data
+        {
             let name = match &inner.data {
-                Data::Symbol { name, kind: SymKind::Ref, .. } if !cx.declared_ref(inner, name) => Some(name),
+                Data::Symbol {
+                    name,
+                    kind: SymKind::Ref,
+                    ..
+                } if !cx.declared_ref(inner, name) => Some(name),
                 _ => None,
             };
             if name.is_some_and(|name| is_pure_native_static_fn(name, prop)) {
@@ -1744,20 +2061,37 @@ pub(crate) fn unsafe_function(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N>
     if !cx.opts.unsafe_function {
         return None;
     }
-    let Data::Symbol { name, kind: SymKind::Ref, .. } = &expr.data else {
+    let Data::Symbol {
+        name,
+        kind: SymKind::Ref,
+        ..
+    } = &expr.data
+    else {
         return None;
     };
     if name != "Function" || cx.declared_ref(expr, name) {
         return None;
     }
     if args.is_empty() {
-        let f = atom(n, Data::Func { kind: ast::FuncKind::Expr, name: None, args: Vec::new(), body: Vec::new(), async_: false, generator: false });
+        let f = atom(
+            n,
+            Data::Func {
+                kind: ast::FuncKind::Expr,
+                name: None,
+                args: Vec::new(),
+                body: Vec::new(),
+                async_: false,
+                generator: false,
+            },
+        );
         return Some(crate::eval::fold(&f, cx));
     }
     let mut texts = Vec::new();
     for arg in args {
         match &arg.data {
-            Data::String { value, units: None, .. } => texts.push(value.clone()),
+            Data::String {
+                value, units: None, ..
+            } => texts.push(value.clone()),
             _ => return None,
         }
     }
@@ -1769,30 +2103,63 @@ pub(crate) fn unsafe_function(n: &N, expr: &N, args: &[N], cx: &Cx) -> Option<N>
     let ast = crate::compress(&ast, &raw);
     // The outer compressor's per-run state is its own again.
     set_raw_options(&raw);
-    let mopts = scope::MangleOptions { ie8: cx.opts.ie8, module: cx.opts.module, ..Default::default() };
+    let mopts = scope::MangleOptions {
+        ie8: cx.opts.ie8,
+        module: cx.opts.module,
+        ..Default::default()
+    };
     let mangled = scope::mangle(&ast, &mopts).ok()?;
     let mut fun = None;
     ast::walk(&ast, &mut |c| {
-        if fun.is_none() && matches!(c.data, Data::Func { kind: ast::FuncKind::Expr | ast::FuncKind::Arrow, .. }) {
+        if fun.is_none()
+            && matches!(
+                c.data,
+                Data::Func {
+                    kind: ast::FuncKind::Expr | ast::FuncKind::Arrow,
+                    ..
+                }
+            )
+        {
             fun = Some(Rc::clone(c));
         }
         fun.is_some()
     });
     let fun = fun?;
-    let Data::Func { args: fargs, body: fbody, .. } = &fun.data else {
+    let Data::Func {
+        args: fargs,
+        body: fbody,
+        ..
+    } = &fun.data
+    else {
         return None;
     };
     let print = |node: &N| codegen::print_mangled(node, &mangled.names, &mangled.privates);
     let names: Vec<String> = fargs.iter().map(print).collect();
     // `AST_BlockStatement.prototype._codegen.call(fun, ..)`, then `/^{|}$/g` removed.
-    let block = print(&ast::Node::new(Data::Block { body: fbody.clone() }));
+    let block = print(&ast::Node::new(Data::Block {
+        body: fbody.clone(),
+    }));
     let inner = block.strip_prefix('{').unwrap_or(&block);
     let inner = inner.strip_suffix('}').unwrap_or(inner);
-    let Data::Call { expr: callee, optional, is_new, .. } = &n.data else {
+    let Data::Call {
+        expr: callee,
+        optional,
+        is_new,
+        ..
+    } = &n.data
+    else {
         return None;
     };
     let last = args.last()?;
     let new_args = vec![string(n, names.join(",")), string(last, inner.to_string())];
     // `self.args = [..]; return self`.
-    Some(crate::eval::edit(n, Data::Call { expr: Rc::clone(callee), args: new_args, optional: *optional, is_new: *is_new }))
+    Some(crate::eval::edit(
+        n,
+        Data::Call {
+            expr: Rc::clone(callee),
+            args: new_args,
+            optional: *optional,
+            is_new: *is_new,
+        },
+    ))
 }

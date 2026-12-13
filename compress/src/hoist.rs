@@ -2,8 +2,8 @@
 //!
 //! Both run at the start of `Compressor.before`, before the scope is descended.
 
-use ast::{Data, DefKind, FuncKind, Key, N, Node, SymKind};
 use ast::fx::{FxHashMap as HashMap, FxHashSet as HashSet};
+use ast::{Data, DefKind, FuncKind, Key, Node, SymKind, N};
 use std::rc::Rc;
 
 use crate::syms::{self, SingleUse, SymTable};
@@ -33,7 +33,15 @@ pub fn take_assigned() -> Vec<(N, bool)> {
     ASSIGNED.with(|c| std::mem::take(&mut *c.borrow_mut()))
 }
 
-pub fn hoist(n: &N, hoist_props: bool, hoist_funs: bool, hoist_vars: bool, toplevel_vars: bool, top_retain: Option<&TopRetain>, table: Option<&SymTable>) -> N {
+pub fn hoist(
+    n: &N,
+    hoist_props: bool,
+    hoist_funs: bool,
+    hoist_vars: bool,
+    toplevel_vars: bool,
+    top_retain: Option<&TopRetain>,
+    table: Option<&SymTable>,
+) -> N {
     let n = if hoist_props {
         hoist_properties(n, toplevel_vars, top_retain, table)
     } else {
@@ -48,7 +56,9 @@ pub fn hoist(n: &N, hoist_props: bool, hoist_funs: bool, hoist_vars: bool, tople
 
 /// terser `index.js` `AST_Scope.hoist_declarations`.
 fn hoist_declarations(n: &N, hoist_funs: bool, hoist_vars: bool) -> N {
-    let Some(orig_body) = scope_body(n) else { return Rc::clone(n) };
+    let Some(orig_body) = scope_body(n) else {
+        return Rc::clone(n);
+    };
     // `walk(self, ..)` counts the `var` statements outside nested scopes.
     let mut h = Hoister {
         hoist_funs,
@@ -60,7 +70,10 @@ fn hoist_declarations(n: &N, hoist_funs: bool, hoist_vars: bool) -> N {
     };
     // `self.transform(tt)`: the parameters hold nothing it rewrites; only body
     // statements are a direct child (`tt.parent() === self`).
-    let mut body: Vec<N> = orig_body.iter().map(|c| h.rewrite(c, Parent::Scope)).collect();
+    let mut body: Vec<N> = orig_body
+        .iter()
+        .map(|c| h.rewrite(c, Parent::Scope))
+        .collect();
     if h.vars_found > 0 {
         // Collect only vars which don't show up in self's arguments list.
         let mut params: HashSet<String> = HashSet::default();
@@ -83,7 +96,9 @@ fn hoist_declarations(n: &N, hoist_funs: bool, hoist_vars: bool) -> N {
             if params.contains(&name) {
                 continue;
             }
-            let Data::VarDef { name: sym, .. } = &def.data else { continue };
+            let Data::VarDef { name: sym, .. } = &def.data else {
+                continue;
+            };
             let copy = vardef(&def, sym, None);
             defs.push((name, copy, false));
         }
@@ -97,21 +112,31 @@ fn hoist_declarations(n: &N, hoist_funs: bool, hoist_vars: bool) -> N {
                         if defs[idx].2 {
                             break;
                         }
-                        let Data::Assign { right, .. } = &expr.data else { unreachable!() };
+                        let Data::Assign { right, .. } = &expr.data else {
+                            unreachable!()
+                        };
                         merge_value(&mut defs, idx, right);
                         body.remove(i);
                         continue;
                     }
                     if let Data::Seq { exprs } = &expr.data {
-                        if let Some(idx) = exprs.first().and_then(|first| assign_target(first, &defs)) {
+                        if let Some(idx) =
+                            exprs.first().and_then(|first| assign_target(first, &defs))
+                        {
                             if defs[idx].2 {
                                 break;
                             }
-                            let Data::Assign { right, .. } = &exprs[0].data else { unreachable!() };
+                            let Data::Assign { right, .. } = &exprs[0].data else {
+                                unreachable!()
+                            };
                             merge_value(&mut defs, idx, right);
                             let mut rest: Vec<N> = exprs[1..].to_vec();
                             // keep: `self.body[i].body = make_sequence(expr, ..)` (index.js 855).
-                            let rest = if rest.len() == 1 { rest.pop().unwrap() } else { seq_node(&expr, rest) };
+                            let rest = if rest.len() == 1 {
+                                rest.pop().unwrap()
+                            } else {
+                                seq_node(&expr, rest)
+                            };
                             body[i] = edit(&body[i], Data::Simple { body: rest });
                             continue;
                         }
@@ -149,7 +174,15 @@ fn hoist_declarations(n: &N, hoist_funs: bool, hoist_vars: bool) -> N {
 
 /// `expr` is `name = value` for a hoisted name: its index in `defs`.
 fn assign_target(expr: &N, defs: &[(String, N, bool)]) -> Option<usize> {
-    let Data::Assign { op, left, logical: false, .. } = &expr.data else { return None };
+    let Data::Assign {
+        op,
+        left,
+        logical: false,
+        ..
+    } = &expr.data
+    else {
+        return None;
+    };
     if op != "=" {
         return None;
     }
@@ -160,9 +193,17 @@ fn assign_target(expr: &N, defs: &[(String, N, bool)]) -> Option<usize> {
 /// `def.value = ..; remove(defs, def); defs.push(def)`.
 fn merge_value(defs: &mut Vec<(String, N, bool)>, idx: usize, value: &N) {
     let (name, def, _) = defs.remove(idx);
-    let Data::VarDef { name: sym, .. } = &def.data else { unreachable!() };
+    let Data::VarDef { name: sym, .. } = &def.data else {
+        unreachable!()
+    };
     // keep: `def.value = expr.right` on the cloned definition (index.js 838, 852).
-    let def = edit(&def, Data::VarDef { name: Rc::clone(sym), value: Some(Rc::clone(value)) });
+    let def = edit(
+        &def,
+        Data::VarDef {
+            name: Rc::clone(sym),
+            value: Some(Rc::clone(value)),
+        },
+    );
     defs.push((name, def, true));
 }
 
@@ -206,13 +247,22 @@ impl Hoister {
                 self.dirs.push(Rc::clone(n));
                 return empty(n);
             }
-            Data::Func { kind: FuncKind::Decl, .. } if self.hoist_funs && parent == Parent::Scope => {
+            Data::Func {
+                kind: FuncKind::Decl,
+                ..
+            } if self.hoist_funs && parent == Parent::Scope => {
                 self.hoisted.push(Rc::clone(n));
                 return empty(n);
             }
-            Data::Defs { kind: DefKind::Var, defs, .. } if self.hoist_vars && !defs.iter().any(is_destructuring_def) => {
+            Data::Defs {
+                kind: DefKind::Var,
+                defs,
+                ..
+            } if self.hoist_vars && !defs.iter().any(is_destructuring_def) => {
                 for def in defs {
-                    let Data::VarDef { name, .. } = &def.data else { continue };
+                    let Data::VarDef { name, .. } = &def.data else {
+                        continue;
+                    };
                     if let Some(sym) = sym_name(name) {
                         match self.vars.iter_mut().find(|(k, _)| k == sym) {
                             Some(slot) => slot.1 = Rc::clone(def),
@@ -225,7 +275,9 @@ impl Hoister {
                 return match (parent, seq) {
                     (Parent::ForInInit, Some(seq)) => seq,
                     (Parent::ForInInit, None) => {
-                        let Data::VarDef { name, .. } = &defs[0].data else { unreachable!() };
+                        let Data::VarDef { name, .. } = &defs[0].data else {
+                            unreachable!()
+                        };
                         // `make_node(AST_SymbolRef, def, def)`.
                         sym_ref(name)
                     }
@@ -237,37 +289,81 @@ impl Hoister {
                 };
             }
             // To avoid descending in nested scopes.
-            Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. } => return Rc::clone(n),
+            Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. } => {
+                return Rc::clone(n)
+            }
             _ => {}
         }
         match &n.data {
-            Data::For { init, cond, step, body } => {
+            Data::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
                 let init_m = match init {
                     Some(i) => {
                         let m = self.rewrite(i, Parent::ForInit);
-                        if matches!(m.data, Data::Empty) && !Rc::ptr_eq(&m, i) { None } else { Some(m) }
+                        if matches!(m.data, Data::Empty) && !Rc::ptr_eq(&m, i) {
+                            None
+                        } else {
+                            Some(m)
+                        }
                     }
                     None => None,
                 };
                 let cond_m = cond.as_ref().map(|c| self.rewrite(c, Parent::Other));
                 let step_m = step.as_ref().map(|c| self.rewrite(c, Parent::Other));
                 let body_m = self.rewrite(body, Parent::Other);
-                if same_opt(init, &init_m) && same_opt(cond, &cond_m) && same_opt(step, &step_m) && Rc::ptr_eq(body, &body_m) {
+                if same_opt(init, &init_m)
+                    && same_opt(cond, &cond_m)
+                    && same_opt(step, &step_m)
+                    && Rc::ptr_eq(body, &body_m)
+                {
                     return Rc::clone(n);
                 }
                 // keep: the transformer's `descend` (index.js 767-807).
-                edit(n, Data::For { init: init_m, cond: cond_m, step: step_m, body: body_m })
+                edit(
+                    n,
+                    Data::For {
+                        init: init_m,
+                        cond: cond_m,
+                        step: step_m,
+                        body: body_m,
+                    },
+                )
             }
-            Data::ForIn { init, object, body } | Data::ForOf { init, object, body, .. } => {
+            Data::ForIn { init, object, body }
+            | Data::ForOf {
+                init, object, body, ..
+            } => {
                 let init_m = self.rewrite(init, Parent::ForInInit);
                 let object_m = self.rewrite(object, Parent::Other);
                 let body_m = self.rewrite(body, Parent::Other);
-                if Rc::ptr_eq(init, &init_m) && Rc::ptr_eq(object, &object_m) && Rc::ptr_eq(body, &body_m) {
+                if Rc::ptr_eq(init, &init_m)
+                    && Rc::ptr_eq(object, &object_m)
+                    && Rc::ptr_eq(body, &body_m)
+                {
                     return Rc::clone(n);
                 }
                 match &n.data {
-                    Data::ForOf { await_, .. } => edit(n, Data::ForOf { init: init_m, object: object_m, body: body_m, await_: *await_ }),
-                    _ => edit(n, Data::ForIn { init: init_m, object: object_m, body: body_m }),
+                    Data::ForOf { await_, .. } => edit(
+                        n,
+                        Data::ForOf {
+                            init: init_m,
+                            object: object_m,
+                            body: body_m,
+                            await_: *await_,
+                        },
+                    ),
+                    _ => edit(
+                        n,
+                        Data::ForIn {
+                            init: init_m,
+                            object: object_m,
+                            body: body_m,
+                        },
+                    ),
                 }
             }
             _ => finish_map(n, |c| self.rewrite(c, Parent::Other)),
@@ -291,10 +387,20 @@ fn is_destructuring_def(def: &N) -> bool {
 fn to_assignments(span: &N, defs: &[N]) -> Option<N> {
     let mut assigns = Vec::new();
     for def in defs {
-        let Data::VarDef { name, value } = &def.data else { continue };
+        let Data::VarDef { name, value } = &def.data else {
+            continue;
+        };
         if let Some(value) = value {
             let refer = sym_ref(name);
-            assigns.push(finish(def, Data::Assign { op: "=".into(), left: refer, right: Rc::clone(value), logical: false }));
+            assigns.push(finish(
+                def,
+                Data::Assign {
+                    op: "=".into(),
+                    left: refer,
+                    right: Rc::clone(value),
+                    logical: false,
+                },
+            ));
         }
         // `fixed = false`, `eliminated++`, `replaced--`: the caller applies them.
         ASSIGNED.with(|c| c.borrow_mut().push((Rc::clone(name), value.is_some())));
@@ -317,21 +423,37 @@ fn count_vars(list: &[N]) -> i32 {
 fn count_node(n: &N, count: &mut i32) {
     match &n.data {
         Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. } => {}
-        Data::Defs { kind: DefKind::Var, .. } => *count += 1,
+        Data::Defs {
+            kind: DefKind::Var, ..
+        } => *count += 1,
         _ => ast::walk_children(n, &mut |c| count_node(c, count)),
     }
 }
 
 /// terser `index.js` `hoist_properties`.
-fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&TopRetain>, table: Option<&SymTable>) -> N {
-    let Some(table) = table else { return Rc::clone(n) };
-    let Some(&scope) = table.scope_of(n).as_ref() else { return Rc::clone(n) };
+fn hoist_properties(
+    n: &N,
+    toplevel_vars: bool,
+    top_retain: Option<&TopRetain>,
+    table: Option<&SymTable>,
+) -> N {
+    let Some(table) = table else {
+        return Rc::clone(n);
+    };
+    let Some(&scope) = table.scope_of(n).as_ref() else {
+        return Rc::clone(n);
+    };
     // The definitions of this scope that could be hoisted, by what the definition alone says
     // (`collect_props` checks the declaration too). Most scopes have none.
     let cands: HashSet<usize> = table
         .scope_defs
         .get(&scope)
-        .map(|ids| ids.iter().copied().filter(|&id| may_hoist(&table.defs[id], scope, toplevel_vars, top_retain)).collect())
+        .map(|ids| {
+            ids.iter()
+                .copied()
+                .filter(|&id| may_hoist(&table.defs[id], scope, toplevel_vars, top_retain))
+                .collect()
+        })
         .unwrap_or_default();
     if cands.is_empty() {
         return Rc::clone(n);
@@ -340,7 +462,18 @@ fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&TopRetain>, 
     // The names in scope, built on the first new variable (most scopes hoist nothing).
     let mut used = None;
     let mut uses = None;
-    collect_props(n, n, table, scope, toplevel_vars, top_retain, &cands, &mut used, &mut uses, &mut plan);
+    collect_props(
+        n,
+        n,
+        table,
+        scope,
+        toplevel_vars,
+        top_retain,
+        &cands,
+        &mut used,
+        &mut uses,
+        &mut plan,
+    );
     if plan.is_empty() {
         return Rc::clone(n);
     }
@@ -357,56 +490,156 @@ fn hoist_properties(n: &N, toplevel_vars: bool, top_retain: Option<&TopRetain>, 
 }
 
 /// The conditions of `collect_props` that are about the definition only.
-fn may_hoist(d: &syms::SymbolDef, scope: usize, toplevel_vars: bool, top_retain: Option<&TopRetain>) -> bool {
-    let exposed = d.exported || d.export_listed || (d.global && if d.is_defun { false } else { !toplevel_vars });
-    if d.scope != scope || d.assignments != 0 || d.direct_access || d.escaped == 1 || d.single_use != SingleUse::No || exposed || (d.global && top_retain.is_some_and(|t| t.retains(&d.name))) {
+fn may_hoist(
+    d: &syms::SymbolDef,
+    scope: usize,
+    toplevel_vars: bool,
+    top_retain: Option<&TopRetain>,
+) -> bool {
+    let exposed = d.exported
+        || d.export_listed
+        || (d.global && if d.is_defun { false } else { !toplevel_vars });
+    if d.scope != scope
+        || d.assignments != 0
+        || d.direct_access
+        || d.escaped == 1
+        || d.single_use != SingleUse::No
+        || exposed
+        || (d.global && top_retain.is_some_and(|t| t.retains(&d.name)))
+    {
         return false;
     }
     let Some(fixed) = &d.fixed else { return false };
-    let Data::Object { props } = &fixed.data else { return false };
-    !props.is_empty() && props.iter().all(|p| matches!(&p.data, Data::Prop { key: Key::Static { .. }, method: None, .. }))
+    let Data::Object { props } = &fixed.data else {
+        return false;
+    };
+    !props.is_empty()
+        && props.iter().all(|p| {
+            matches!(
+                &p.data,
+                Data::Prop {
+                    key: Key::Static { .. },
+                    method: None,
+                    ..
+                }
+            )
+        })
 }
 
-fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars: bool, top_retain: Option<&TopRetain>, cands: &HashSet<usize>, used: &mut Option<HashSet<String>>, uses: &mut Option<HashMap<usize, PropUses>>, plan: &mut HashMap<usize, Hoisted>) {
-    if syms::ptr(n) != syms::ptr(root) && matches!(n.data, Data::Func { .. } | Data::StaticBlock { .. }) {
+fn collect_props(
+    root: &N,
+    n: &N,
+    table: &SymTable,
+    scope: usize,
+    toplevel_vars: bool,
+    top_retain: Option<&TopRetain>,
+    cands: &HashSet<usize>,
+    used: &mut Option<HashSet<String>>,
+    uses: &mut Option<HashMap<usize, PropUses>>,
+    plan: &mut HashMap<usize, Hoisted>,
+) {
+    if syms::ptr(n) != syms::ptr(root)
+        && matches!(n.data, Data::Func { .. } | Data::StaticBlock { .. })
+    {
         return;
     }
-    if let Data::Defs { kind: DefKind::Var | DefKind::Let | DefKind::Const, defs, .. } = &n.data {
+    if let Data::Defs {
+        kind: DefKind::Var | DefKind::Let | DefKind::Const,
+        defs,
+        ..
+    } = &n.data
+    {
         for def in defs {
-            let Data::VarDef { name, value: Some(value) } = &def.data else { continue };
-            let Some(id) = table.def_of(name) else { continue };
-            if !cands.contains(&id) { continue }
+            let Data::VarDef {
+                name,
+                value: Some(value),
+            } = &def.data
+            else {
+                continue;
+            };
+            let Some(id) = table.def_of(name) else {
+                continue;
+            };
+            if !cands.contains(&id) {
+                continue;
+            }
             // terser `sym.scope === self`: a `var` declared in a nested block keeps
             // that block as its scope.
-            if table.block_vars.contains(&name.id()) { continue }
+            if table.block_vars.contains(&name.id()) {
+                continue;
+            }
             let d = &table.defs[id];
-            let exposed = d.exported || d.export_listed || (d.global && if d.is_defun { false } else { !toplevel_vars });
-            if d.scope != scope || d.assignments != 0 || d.direct_access || d.escaped == 1 || d.single_use != SingleUse::No || exposed || (d.global && top_retain.is_some_and(|t| t.retains(&d.name))) {
+            let exposed = d.exported
+                || d.export_listed
+                || (d.global && if d.is_defun { false } else { !toplevel_vars });
+            if d.scope != scope
+                || d.assignments != 0
+                || d.direct_access
+                || d.escaped == 1
+                || d.single_use != SingleUse::No
+                || exposed
+                || (d.global && top_retain.is_some_and(|t| t.retains(&d.name)))
+            {
                 continue;
             }
             let Some(fixed) = &d.fixed else { continue };
             // `sym.fixed_value() === node.value` (index.js 902): the same node, by id (a rebuild
             // that keeps the id is terser's in-place edit of that object).
-            if fixed.id() != value.id() { continue }
-            let Data::Object { props } = &value.data else { continue };
+            if fixed.id() != value.id() {
+                continue;
+            }
+            let Data::Object { props } = &value.data else {
+                continue;
+            };
             // terser refuses a spread or a computed key only. Any other value is hoisted:
             // `reduce_vars` already gave a method call that may read `this` no fixed value
             // (`is_modified`), and a read of a getter or a method makes `direct_access`
             // (`read_property` gives nothing). An object with a getter or a method that is
             // never read is dropped either way, so those stay refused here.
-            if props.is_empty() || !props.iter().all(|p| matches!(&p.data, Data::Prop { key: Key::Static { .. }, method: None, .. })) { continue }
-            let keys: HashSet<String> = props.iter().filter_map(|p| match &p.data {
-                Data::Prop { key: Key::Static { name, .. }, .. } => Some(name.clone()),
-                _ => None,
-            }).collect();
-            if !uses_are_props(uses.get_or_insert_with(|| prop_uses(root, table, cands)), id, &keys) { continue }
+            if props.is_empty()
+                || !props.iter().all(|p| {
+                    matches!(
+                        &p.data,
+                        Data::Prop {
+                            key: Key::Static { .. },
+                            method: None,
+                            ..
+                        }
+                    )
+                })
+            {
+                continue;
+            }
+            let keys: HashSet<String> = props
+                .iter()
+                .filter_map(|p| match &p.data {
+                    Data::Prop {
+                        key: Key::Static { name, .. },
+                        ..
+                    } => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
+            if !uses_are_props(
+                uses.get_or_insert_with(|| prop_uses(root, table, cands)),
+                id,
+                &keys,
+            ) {
+                continue;
+            }
             let mut mapped = HashMap::default();
             let base = &d.name;
             // terser names the new variables in property order.
-            let ordered: Vec<String> = props.iter().filter_map(|p| match &p.data {
-                Data::Prop { key: Key::Static { name, .. }, .. } => Some(name.clone()),
-                _ => None,
-            }).collect();
+            let ordered: Vec<String> = props
+                .iter()
+                .filter_map(|p| match &p.data {
+                    Data::Prop {
+                        key: Key::Static { name, .. },
+                        ..
+                    } => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
             // One new variable per property; a repeated key reads the last one
             // (`defs.set(String(key), ...)`).
             let mut names = Vec::new();
@@ -417,11 +650,30 @@ fn collect_props(root: &N, n: &N, table: &SymTable, scope: usize, toplevel_vars:
                 names.push(fresh.clone());
                 mapped.insert(key.clone(), fresh);
             }
-            plan.insert(id, Hoisted { names, by_key: mapped });
+            plan.insert(
+                id,
+                Hoisted {
+                    names,
+                    by_key: mapped,
+                },
+            );
         }
     }
     // terser's hoister is a TreeTransformer.
-    ast::transform_children(n, &mut |c| collect_props(root, c, table, scope, toplevel_vars, top_retain, cands, &mut *used, &mut *uses, plan));
+    ast::transform_children(n, &mut |c| {
+        collect_props(
+            root,
+            c,
+            table,
+            scope,
+            toplevel_vars,
+            top_retain,
+            cands,
+            &mut *used,
+            &mut *uses,
+            plan,
+        )
+    });
 }
 
 /// How a scope uses each definition (`prop_uses`): only as `x.key` / `x[key]` (the keys
@@ -439,7 +691,12 @@ struct PropUses {
 fn uses_are_props(uses: &HashMap<usize, PropUses>, id: usize, keys: &HashSet<String>) -> bool {
     match uses.get(&id) {
         None => true,
-        Some(u) => !u.bad && u.keys.iter().all(|k| k.as_ref().is_some_and(|k| keys.contains(k))),
+        Some(u) => {
+            !u.bad
+                && u.keys
+                    .iter()
+                    .all(|k| k.as_ref().is_some_and(|k| keys.contains(k)))
+        }
     }
 }
 
@@ -504,7 +761,8 @@ fn prop_uses(scope: &N, table: &SymTable, cands: &HashSet<usize>) -> HashMap<usi
                     }
                 }
                 Data::Assign { left: target, .. } | Data::Unary { expr: target, .. }
-                    if matches!(&n.data, Data::Assign { .. }) || matches!(&n.data, Data::Unary { op, .. } if matches!(op.as_str(), "++" | "--")) =>
+                    if matches!(&n.data, Data::Assign { .. })
+                        || matches!(&n.data, Data::Unary { op, .. } if matches!(op.as_str(), "++" | "--")) =>
                 {
                     if let Data::Dot { expr, .. } | Data::Sub { expr, .. } = &target.data {
                         if let Some(d) = self.cand(expr) {
@@ -513,7 +771,9 @@ fn prop_uses(scope: &N, table: &SymTable, cands: &HashSet<usize>) -> HashMap<usi
                         }
                     }
                 }
-                Data::Symbol { kind: SymKind::Ref, .. } => {
+                Data::Symbol {
+                    kind: SymKind::Ref, ..
+                } => {
                     if let Some(d) = self.cand(n) {
                         self.note(d, None);
                         return self.hide(n, d);
@@ -524,7 +784,14 @@ fn prop_uses(scope: &N, table: &SymTable, cands: &HashSet<usize>) -> HashMap<usi
             self.children(n);
         }
     }
-    let mut w = W { table, cands, root: scope.id(), skip: Vec::new(), funcs: Vec::new(), out: HashMap::default() };
+    let mut w = W {
+        table,
+        cands,
+        root: scope.id(),
+        skip: Vec::new(),
+        funcs: Vec::new(),
+        out: HashMap::default(),
+    };
     w.walk(scope);
     w.out
 }
@@ -536,7 +803,14 @@ pub(crate) fn sub_key(prop: &N) -> Option<String> {
     let constant = |n: &N| {
         matches!(
             n.data,
-            Data::String { .. } | Data::Number { .. } | Data::BigInt { .. } | Data::RegExp { .. } | Data::True | Data::False | Data::Null | Data::Infinity
+            Data::String { .. }
+                | Data::Number { .. }
+                | Data::BigInt { .. }
+                | Data::RegExp { .. }
+                | Data::True
+                | Data::False
+                | Data::Null
+                | Data::Infinity
         )
     };
     match &prop.data {
@@ -552,7 +826,13 @@ pub(crate) fn sub_key(prop: &N) -> Option<String> {
     }
 }
 
-fn rewrite_props(root: &N, n: &N, table: &SymTable, plan: &HashMap<usize, Hoisted>, inside: &HashSet<ast::NodeId>) -> N {
+fn rewrite_props(
+    root: &N,
+    n: &N,
+    table: &SymTable,
+    plan: &HashMap<usize, Hoisted>,
+    inside: &HashSet<ast::NodeId>,
+) -> N {
     // A nested function without a property read of a hoisted object stays as it is.
     if matches!(n.data, Data::Func { .. }) && n.id() != root.id() && !inside.contains(&n.id()) {
         return Rc::clone(n);
@@ -562,17 +842,34 @@ fn rewrite_props(root: &N, n: &N, table: &SymTable, plan: &HashMap<usize, Hoiste
             let mut out = Vec::new();
             let mut changed = false;
             for def in defs {
-                if let Data::VarDef { name, value: Some(value) } = &def.data {
+                if let Data::VarDef {
+                    name,
+                    value: Some(value),
+                } = &def.data
+                {
                     if let Some(id) = table.def_of(name) {
                         if let Some(keys) = plan.get(&id) {
                             if let Data::Object { props } = &value.data {
                                 let mut names = keys.names.iter();
                                 for prop in props {
-                                    let Data::Prop { key: Key::Static { .. }, value, .. } = &prop.data else { continue };
+                                    let Data::Prop {
+                                        key: Key::Static { .. },
+                                        value,
+                                        ..
+                                    } = &prop.data
+                                    else {
+                                        continue;
+                                    };
                                     let Some(fresh) = names.next() else { continue };
                                     let sym = sym_node(prop, fresh, sym_kind(*kind));
-                                    CREATED.with(|c| c.borrow_mut().push((fresh.clone(), id, Rc::clone(&sym))));
-                                    out.push(vardef(prop, &sym, Some(rewrite_props(root, value, table, plan, inside))));
+                                    CREATED.with(|c| {
+                                        c.borrow_mut().push((fresh.clone(), id, Rc::clone(&sym)))
+                                    });
+                                    out.push(vardef(
+                                        prop,
+                                        &sym,
+                                        Some(rewrite_props(root, value, table, plan, inside)),
+                                    ));
                                 }
                                 changed = true;
                                 continue;
@@ -588,9 +885,18 @@ fn rewrite_props(root: &N, n: &N, table: &SymTable, plan: &HashMap<usize, Hoiste
                 return Rc::clone(n);
             }
             // keep: `MAP.splice` into the definitions list, in place.
-            edit(n, Data::Defs { kind: *kind, defs: out, await_: *await_ })
+            edit(
+                n,
+                Data::Defs {
+                    kind: *kind,
+                    defs: out,
+                    await_: *await_,
+                },
+            )
         }
-        Data::Dot { expr, prop, .. } if expr_plan(table, expr, plan).is_some_and(|keys| keys.contains_key(prop)) => {
+        Data::Dot { expr, prop, .. }
+            if expr_plan(table, expr, plan).is_some_and(|keys| keys.contains_key(prop)) =>
+        {
             let id = table.def_of(expr).unwrap();
             let fresh = expr_plan(table, expr, plan).unwrap().get(prop).unwrap();
             let r = sym_ref_named(n, fresh);
@@ -613,7 +919,11 @@ fn rewrite_props(root: &N, n: &N, table: &SymTable, plan: &HashMap<usize, Hoiste
     }
 }
 
-fn expr_plan<'a>(table: &SymTable, expr: &N, plan: &'a HashMap<usize, Hoisted>) -> Option<&'a HashMap<String, String>> {
+fn expr_plan<'a>(
+    table: &SymTable,
+    expr: &N,
+    plan: &'a HashMap<usize, Hoisted>,
+) -> Option<&'a HashMap<String, String>> {
     let id = table.def_of(expr)?;
     plan.get(&id).map(|h| &h.by_key)
 }
@@ -637,7 +947,9 @@ fn visible_names(table: &SymTable, scope: usize) -> HashSet<String> {
         }
         cursor = table.scope_parent.get(id).copied().flatten();
         guard += 1;
-        if guard > 10_000 { break }
+        if guard > 10_000 {
+            break;
+        }
     }
     let fn_scope = table.fn_of.get(scope).copied().unwrap_or(scope);
     for def in &table.defs {
@@ -665,10 +977,18 @@ fn fresh_name(tentative: &str, used: &HashSet<String>) -> String {
 fn sanitize(name: &str) -> String {
     let mut out = String::new();
     for (i, ch) in name.chars().enumerate() {
-        let ok = if i == 0 { ch.is_ascii_alphabetic() || ch == '_' || ch == '$' } else { ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' };
+        let ok = if i == 0 {
+            ch.is_ascii_alphabetic() || ch == '_' || ch == '$'
+        } else {
+            ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'
+        };
         out.push(if ok { ch } else { '_' });
     }
-    if out.is_empty() { "_".into() } else { out }
+    if out.is_empty() {
+        "_".into()
+    } else {
+        out
+    }
 }
 
 fn sym_kind(kind: DefKind) -> SymKind {
@@ -699,15 +1019,35 @@ fn sym_ref_named(span: &N, name: &str) -> N {
 }
 
 fn sym_node(span: &N, name: &str, kind: SymKind) -> N {
-    finish(span, Data::Symbol { name: name.into(), kind, quote: None })
+    finish(
+        span,
+        Data::Symbol {
+            name: name.into(),
+            kind,
+            quote: None,
+        },
+    )
 }
 
 fn vardef(span: &N, name: &N, value: Option<N>) -> N {
-    finish(span, Data::VarDef { name: Rc::clone(name), value })
+    finish(
+        span,
+        Data::VarDef {
+            name: Rc::clone(name),
+            value,
+        },
+    )
 }
 
 fn defs_node(span: &N, defs: Vec<N>) -> N {
-    finish(span, Data::Defs { kind: DefKind::Var, defs, await_: false })
+    finish(
+        span,
+        Data::Defs {
+            kind: DefKind::Var,
+            defs,
+            await_: false,
+        },
+    )
 }
 
 fn simple(span: &N, body: N) -> N {
@@ -724,7 +1064,9 @@ fn seq_node(span: &N, exprs: Vec<N>) -> N {
 
 fn scope_body(n: &N) -> Option<&[N]> {
     match &n.data {
-        Data::Toplevel { body } | Data::Func { body, .. } | Data::StaticBlock { body } => Some(body),
+        Data::Toplevel { body } | Data::Func { body, .. } | Data::StaticBlock { body } => {
+            Some(body)
+        }
         _ => None,
     }
 }
@@ -734,9 +1076,24 @@ fn with_body(n: &N, body: Vec<N>) -> N {
     match &n.data {
         Data::Toplevel { .. } => edit(n, Data::Toplevel { body }),
         Data::StaticBlock { .. } => edit(n, Data::StaticBlock { body }),
-        Data::Func { kind, name, args, async_, generator, .. } => edit(n, Data::Func {
-            kind: *kind, name: name.clone(), args: args.clone(), body, async_: *async_, generator: *generator,
-        }),
+        Data::Func {
+            kind,
+            name,
+            args,
+            async_,
+            generator,
+            ..
+        } => edit(
+            n,
+            Data::Func {
+                kind: *kind,
+                name: name.clone(),
+                args: args.clone(),
+                body,
+                async_: *async_,
+                generator: *generator,
+            },
+        ),
         _ => Rc::clone(n),
     }
 }

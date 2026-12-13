@@ -49,7 +49,9 @@ fn main() {
     for file in &files {
         let src = std::fs::read_to_string(file).expect("read input");
         // Warm-up; also the output size.
-        let out_len = terser::minify(&src, &opts).map(|o| o.code.len()).unwrap_or(0);
+        let out_len = terser::minify(&src, &opts)
+            .map(|o| o.code.as_deref().map_or(0, str::len))
+            .unwrap_or(0);
         ast::prof::take();
         let mut totals = Vec::new();
         let mut phases: Vec<(&'static str, Vec<f64>)> = Vec::new();
@@ -66,16 +68,29 @@ fn main() {
             }
         }
         let total = median(&mut totals);
-        let phases: Vec<(&str, f64)> = phases.into_iter().map(|(n, mut v)| (n, median(&mut v))).collect();
+        let phases: Vec<(&str, f64)> = phases
+            .into_iter()
+            .map(|(n, mut v)| (n, median(&mut v)))
+            .collect();
         if json {
-            let ph: serde_json::Map<String, serde_json::Value> = phases.iter().map(|(n, ms)| (n.to_string(), (*ms).into())).collect();
+            let ph: serde_json::Map<String, serde_json::Value> = phases
+                .iter()
+                .map(|(n, ms)| (n.to_string(), (*ms).into()))
+                .collect();
             println!(
                 "{}",
                 serde_json::json!({ "file": file, "bytes": src.len(), "out": out_len, "runs": runs, "ms": total, "phases": ph })
             );
         } else {
-            let ph: Vec<String> = phases.iter().map(|(n, ms)| format!("{n}={ms:.1}")).collect();
-            println!("{total:9.1} ms  {:>8} B  {file}\n             {}", src.len(), ph.join(" "));
+            let ph: Vec<String> = phases
+                .iter()
+                .map(|(n, ms)| format!("{n}={ms:.1}"))
+                .collect();
+            println!(
+                "{total:9.1} ms  {:>8} B  {file}\n             {}",
+                src.len(),
+                ph.join(" ")
+            );
         }
     }
 }

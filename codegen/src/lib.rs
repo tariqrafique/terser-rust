@@ -7,8 +7,10 @@ mod options;
 
 pub use options::{Comments, OutputOptions};
 
-use ast::{is_basic_identifier, Comment, Data, DefKind, FuncKind, Key, MethodKind, N, SymKind};
 use ast::fx::FxMap;
+use ast::{
+    is_basic_identifier, Comment, Data, DefKind, FuncKind, Key, MethodKind, SymKind, Tok, N,
+};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -48,7 +50,9 @@ struct IdBits(Vec<u64>);
 impl IdBits {
     #[inline]
     fn contains(&self, id: &u32) -> bool {
-        self.0.get((*id >> 6) as usize).is_some_and(|w| w & (1u64 << (*id & 63)) != 0)
+        self.0
+            .get((*id >> 6) as usize)
+            .is_some_and(|w| w & (1u64 << (*id & 63)) != 0)
     }
 
     #[inline]
@@ -87,14 +91,16 @@ pub fn with_comment_counts<R>(all: u64, some: u64, f: impl FnOnce() -> R) -> R {
 
 /// Whether `comment_filter` keeps none of the comments counted by [`with_comment_counts`].
 fn prints_no_comment(opts: &OutputOptions) -> bool {
-    let Some((all, some)) = COMMENTS.with(|c| c.get()) else { return false };
+    let Some((all, some)) = COMMENTS.with(|c| c.get()) else {
+        return false;
+    };
     if opts.preserve_annotations {
         return all == 0;
     }
     match &opts.comments {
         Comments::None => true,
         Comments::Some => some == 0,
-        Comments::All | Comments::Regex(_) => all == 0,
+        Comments::All | Comments::Regex(_) | Comments::Callback(_) => all == 0,
     }
 }
 
@@ -134,7 +140,13 @@ fn print_impl(root: &N, opts: &OutputOptions, readonly: bool) -> String {
     print_names(root, opts, readonly, None, None)
 }
 
-fn print_names(root: &N, opts: &OutputOptions, readonly: bool, names: Option<&Names>, privates: Option<&HashMap<String, String>>) -> String {
+fn print_names(
+    root: &N,
+    opts: &OutputOptions,
+    readonly: bool,
+    names: Option<&Names>,
+    privates: Option<&HashMap<String, String>>,
+) -> String {
     print_names_internal(root, opts, readonly, names, privates, false).0
 }
 
@@ -173,7 +185,10 @@ fn print_names_internal(
     let (mut out, mut code, mut mappings) = run(false);
     #[cfg(debug_assertions)]
     if out.no_comments && !out.redo {
-        assert!(run(true).1 == code, "print: leaving the comment lists alone changed the output");
+        assert!(
+            run(true).1 == code,
+            "print: leaving the comment lists alone changed the output"
+        );
     }
     if out.redo {
         (out, code, mappings) = run(true);
@@ -187,7 +202,12 @@ pub fn print_mangled(root: &N, names: &Names, privates: &HashMap<String, String>
 }
 
 /// [`print_mangled`] with the given format options.
-pub fn print_mangled_with(root: &N, names: &Names, privates: &HashMap<String, String>, opts: &OutputOptions) -> String {
+pub fn print_mangled_with(
+    root: &N,
+    names: &Names,
+    privates: &HashMap<String, String>,
+    opts: &OutputOptions,
+) -> String {
     print_names(root, opts, false, Some(names), Some(privates))
 }
 
@@ -206,6 +226,7 @@ pub fn print_mangled_with_mappings(
 pub struct Mapping {
     pub generated_line: u32,
     pub generated_column: u32,
+    /// Source file key from the token's parse options.
     pub source: Option<String>,
     pub original_line: Option<u32>,
     pub original_column: Option<u32>,
@@ -238,7 +259,13 @@ enum Ev {
     /// A symbol's name at `at..at + len`.
     Sym { at: u32, len: u32, def: u32 },
     /// A name map at `at..at + len`.
-    Map { at: u32, len: u32, def: u32, import: bool, foreign: Box<str> },
+    Map {
+        at: u32,
+        len: u32,
+        def: u32,
+        import: bool,
+        foreign: Box<str>,
+    },
 }
 
 fn template_options(o: &OutputOptions) -> bool {
@@ -263,7 +290,9 @@ fn template_options(o: &OutputOptions) -> bool {
 }
 
 fn plain_name(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
 }
 
 fn key_source_name(key: &Key) -> Option<&str> {
@@ -281,13 +310,21 @@ fn name_map_text(out: &mut String, import: bool, foreign: &str, local: &str) {
         out.push_str(local);
         return;
     }
-    let (first, second) = if import { (foreign, local) } else { (local, foreign) };
+    let (first, second) = if import {
+        (foreign, local)
+    } else {
+        (local, foreign)
+    };
     out.push_str(first);
     if first.chars().last().is_some_and(ident_unit) {
         out.push(' ');
     }
     out.push_str("as");
-    if second.chars().next().is_some_and(|c| ident_char(c) || c == '\\') {
+    if second
+        .chars()
+        .next()
+        .is_some_and(|c| ident_char(c) || c == '\\')
+    {
         out.push(' ');
     }
     out.push_str(second);
@@ -305,7 +342,11 @@ fn source_len(root: &N) -> usize {
 
 /// See [`Template`]. `defs` is each symbol node's definition (by `Rc::as_ptr`), as
 /// [`Names::from_defs`] takes it.
-pub fn print_template(root: &N, opts: &OutputOptions, defs: &FxMap<usize, u32>) -> Option<Template> {
+pub fn print_template(
+    root: &N,
+    opts: &OutputOptions,
+    defs: &FxMap<usize, u32>,
+) -> Option<Template> {
     if !template_options(opts) || !matches!(root.data, Data::Toplevel { .. }) {
         return None;
     }
@@ -323,7 +364,10 @@ pub fn print_template(root: &N, opts: &OutputOptions, defs: &FxMap<usize, u32>) 
     #[cfg(debug_assertions)]
     if out.no_comments && !out.redo {
         let slow = run(true);
-        assert!(slow.buf == out.buf && slow.tmpl_abort == out.tmpl_abort, "print: leaving the comment lists alone changed the output");
+        assert!(
+            slow.buf == out.buf && slow.tmpl_abort == out.tmpl_abort,
+            "print: leaving the comment lists alone changed the output"
+        );
     }
     if out.redo {
         out = run(true);
@@ -332,7 +376,10 @@ pub fn print_template(root: &N, opts: &OutputOptions, defs: &FxMap<usize, u32>) 
         return None;
     }
     let events = std::mem::take(&mut out.events);
-    Some(Template { buf: out.get(), events })
+    Some(Template {
+        buf: out.get(),
+        events,
+    })
 }
 
 impl Template {
@@ -356,7 +403,13 @@ impl Template {
                         copied = (*at + *len) as usize;
                     }
                 }
-                Ev::Map { at, len, def, import, foreign } => {
+                Ev::Map {
+                    at,
+                    len,
+                    def,
+                    import,
+                    foreign,
+                } => {
                     if let Some(name) = new_name(*def) {
                         out.push_str(&self.buf[copied..*at as usize]);
                         name_map_text(&mut out, *import, foreign, name);
@@ -373,7 +426,7 @@ impl Template {
 struct Out<'a> {
     opts: OutputOptions,
     collect_mappings: bool,
-    pending_mapping: Option<PendingMapping>,
+    pending_mapping: Vec<PendingMapping>,
     recorded_mappings: Vec<RecordedMapping>,
     names: Option<&'a Names>,
     /// [`print_template`]: each symbol node's definition; the names printed are the
@@ -421,6 +474,7 @@ struct Out<'a> {
 }
 
 struct PendingMapping {
+    source: String,
     original_line: u32,
     original_column: u32,
     name: Option<String>,
@@ -428,6 +482,7 @@ struct PendingMapping {
 
 struct RecordedMapping {
     generated_offset: usize,
+    source: String,
     original_line: u32,
     original_column: u32,
     name: Option<String>,
@@ -436,9 +491,12 @@ struct RecordedMapping {
 impl<'a> Out<'a> {
     fn new(opts: OutputOptions, readonly: bool, collect_mappings: bool) -> Self {
         Self {
-            track_col: collect_mappings || opts.beautify || opts.max_line_len.is_some() || !opts.semicolons,
+            track_col: collect_mappings
+                || opts.beautify
+                || opts.max_line_len.is_some()
+                || !opts.semicolons,
             collect_mappings,
-            pending_mapping: None,
+            pending_mapping: Vec::new(),
             recorded_mappings: Vec::new(),
             no_comments: !readonly && prints_no_comment(&opts),
             redo: false,
@@ -504,7 +562,10 @@ impl<'a> Out<'a> {
         let ptr = Rc::as_ptr(node) as usize;
         let is_scope = matches!(
             node.data,
-            Data::Toplevel { .. } | Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. }
+            Data::Toplevel { .. }
+                | Data::Func { .. }
+                | Data::Class { .. }
+                | Data::StaticBlock { .. }
         );
         let prev_scope = self.active_scope;
         if is_scope {
@@ -549,7 +610,11 @@ impl<'a> Out<'a> {
                 self.display_body(body, true, true);
                 self.print("");
             }
-            Data::Directive { value, quote, units } => {
+            Data::Directive {
+                value,
+                quote,
+                units,
+            } => {
                 if value == "use asm" && self.use_asm.is_none() {
                     self.use_asm = self.active_scope;
                 }
@@ -558,7 +623,12 @@ impl<'a> Out<'a> {
             }
             Data::Simple { body } => {
                 let escape = self.in_directive;
-                if let Data::String { value, quote, units } = &body.data {
+                if let Data::String {
+                    value,
+                    quote,
+                    units,
+                } = &body.data
+                {
                     self.print_js(value, units.as_deref(), Some(*quote), escape);
                 } else {
                     self.print_node(body, false);
@@ -597,7 +667,12 @@ impl<'a> Out<'a> {
                 self.space();
                 self.print_body_stmt(body);
             }
-            Data::For { init, cond, step, body } => {
+            Data::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
                 self.print("for");
                 self.space();
                 self.print("(");
@@ -627,9 +702,16 @@ impl<'a> Out<'a> {
                 self.space();
                 self.print_body_stmt(body);
             }
-            Data::ForIn { init, object, body } | Data::ForOf { init, object, body, .. } => {
+            Data::ForIn { init, object, body }
+            | Data::ForOf {
+                init, object, body, ..
+            } => {
                 let await_ = matches!(&node.data, Data::ForOf { await_: true, .. });
-                let kw = if matches!(node.data, Data::ForOf { .. }) { "of" } else { "in" };
+                let kw = if matches!(node.data, Data::ForOf { .. }) {
+                    "of"
+                } else {
+                    "in"
+                };
                 self.print("for");
                 if await_ {
                     self.space();
@@ -692,7 +774,9 @@ impl<'a> Out<'a> {
                             out.indent(true);
                             out.print_node(branch, false);
                             let has_body = match &branch.data {
-                                Data::Case { body, .. } | Data::Default { body } => !body.is_empty(),
+                                Data::Case { body, .. } | Data::Default { body } => {
+                                    !body.is_empty()
+                                }
                                 _ => false,
                             };
                             if i < last && has_body {
@@ -713,7 +797,11 @@ impl<'a> Out<'a> {
                 self.print("default:");
                 self.print_switch_body(body);
             }
-            Data::Try { body, catch, finally } => {
+            Data::Try {
+                body,
+                catch,
+                finally,
+            } => {
                 self.print("try");
                 self.space();
                 self.print_node(body, false);
@@ -764,7 +852,9 @@ impl<'a> Out<'a> {
                     self.print_node(def, false);
                 }
                 let in_for_init = self.parent(0).is_some_and(|p| match &p.data {
-                    Data::For { init: Some(init), .. }
+                    Data::For {
+                        init: Some(init), ..
+                    }
                     | Data::ForIn { init, .. }
                     | Data::ForOf { init, .. } => Rc::ptr_eq(init, node),
                     _ => false,
@@ -780,7 +870,10 @@ impl<'a> Out<'a> {
                     self.print("=");
                     self.space();
                     let noin = self.parent(1).is_some_and(|p| {
-                        matches!(p.data, Data::For { .. } | Data::ForIn { .. } | Data::ForOf { .. })
+                        matches!(
+                            p.data,
+                            Data::For { .. } | Data::ForIn { .. } | Data::ForOf { .. }
+                        )
                     });
                     self.print_node(value, noin && contains_in(value));
                 }
@@ -795,7 +888,12 @@ impl<'a> Out<'a> {
                     self.print_func(node, nokeyword);
                 }
             }
-            Data::Class { name, extends, props, .. } => {
+            Data::Class {
+                name,
+                extends,
+                props,
+                ..
+            } => {
                 self.print("class");
                 self.space();
                 if let Some(name) = name {
@@ -809,7 +907,10 @@ impl<'a> Out<'a> {
                             | Data::Dot { .. }
                             | Data::Sub { .. }
                             | Data::Class { stmt: false, .. }
-                            | Data::Func { kind: FuncKind::Expr, .. }
+                            | Data::Func {
+                                kind: FuncKind::Expr,
+                                ..
+                            }
                     );
                     self.print("extends");
                     if parens {
@@ -850,7 +951,11 @@ impl<'a> Out<'a> {
                 self.semicolon();
             }
             Data::Break { label } | Data::Continue { label } => {
-                let kw = if matches!(node.data, Data::Break { .. }) { "break" } else { "continue" };
+                let kw = if matches!(node.data, Data::Break { .. }) {
+                    "break"
+                } else {
+                    "continue"
+                };
                 self.print(kw);
                 if let Some(label) = label {
                     self.space();
@@ -858,7 +963,12 @@ impl<'a> Out<'a> {
                 }
                 self.semicolon();
             }
-            Data::Import { imported_name, imported_names, module_name, attributes } => {
+            Data::Import {
+                imported_name,
+                imported_names,
+                module_name,
+                attributes,
+            } => {
                 self.print("import");
                 self.space();
                 if let Some(n) = imported_name {
@@ -883,7 +993,14 @@ impl<'a> Out<'a> {
                 }
                 self.semicolon();
             }
-            Data::Export { is_default, names, value, definition, module_name, attributes } => {
+            Data::Export {
+                is_default,
+                names,
+                value,
+                definition,
+                module_name,
+                attributes,
+            } => {
                 self.print("export");
                 self.space();
                 if *is_default {
@@ -917,7 +1034,10 @@ impl<'a> Out<'a> {
                 let semi = value.as_ref().is_some_and(|v| {
                     !matches!(
                         v.data,
-                        Data::Func { kind: FuncKind::Decl | FuncKind::Expr, .. } | Data::Class { .. }
+                        Data::Func {
+                            kind: FuncKind::Decl | FuncKind::Expr,
+                            ..
+                        } | Data::Class { .. }
                     )
                 }) || module_name.is_some()
                     || names.is_some();
@@ -942,10 +1062,18 @@ impl<'a> Out<'a> {
                 }
                 if let Some(defs) = self.tmpl {
                     if let Some(&def) = defs.get(&(Rc::as_ptr(node) as usize)) {
-                        if quote.is_some() || *kind == SymKind::Private || !plain_name(name) || self.last_str() != name.as_str() {
+                        if quote.is_some()
+                            || *kind == SymKind::Private
+                            || !plain_name(name)
+                            || self.last_str() != name.as_str()
+                        {
                             self.tmpl_abort = true;
                         } else if !self.tmpl_in_map {
-                            self.events.push(Ev::Sym { at: self.last.0 as u32, len: name.len() as u32, def });
+                            self.events.push(Ev::Sym {
+                                at: self.last.0 as u32,
+                                len: name.len() as u32,
+                                def,
+                            });
                         }
                     }
                 }
@@ -965,7 +1093,13 @@ impl<'a> Out<'a> {
                     const DIGITS: &[u8; 10] = b"0123456789";
                     let n = *value as usize;
                     let d = [DIGITS[n / 100], DIGITS[n / 10 % 10], DIGITS[n % 10]];
-                    let skip = if n >= 100 { 0 } else if n >= 10 { 1 } else { 2 };
+                    let skip = if n >= 100 {
+                        0
+                    } else if n >= 10 {
+                        1
+                    } else {
+                        2
+                    };
                     self.print(std::str::from_utf8(&d[skip..]).unwrap_or("0"));
                 } else {
                     self.print(&make_num(*value));
@@ -975,7 +1109,11 @@ impl<'a> Out<'a> {
                 // `keep_numbers` prints `raw` in terser; the port keeps no BigInt raw.
                 self.print(&format!("{value}n"));
             }
-            Data::String { value, quote, units } => self.print_js(value, units.as_deref(), Some(*quote), self.in_directive),
+            Data::String {
+                value,
+                quote,
+                units,
+            } => self.print_js(value, units.as_deref(), Some(*quote), self.in_directive),
             Data::RegExp { source, flags } => self.print_regexp(node, source, flags),
             Data::Array { elements } => {
                 self.print("[");
@@ -1015,10 +1153,25 @@ impl<'a> Out<'a> {
                     });
                 }
             }
-            Data::Prop { method, key, value, static_, private, generator, async_ } => {
-                self.print_prop(node, *method, key, value, *static_, *private, *generator, *async_);
+            Data::Prop {
+                method,
+                key,
+                value,
+                static_,
+                private,
+                generator,
+                async_,
+            } => {
+                self.print_prop(
+                    node, *method, key, value, *static_, *private, *generator, *async_,
+                );
             }
-            Data::Field { key, value, static_, private } => {
+            Data::Field {
+                key,
+                value,
+                static_,
+                private,
+            } => {
                 if *static_ {
                     self.print("static");
                     self.space();
@@ -1082,7 +1235,13 @@ impl<'a> Out<'a> {
                     self.print_node(e, false);
                 }
             }
-            Data::Dot { expr, prop, optional, private, .. } => {
+            Data::Dot {
+                expr,
+                prop,
+                optional,
+                private,
+                ..
+            } => {
                 self.print_node(expr, false);
                 if *private {
                     if *optional {
@@ -1112,11 +1271,18 @@ impl<'a> Out<'a> {
                         if !*optional {
                             self.print(".");
                         }
+                        if let Some(token) = node.end.as_ref() {
+                            self.queue_mapping(token, Some(prop));
+                        }
                         self.print_name(prop);
                     }
                 }
             }
-            Data::Sub { expr, prop, optional } => {
+            Data::Sub {
+                expr,
+                prop,
+                optional,
+            } => {
                 self.print_node(expr, false);
                 if *optional {
                     self.print("?.");
@@ -1126,7 +1292,12 @@ impl<'a> Out<'a> {
                 self.print("]");
             }
             Data::Chain { expr } => self.print_node(expr, false),
-            Data::Call { expr, args, optional, is_new } => {
+            Data::Call {
+                expr,
+                args,
+                optional,
+                is_new,
+            } => {
                 if *is_new {
                     self.print("new");
                     self.space();
@@ -1183,7 +1354,9 @@ impl<'a> Out<'a> {
                 self.space();
                 self.print_node(right, false);
             }
-            Data::Assign { op, left, right, .. } => {
+            Data::Assign {
+                op, left, right, ..
+            } => {
                 self.print_node(left, false);
                 if op.starts_with('>') && self.last_str().ends_with("--") {
                     self.print(" ");
@@ -1269,12 +1442,19 @@ impl<'a> Out<'a> {
         let pending = if self.no_comments {
             // `prepend_comments` on the statement marks the value's list as printed, unless
             // the statement has no token: then the marks of the nodes before it decide.
-            if self.stack.last().is_some_and(|stmt| stmt.start.is_none()) && value.start.as_ref().is_some_and(|t| !t.comments_before.is_empty()) {
+            if self.stack.last().is_some_and(|stmt| stmt.start.is_none())
+                && value
+                    .start
+                    .as_ref()
+                    .is_some_and(|t| !t.comments_before.is_empty())
+            {
                 self.redo = true;
             }
             false
         } else {
-            value.start.as_ref().is_some_and(|t| !self.printed_lists.contains(&t.comments_id) && !t.comments_before.is_empty())
+            value.start.as_ref().is_some_and(|t| {
+                !self.printed_lists.contains(&t.comments_id) && !t.comments_before.is_empty()
+            })
         };
         if pending {
             self.print("(");
@@ -1286,7 +1466,16 @@ impl<'a> Out<'a> {
     }
 
     fn print_arrow(&mut self, node: &'a N) {
-        let Data::Func { name: _, args, body, async_, .. } = &node.data else { return };
+        let Data::Func {
+            name: _,
+            args,
+            body,
+            async_,
+            ..
+        } = &node.data
+        else {
+            return;
+        };
         // terser: a parent that is an `AST_Binary` but not an `AST_Assign` or `AST_DefaultAssign`
         // (both are separate nodes here), an `AST_Unary`, or an `AST_Call` (a `new` too) whose
         // callee this is.
@@ -1341,7 +1530,17 @@ impl<'a> Out<'a> {
 
     /// `AST_Lambda._do_print(output, nokeyword)`.
     fn print_func(&mut self, func: &'a N, nokeyword: bool) {
-        let Data::Func { async_, generator, name, args, body, .. } = &func.data else { return };
+        let Data::Func {
+            async_,
+            generator,
+            name,
+            args,
+            body,
+            ..
+        } = &func.data
+        else {
+            return;
+        };
         let (async_, generator, name) = (*async_, *generator, name.as_ref());
         if !nokeyword {
             if async_ {
@@ -1379,9 +1578,26 @@ impl<'a> Out<'a> {
         self.print_braced(func, body, true);
     }
 
-    fn print_prop(&mut self, node: &'a N, method: Option<MethodKind>, key: &'a Key, value: &'a N, static_: bool, private: bool, generator: bool, async_: bool) {
-        let _ = node;
-        if method.is_some() || matches!(value.data, Data::Func { kind: FuncKind::Accessor, .. }) {
+    fn print_prop(
+        &mut self,
+        node: &'a N,
+        method: Option<MethodKind>,
+        key: &'a Key,
+        value: &'a N,
+        static_: bool,
+        private: bool,
+        generator: bool,
+        async_: bool,
+    ) {
+        let is_method = method.is_some()
+            || matches!(
+                value.data,
+                Data::Func {
+                    kind: FuncKind::Accessor,
+                    ..
+                }
+            );
+        if is_method {
             if static_ {
                 self.print("static");
                 self.space();
@@ -1425,6 +1641,11 @@ impl<'a> Out<'a> {
                     self.print("]");
                 }
             }
+            if let Some(token) = node.start.as_ref() {
+                if matches!(key, Key::Static { quote: None, .. } | Key::Private(_)) {
+                    self.queue_mapping(token, key_source_name(key));
+                }
+            }
             if let Data::Func { .. } = &value.data {
                 self.print_func(value, true);
             } else {
@@ -1433,7 +1654,14 @@ impl<'a> Out<'a> {
             return;
         }
         // AST_ObjectKeyVal
-        if let (true, Key::Static { name: key_name, quote }) = (self.opts.shorthand, key) {
+        if let (
+            true,
+            Key::Static {
+                name: key_name,
+                quote,
+            },
+        ) = (self.opts.shorthand, key)
+        {
             let shown = |n: &'a N| match &n.data {
                 Data::Symbol { name, .. } => Some(self.mapped_name(n, name)),
                 _ => None,
@@ -1541,7 +1769,9 @@ impl<'a> Out<'a> {
     }
 
     fn print_name_map(&mut self, node: &'a N, foreign: &'a N, name: &'a N) {
-        let def = self.tmpl.and_then(|defs| defs.get(&(Rc::as_ptr(name) as usize)).copied());
+        let def = self
+            .tmpl
+            .and_then(|defs| defs.get(&(Rc::as_ptr(name) as usize)).copied());
         let Some(def) = def else {
             return self.print_name_map_inner(node, foreign, name);
         };
@@ -1549,23 +1779,37 @@ impl<'a> Out<'a> {
         let nested = std::mem::replace(&mut self.tmpl_in_map, true);
         self.print_name_map_inner(node, foreign, name);
         self.tmpl_in_map = nested;
-        let is_import = self.parent(0).is_some_and(|p| matches!(p.data, Data::Import { .. }));
+        let is_import = self
+            .parent(0)
+            .is_some_and(|p| matches!(p.data, Data::Import { .. }));
         let (fname, fquote) = sym_info(foreign);
         let (nname, nquote) = sym_info(name);
         let mut expected = String::new();
         name_map_text(&mut expected, is_import, fname, nname);
-        let plain = fquote.is_none() && nquote.is_none() && fname.is_ascii() && !fname.is_empty() && plain_name(nname);
+        let plain = fquote.is_none()
+            && nquote.is_none()
+            && fname.is_ascii()
+            && !fname.is_empty()
+            && plain_name(nname);
         if nested || !plain || !self.buf.ends_with(expected.as_str()) {
             self.tmpl_abort = true;
             return;
         }
         let at = self.buf.len() - expected.len();
-        self.events.push(Ev::Map { at: at as u32, len: expected.len() as u32, def, import: is_import, foreign: fname.into() });
+        self.events.push(Ev::Map {
+            at: at as u32,
+            len: expected.len() as u32,
+            def,
+            import: is_import,
+            foreign: fname.into(),
+        });
     }
 
     fn print_name_map_inner(&mut self, node: &'a N, foreign: &'a N, name: &'a N) {
         let _ = node;
-        let is_import = self.parent(0).is_some_and(|p| matches!(p.data, Data::Import { .. }));
+        let is_import = self
+            .parent(0)
+            .is_some_and(|p| matches!(p.data, Data::Import { .. }));
         let (fname, fquote) = sym_info(foreign);
         let (nname, nquote) = sym_info(name);
         // terser compares the local's mangled name with the foreign name.
@@ -1608,7 +1852,9 @@ impl<'a> Out<'a> {
 
     fn print_template(&mut self, node: &'a N, segments: &'a [ast::Seg], _tagged_parent: bool) {
         // `output.parent() instanceof AST_PrefixedTemplateString`: the tag is a child of it too.
-        let tagged = self.parent(0).is_some_and(|p| matches!(&p.data, Data::TaggedTemplate { .. }));
+        let tagged = self
+            .parent(0)
+            .is_some_and(|p| matches!(&p.data, Data::TaggedTemplate { .. }));
         self.print("`");
         for seg in segments {
             match seg {
@@ -1648,13 +1894,19 @@ impl<'a> Out<'a> {
         // Avoid printing the end of a script tag (the first one only: no `g` flag). The
         // regexps are only made for a source or an output they can match.
         let source = if source.contains('<') {
-            let slash = SLASH_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)(<\s*/\s*script)").unwrap());
-            slash.replacen(&source, 1, |c: &regex::Captures| c[1].replacen('/', "\\/", 1)).into_owned()
+            let slash =
+                SLASH_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)(<\s*/\s*script)").unwrap());
+            slash
+                .replacen(&source, 1, |c: &regex::Captures| {
+                    c[1].replacen('/', "\\/", 1)
+                })
+                .into_owned()
         } else {
             source
         };
         if self.last_str().ends_with('<') {
-            let starts = STARTS_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)^\s*script").unwrap());
+            let starts =
+                STARTS_SCRIPT.get_or_init(|| regex::Regex::new(r"(?i)^\s*script").unwrap());
             if starts.is_match(&source) {
                 self.print(" ");
             }
@@ -1662,7 +1914,10 @@ impl<'a> Out<'a> {
         let text = to_utf8(&self.opts, &format!("/{source}/{flags}"), false, true);
         self.print(&text);
         if self.parent(0).is_some_and(|p| match &p.data {
-            Data::Binary { op, left, .. } => op.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && Rc::ptr_eq(left, node),
+            Data::Binary { op, left, .. } => {
+                op.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                    && Rc::ptr_eq(left, node)
+            }
             _ => false,
         }) {
             self.print(" ");
@@ -1686,7 +1941,10 @@ impl<'a> Out<'a> {
             self.print_braced_empty(node);
             return;
         }
-        self.with_block(|out| out.display_body(body, false, allow_directives));
+        self.with_block(|out| {
+            out.display_body(body, false, allow_directives);
+            out.queue_end_mapping(node);
+        });
     }
 
     /// `print_braced_empty`.
@@ -1694,6 +1952,7 @@ impl<'a> Out<'a> {
         self.print("{");
         let col = self.next_indent();
         self.with_indent(col, |out| out.append_comments_tail(node, true));
+        self.queue_end_mapping(node);
         self.print("}");
     }
 
@@ -1705,7 +1964,10 @@ impl<'a> Out<'a> {
                 if body.is_empty() {
                     self.print_braced_empty(node);
                 } else {
-                    self.with_block(|out| out.display_body(body, false, false));
+                    self.with_block(|out| {
+                        out.display_body(body, false, false);
+                        out.queue_end_mapping(node);
+                    });
                 }
             }
             _ => self.print_node(block, false),
@@ -1732,7 +1994,9 @@ impl<'a> Out<'a> {
                     }
                 }
             }
-            if self.in_directive && matches!(&stmt.data, Data::Simple { body } if matches!(body.data, Data::String { .. })) {
+            if self.in_directive
+                && matches!(&stmt.data, Data::Simple { body } if matches!(body.data, Data::String { .. }))
+            {
                 self.in_directive = false;
             }
         }
@@ -1749,7 +2013,14 @@ impl<'a> Out<'a> {
             self.make_block(stat);
         } else if matches!(stat.data, Data::Empty) {
             self.force_semicolon();
-        } else if (is_defs(stat) && !matches!(stat.data, Data::Defs { kind: DefKind::Var, .. }))
+        } else if (is_defs(stat)
+            && !matches!(
+                stat.data,
+                Data::Defs {
+                    kind: DefKind::Var,
+                    ..
+                }
+            ))
             || matches!(stat.data, Data::Class { stmt: true, .. })
         {
             self.make_block(stat);
@@ -1798,7 +2069,11 @@ impl<'a> Out<'a> {
 
     #[inline]
     fn print(&mut self, s: &str) {
-        if self.need_newline_indented || self.need_space || self.might_need_semicolon || self.might_need_space {
+        if self.need_newline_indented
+            || self.need_space
+            || self.might_need_semicolon
+            || self.might_need_space
+        {
             self.print_pending(s);
         } else {
             self.newline_insert = None;
@@ -1892,7 +2167,11 @@ impl<'a> Out<'a> {
         for piece in pieces {
             rest = Some(piece);
         }
-        let first = if rest.is_some() { first.strip_suffix('\r').unwrap_or(first) } else { first };
+        let first = if rest.is_some() {
+            first.strip_suffix('\r').unwrap_or(first)
+        } else {
+            first
+        };
         self.current_col += utf16_len(first);
         if let Some(last_piece) = rest {
             self.ensure_line_len();
@@ -1922,7 +2201,9 @@ impl<'a> Out<'a> {
 
     /// `ensure_line_len`, a no-op without `max_line_len`.
     fn ensure_line_len(&mut self) {
-        let Some(max) = self.opts.max_line_len else { return };
+        let Some(max) = self.opts.max_line_len else {
+            return;
+        };
         if self.current_col as f64 > max && self.might_add_newline > 0 {
             let at = self.might_add_newline;
             self.insert_newline(at);
@@ -1943,8 +2224,25 @@ impl<'a> Out<'a> {
         if !self.collect_mappings {
             return;
         }
-        let Some(token) = node.start.as_ref() else { return };
-        let (map, name) = match &node.data {
+        let Some(token) = node.start.as_ref() else {
+            return;
+        };
+        match &node.data {
+            Data::Symbol { name, kind, .. } => {
+                let token = if matches!(kind, SymKind::Method | SymKind::Private) {
+                    node.end.as_ref().unwrap_or(token)
+                } else {
+                    token
+                };
+                self.queue_mapping(token, Some(name));
+            }
+            Data::Prop { method, key, .. } => {
+                let name = key_source_name(key);
+                self.queue_mapping(token, if method.is_none() { name } else { None });
+            }
+            Data::This => self.queue_mapping(token, Some("this")),
+            Data::Super => self.queue_mapping(token, Some("super")),
+            Data::Call { is_new: true, .. } => self.queue_mapping(token, None),
             Data::Array { .. }
             | Data::Block { .. }
             | Data::Catch { .. }
@@ -1952,7 +2250,6 @@ impl<'a> Out<'a> {
             | Data::Directive { .. }
             | Data::Debugger
             | Data::Defs { .. }
-            | Data::VarDef { .. }
             | Data::Finally { .. }
             | Data::Return { .. }
             | Data::Throw { .. }
@@ -1979,37 +2276,37 @@ impl<'a> Out<'a> {
             | Data::BigInt { .. }
             | Data::String { .. }
             | Data::RegExp { .. }
-            | Data::This
-            | Data::Super
-            | Data::NewTarget
-            | Data::Template { .. } => (true, None),
-            Data::Call { is_new: true, .. } => (true, None),
-            Data::Symbol { name, .. } => (true, Some(name.as_str())),
-            Data::Prop { method, key, .. } => {
-                if method.is_some() {
-                    (true, None)
-                } else {
-                    (true, key_source_name(key))
-                }
-            }
-            Data::Field { key, .. } => (true, key_source_name(key)),
-            _ => (false, None),
-        };
-        if !map {
+            | Data::Template { .. } => self.queue_mapping(token, None),
+            _ => {}
+        }
+    }
+
+    fn queue_mapping(&mut self, token: &Tok, name: Option<&str>) {
+        if token.file.is_empty() {
             return;
         }
-        let name = name.filter(|name| is_basic_identifier(name)).map(str::to_owned);
-        self.pending_mapping = Some(PendingMapping {
+        let name = name
+            .filter(|name| is_basic_identifier(name))
+            .map(str::to_owned);
+        self.pending_mapping.push(PendingMapping {
+            source: token.file.clone(),
             original_line: token.line.saturating_sub(1),
             original_column: token.col,
             name,
         });
     }
 
+    fn queue_end_mapping(&mut self, node: &N) {
+        if let Some(token) = node.end.as_ref() {
+            self.queue_mapping(token, None);
+        }
+    }
+
     fn flush_mapping(&mut self) {
-        if let Some(mapping) = self.pending_mapping.take() {
+        for mapping in self.pending_mapping.drain(..) {
             self.recorded_mappings.push(RecordedMapping {
                 generated_offset: self.buf.len(),
+                source: mapping.source,
                 original_line: mapping.original_line,
                 original_column: mapping.original_column,
                 name: mapping.name,
@@ -2032,7 +2329,7 @@ impl<'a> Out<'a> {
                 Mapping {
                     generated_line,
                     generated_column,
-                    source: Some("0".to_owned()),
+                    source: Some(mapping.source.clone()),
                     original_line: Some(mapping.original_line),
                     original_column: Some(mapping.original_column),
                     name: mapping.name.clone(),
@@ -2104,7 +2401,9 @@ impl<'a> Out<'a> {
     }
 
     fn should_break(&self) -> bool {
-        self.opts.width != 0.0 && !self.opts.width.is_nan() && (self.current_col as f64 - self.indentation) >= self.opts.width
+        self.opts.width != 0.0
+            && !self.opts.width.is_nan()
+            && (self.current_col as f64 - self.indentation) >= self.opts.width
     }
 
     fn semicolon(&mut self) {
@@ -2144,12 +2443,22 @@ impl<'a> Out<'a> {
         self.print_js(s, None, quote, escape_directive);
     }
 
-    fn print_js(&mut self, s: &str, units: Option<&[u16]>, quote: Option<char>, escape_directive: bool) {
+    fn print_js(
+        &mut self,
+        s: &str,
+        units: Option<&[u16]>,
+        quote: Option<char>,
+        escape_directive: bool,
+    ) {
         let mut encoded = std::mem::take(&mut self.scratch);
         encoded.clear();
         match units {
             Some(units) => encoded.push_str(&encode_string(&self.opts, units, quote)),
-            None if self.opts.ascii_only => encoded.push_str(&encode_string(&self.opts, &s.encode_utf16().collect::<Vec<_>>(), quote)),
+            None if self.opts.ascii_only => encoded.push_str(&encode_string(
+                &self.opts,
+                &s.encode_utf16().collect::<Vec<_>>(),
+                quote,
+            )),
             None => encode_str(&self.opts, s, quote, &mut encoded),
         }
         if escape_directive && !encoded.contains('\\') {
@@ -2180,7 +2489,9 @@ impl<'a> Out<'a> {
     }
 
     fn last_num_dot(&self) -> bool {
-        self.last_str().chars().any(|c| matches!(c, 'x' | 'X' | 'a'..='f' | 'A'..='F' | '.' | ')'))
+        self.last_str()
+            .chars()
+            .any(|c| matches!(c, 'x' | 'X' | 'a'..='f' | 'A'..='F' | '.' | ')'))
     }
 
     /// `comment_filter`, with the `preserve_annotations` wrapper.
@@ -2192,13 +2503,18 @@ impl<'a> Out<'a> {
             Comments::None => false,
             Comments::Some => ast::is_some_comment(c.ty, &c.value),
             Comments::All => true,
-            Comments::Regex(re) => c.ty != "comment5" && re.is_match(&c.value),
+            Comments::Regex(re) => c.ty != "comment5" && re.find(&c.value).is_some(),
+            Comments::Callback(callback) => c.ty != "comment5" && callback(c),
         }
     }
 
     /// `filter_comment`.
     fn filter_comment(&self, value: &str) -> String {
-        let value = if self.opts.preserve_annotations { value.to_string() } else { strip_annotation(value) };
+        let value = if self.opts.preserve_annotations {
+            value.to_string()
+        } else {
+            strip_annotation(value)
+        };
         if value.chars().all(js_space) {
             return String::new();
         }
@@ -2220,7 +2536,9 @@ impl<'a> Out<'a> {
             self.check_no_comments(node);
             return;
         }
-        let Some(start) = node.start.as_ref() else { return };
+        let Some(start) = node.start.as_ref() else {
+            return;
+        };
         let list_id = start.comments_id;
         // There cannot be a newline between return/yield and its value.
         let keyword_value = exit_value(node).or_else(|| await_or_yield_expr(node));
@@ -2244,7 +2562,9 @@ impl<'a> Out<'a> {
         }
         if self.buf.is_empty() {
             if self.opts.shebang
-                && comments.first().is_some_and(|c| c.ty == "comment5" && !self.printed_comments.contains(&c.id))
+                && comments
+                    .first()
+                    .is_some_and(|c| c.ty == "comment5" && !self.printed_comments.contains(&c.id))
             {
                 let shebang = comments.remove(0);
                 self.tmpl_abort = true;
@@ -2302,8 +2622,15 @@ impl<'a> Out<'a> {
     #[cfg(debug_assertions)]
     fn check_no_comments(&self, node: &N) {
         for t in [&node.start, &node.end].into_iter().flatten() {
-            let kept = t.comments_before.iter().chain(t.comments_after.iter()).any(|c| self.comment_filter(c));
-            assert!(!kept, "with_comment_counts: a token holds a comment that the print keeps");
+            let kept = t
+                .comments_before
+                .iter()
+                .chain(t.comments_after.iter())
+                .any(|c| self.comment_filter(c));
+            assert!(
+                !kept,
+                "with_comment_counts: a token holds a comment that the print keeps"
+            );
         }
     }
 
@@ -2312,7 +2639,9 @@ impl<'a> Out<'a> {
     }
 
     fn append_comments_tail(&mut self, node: &'a N, tail: bool) {
-        if self.readonly || (matches!(self.opts.comments, Comments::None) && !self.opts.preserve_annotations) {
+        if self.readonly
+            || (matches!(self.opts.comments, Comments::None) && !self.opts.preserve_annotations)
+        {
             return;
         }
         if self.no_comments {
@@ -2320,7 +2649,9 @@ impl<'a> Out<'a> {
             self.check_no_comments(node);
             return;
         }
-        let Some(token) = node.end.as_ref() else { return };
+        let Some(token) = node.end.as_ref() else {
+            return;
+        };
         let (list_id, comments) = if tail {
             (token.comments_id, &token.comments_before)
         } else {
@@ -2333,12 +2664,20 @@ impl<'a> Out<'a> {
         if self.printed_lists.contains(&list_id) {
             return;
         }
-        if !is_ast_statement(node) && comments.iter().any(|c| matches!(c.ty, "comment1" | "comment3" | "comment4")) {
+        if !is_ast_statement(node)
+            && comments
+                .iter()
+                .any(|c| matches!(c.ty, "comment1" | "comment3" | "comment4"))
+        {
             return;
         }
         self.printed_lists.insert(list_id);
         let insert = self.buf.len();
-        let kept: Vec<_> = comments.iter().filter(|c| self.comment_filter(c)).cloned().collect();
+        let kept: Vec<_> = comments
+            .iter()
+            .filter(|c| self.comment_filter(c))
+            .cloned()
+            .collect();
         for (i, c) in kept.iter().enumerate() {
             if self.printed_comments.contains(&c.id) {
                 continue;
@@ -2384,8 +2723,14 @@ fn sym_info(n: &N) -> (&str, Option<char>) {
 }
 
 fn is_star_name(n: &N, import: bool) -> bool {
-    let Data::NameMap { foreign, name } = &n.data else { return false };
-    let (node, other) = if import { (foreign, name) } else { (name, foreign) };
+    let Data::NameMap { foreign, name } = &n.data else {
+        return false;
+    };
+    let (node, other) = if import {
+        (foreign, name)
+    } else {
+        (name, foreign)
+    };
     let _ = other;
     matches!(&node.data, Data::Symbol { name, quote: None, .. } if name == "*")
 }
@@ -2416,7 +2761,10 @@ fn exit_value(n: &N) -> Option<&N> {
 
 fn await_or_yield_expr(n: &N) -> Option<&N> {
     match &n.data {
-        Data::Await { expr } | Data::Yield { expr: Some(expr), .. } => Some(expr),
+        Data::Await { expr }
+        | Data::Yield {
+            expr: Some(expr), ..
+        } => Some(expr),
         _ => None,
     }
 }
@@ -2436,12 +2784,26 @@ fn hoist_comments(node: &N, into: &mut Vec<Comment>, lists: &mut IdBits) {
             Data::Binary { left, .. }
             | Data::Assign { left, .. }
             | Data::DefaultAssign { left, .. }
-            | Data::Dot { expr: left, private: false, .. }
+            | Data::Dot {
+                expr: left,
+                private: false,
+                ..
+            }
             | Data::Sub { expr: left, .. }
-            | Data::Unary { expr: left, prefix: false, .. }
+            | Data::Unary {
+                expr: left,
+                prefix: false,
+                ..
+            }
             | Data::Await { expr: left }
-            | Data::Yield { expr: Some(left), .. } => left,
-            Data::Call { expr, is_new: false, .. } => expr,
+            | Data::Yield {
+                expr: Some(left), ..
+            } => left,
+            Data::Call {
+                expr,
+                is_new: false,
+                ..
+            } => expr,
             Data::Cond { cond, .. } => cond,
             Data::Seq { exprs } => match exprs.first() {
                 Some(e) => e,
@@ -2485,7 +2847,11 @@ fn preamble_text(s: &str) -> String {
         let c = chars[i];
         if c == '\r' {
             out.push('\n');
-            i += if chars.get(i + 1) == Some(&'\n') { 2 } else { 1 };
+            i += if chars.get(i + 1) == Some(&'\n') {
+                2
+            } else {
+                1
+            };
         } else if c == '\n' || c == '\u{2028}' || c == '\u{2029}' {
             out.push('\n');
             i += 1;
@@ -2507,8 +2873,14 @@ fn preamble_text(s: &str) -> String {
 fn js_space(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
-            | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+        '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
     )
 }
 
@@ -2570,12 +2942,50 @@ fn ident_char(c: char) -> bool {
 fn is_reserved(w: &str) -> bool {
     matches!(
         w,
-        "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default"
-            | "delete" | "do" | "else" | "export" | "extends" | "finally" | "for" | "function"
-            | "if" | "in" | "instanceof" | "let" | "new" | "return" | "switch" | "throw" | "try"
-            | "typeof" | "var" | "void" | "while" | "with" | "enum" | "import" | "super" | "this"
-            | "false" | "null" | "true" | "implements" | "interface" | "package" | "private"
-            | "protected" | "public" | "static"
+        "break"
+            | "case"
+            | "catch"
+            | "class"
+            | "const"
+            | "continue"
+            | "debugger"
+            | "default"
+            | "delete"
+            | "do"
+            | "else"
+            | "export"
+            | "extends"
+            | "finally"
+            | "for"
+            | "function"
+            | "if"
+            | "in"
+            | "instanceof"
+            | "let"
+            | "new"
+            | "return"
+            | "switch"
+            | "throw"
+            | "try"
+            | "typeof"
+            | "var"
+            | "void"
+            | "while"
+            | "with"
+            | "enum"
+            | "import"
+            | "super"
+            | "this"
+            | "false"
+            | "null"
+            | "true"
+            | "implements"
+            | "interface"
+            | "package"
+            | "private"
+            | "protected"
+            | "public"
+            | "static"
     )
 }
 
@@ -2598,30 +3008,51 @@ fn left_is_object(node: &N) -> bool {
         Data::Object { .. } => true,
         Data::Seq { exprs } => exprs.first().is_some_and(left_is_object),
         // `node.TYPE === "Call"`: an `AST_New` is of TYPE "New".
-        Data::Call { expr, is_new: false, .. }
+        Data::Call {
+            expr,
+            is_new: false,
+            ..
+        }
         | Data::TaggedTemplate { tag: expr, .. }
         | Data::Dot { expr, .. }
         | Data::Sub { expr, .. }
         | Data::Chain { expr }
-        | Data::Unary { expr, prefix: false, .. } => left_is_object(expr),
+        | Data::Unary {
+            expr,
+            prefix: false,
+            ..
+        } => left_is_object(expr),
         Data::Cond { cond, .. } => left_is_object(cond),
-        Data::Binary { left, .. } | Data::Assign { left, .. } | Data::DefaultAssign { left, .. } => left_is_object(left),
+        Data::Binary { left, .. }
+        | Data::Assign { left, .. }
+        | Data::DefaultAssign { left, .. } => left_is_object(left),
         _ => false,
     }
 }
 
 fn contains_in(node: &N) -> bool {
     match &node.data {
-        Data::Func { kind: FuncKind::Arrow, body, .. } => body.iter().any(contains_in),
+        Data::Func {
+            kind: FuncKind::Arrow,
+            body,
+            ..
+        } => body.iter().any(contains_in),
         Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. } => false,
-        Data::Binary { op, left, right } if op == "in" => true || contains_in(left) || contains_in(right),
+        Data::Binary { op, left, right } if op == "in" => {
+            true || contains_in(left) || contains_in(right)
+        }
         Data::Binary { op, .. } if op == "in" => true,
         Data::PrivateIn { .. } => true,
-        Data::Binary { left, right, .. } | Data::Assign { left, right, .. } | Data::DefaultAssign { left, right } => {
-            contains_in(left) || contains_in(right)
+        Data::Binary { left, right, .. }
+        | Data::Assign { left, right, .. }
+        | Data::DefaultAssign { left, right } => contains_in(left) || contains_in(right),
+        Data::Cond { cond, cons, alt } => {
+            contains_in(cond) || contains_in(cons) || contains_in(alt)
         }
-        Data::Cond { cond, cons, alt } => contains_in(cond) || contains_in(cons) || contains_in(alt),
-        Data::Unary { expr, .. } | Data::Await { expr } | Data::Spread { expr } | Data::Chain { expr } => contains_in(expr),
+        Data::Unary { expr, .. }
+        | Data::Await { expr }
+        | Data::Spread { expr }
+        | Data::Chain { expr } => contains_in(expr),
         Data::Yield { expr, .. } => expr.as_ref().is_some_and(|e| contains_in(e)),
         Data::Return { value } => value.as_ref().is_some_and(|e| contains_in(e)),
         Data::Simple { body } | Data::Throw { value: body } => contains_in(body),
@@ -2630,8 +3061,12 @@ fn contains_in(node: &N) -> bool {
         Data::Seq { exprs } | Data::Array { elements: exprs } => exprs.iter().any(contains_in),
         Data::Object { props } => props.iter().any(contains_in),
         Data::Call { expr, args, .. } => contains_in(expr) || args.iter().any(contains_in),
-        Data::Dot { expr, .. } | Data::Sub { expr, .. } => contains_in(expr) || matches!(&node.data, Data::Sub { prop, .. } if contains_in(prop)),
-        Data::Template { segments } => segments.iter().any(|s| matches!(s, ast::Seg::Expr(e) if contains_in(e))),
+        Data::Dot { expr, .. } | Data::Sub { expr, .. } => {
+            contains_in(expr) || matches!(&node.data, Data::Sub { prop, .. } if contains_in(prop))
+        }
+        Data::Template { segments } => segments
+            .iter()
+            .any(|s| matches!(s, ast::Seg::Expr(e) if contains_in(e))),
         _ => false,
     }
 }
@@ -2639,14 +3074,21 @@ fn contains_in(node: &N) -> bool {
 fn needs_parens(out: &Out<'_>, node: &N) -> bool {
     let Some(p) = out.parent(0) else { return false };
     match &node.data {
-        Data::Func { kind: FuncKind::Expr, .. } => {
+        Data::Func {
+            kind: FuncKind::Expr,
+            ..
+        } => {
             if !out.has_parens && first_in_statement(out) {
                 return true;
             }
-            if out.opts.webkit && matches!(&p.data, Data::Dot { expr, .. } | Data::Sub { expr, .. } if Rc::ptr_eq(expr, node)) {
+            if out.opts.webkit
+                && matches!(&p.data, Data::Dot { expr, .. } | Data::Sub { expr, .. } if Rc::ptr_eq(expr, node))
+            {
                 return true;
             }
-            if out.opts.wrap_iife && matches!(&p.data, Data::Call { expr, .. } if Rc::ptr_eq(expr, node)) {
+            if out.opts.wrap_iife
+                && matches!(&p.data, Data::Call { expr, .. } if Rc::ptr_eq(expr, node))
+            {
                 return true;
             }
             if out.opts.wrap_func_args && is_call_arg(p, node) {
@@ -2654,7 +3096,10 @@ fn needs_parens(out: &Out<'_>, node: &N) -> bool {
             }
             false
         }
-        Data::Func { kind: FuncKind::Arrow, .. } => {
+        Data::Func {
+            kind: FuncKind::Arrow,
+            ..
+        } => {
             if out.opts.wrap_func_args && is_call_arg(p, node) {
                 return true;
             }
@@ -2675,35 +3120,52 @@ fn needs_parens(out: &Out<'_>, node: &N) -> bool {
             }
         }
         Data::Unary { op, prefix, .. } => match &p.data {
-            Data::Dot { expr, .. } | Data::Sub { expr, .. } | Data::Call { expr, .. } if Rc::ptr_eq(expr, node) => true,
-            Data::Binary { op: pop, left, .. } if pop == "**" && *prefix && Rc::ptr_eq(left, node) && op != "++" && op != "--" => true,
+            Data::Dot { expr, .. } | Data::Sub { expr, .. } | Data::Call { expr, .. }
+                if Rc::ptr_eq(expr, node) =>
+            {
+                true
+            }
+            Data::Binary { op: pop, left, .. }
+                if pop == "**" && *prefix && Rc::ptr_eq(left, node) && op != "++" && op != "--" =>
+            {
+                true
+            }
             _ => false,
         },
         Data::Await { .. } => match &p.data {
-            Data::Dot { expr, .. } | Data::Sub { expr, .. } | Data::Call { expr, .. } if Rc::ptr_eq(expr, node) => true,
+            Data::Dot { expr, .. } | Data::Sub { expr, .. } | Data::Call { expr, .. }
+                if Rc::ptr_eq(expr, node) =>
+            {
+                true
+            }
             Data::Binary { op, left, .. } if op == "**" && Rc::ptr_eq(left, node) => true,
             Data::Unary { prefix: true, .. } => out.opts.safari10,
             _ => false,
         },
-        Data::Seq { .. } => matches!(
-            p.data,
-            Data::Call { .. }
-                | Data::Unary { .. }
-                | Data::Binary { .. }
-                | Data::Assign { .. }
-                | Data::VarDef { .. }
-                | Data::Array { .. }
-                | Data::Prop { .. }
-                | Data::Field { .. }
-                | Data::Cond { .. }
-                | Data::Func { kind: FuncKind::Arrow, .. }
-                | Data::DefaultAssign { .. }
-                | Data::Spread { .. }
-                | Data::Yield { .. }
-                | Data::Export { .. }
-                | Data::Field { .. }
-        ) || matches!(&p.data, Data::Dot { expr, .. } | Data::Sub { expr, .. } if !Rc::ptr_eq(expr, node).then_some(false).unwrap_or(true) && !is_prop_property(p, node))
-            || matches!(&p.data, Data::ForOf { object, .. } if Rc::ptr_eq(object, node)),
+        Data::Seq { .. } => {
+            matches!(
+                p.data,
+                Data::Call { .. }
+                    | Data::Unary { .. }
+                    | Data::Binary { .. }
+                    | Data::Assign { .. }
+                    | Data::VarDef { .. }
+                    | Data::Array { .. }
+                    | Data::Prop { .. }
+                    | Data::Field { .. }
+                    | Data::Cond { .. }
+                    | Data::Func {
+                        kind: FuncKind::Arrow,
+                        ..
+                    }
+                    | Data::DefaultAssign { .. }
+                    | Data::Spread { .. }
+                    | Data::Yield { .. }
+                    | Data::Export { .. }
+                    | Data::Field { .. }
+            ) || matches!(&p.data, Data::Dot { expr, .. } | Data::Sub { expr, .. } if !Rc::ptr_eq(expr, node).then_some(false).unwrap_or(true) && !is_prop_property(p, node))
+                || matches!(&p.data, Data::ForOf { object, .. } if Rc::ptr_eq(object, node))
+        }
         Data::Binary { op, .. } => binary_needs_parens(p, node, op),
         Data::DefaultAssign { .. } => binary_needs_parens(p, node, "="),
         Data::PrivateIn { .. } => private_in_parens(p, node),
@@ -2717,18 +3179,27 @@ fn needs_parens(out: &Out<'_>, node: &N) -> bool {
             _ => false,
         },
         Data::Chain { .. } => match &p.data {
-            Data::Call { expr, .. } | Data::Dot { expr, .. } | Data::Sub { expr, .. } if Rc::ptr_eq(expr, node) => true,
+            Data::Call { expr, .. } | Data::Dot { expr, .. } | Data::Sub { expr, .. }
+                if Rc::ptr_eq(expr, node) =>
+            {
+                true
+            }
             _ => false,
         },
         Data::Dot { .. } | Data::Sub { .. } => {
-            if let Data::Call { expr, is_new: true, .. } = &p.data {
+            if let Data::Call {
+                expr, is_new: true, ..
+            } = &p.data
+            {
                 if Rc::ptr_eq(expr, node) && contains_call(node) {
                     return true;
                 }
             }
             false
         }
-        Data::Call { expr, args, is_new, .. } => {
+        Data::Call {
+            expr, args, is_new, ..
+        } => {
             if !*is_new {
                 if let Data::Func { .. } = &expr.data {
                     if let Some(p1) = out.parent(1) {
@@ -2746,7 +3217,12 @@ fn needs_parens(out: &Out<'_>, node: &N) -> bool {
                     // `a[(new b)]`.
                     return match &p.data {
                         Data::Dot { .. } | Data::Sub { .. } => true,
-                        Data::Call { expr: pexpr, .. } | Data::TaggedTemplate { tag: pexpr, .. } if Rc::ptr_eq(pexpr, node) => true,
+                        Data::Call { expr: pexpr, .. }
+                        | Data::TaggedTemplate { tag: pexpr, .. }
+                            if Rc::ptr_eq(pexpr, node) =>
+                        {
+                            true
+                        }
                         _ => false,
                     };
                 }
@@ -2804,7 +3280,9 @@ fn is_prop_property(p: &N, node: &N) -> bool {
 }
 
 fn first_in_statement(out: &Out<'_>) -> bool {
-    let Some(mut node) = out.stack.last().copied() else { return false };
+    let Some(mut node) = out.stack.last().copied() else {
+        return false;
+    };
     let mut i = 0;
     while let Some(p) = out.parent(i) {
         if is_statement(p) && statement_points_at(p, node) {
@@ -2842,7 +3320,10 @@ fn is_statement(n: &N) -> bool {
             | Data::Break { .. }
             | Data::Continue { .. }
             | Data::Defs { .. }
-            | Data::Func { kind: FuncKind::Decl, .. }
+            | Data::Func {
+                kind: FuncKind::Decl,
+                ..
+            }
             | Data::Class { stmt: true, .. }
             | Data::Import { .. }
             | Data::Export { .. }
@@ -2852,12 +3333,14 @@ fn is_statement(n: &N) -> bool {
 
 fn statement_points_at(stmt: &N, node: &N) -> bool {
     match &stmt.data {
-        Data::Simple { body } | Data::Labeled { body, .. } | Data::While { body, .. } | Data::With { body, .. } => {
-            Rc::ptr_eq(body, node)
-        }
-        Data::Do { body, .. } | Data::For { body, .. } | Data::ForIn { body, .. } | Data::ForOf { body, .. } => {
-            Rc::ptr_eq(body, node)
-        }
+        Data::Simple { body }
+        | Data::Labeled { body, .. }
+        | Data::While { body, .. }
+        | Data::With { body, .. } => Rc::ptr_eq(body, node),
+        Data::Do { body, .. }
+        | Data::For { body, .. }
+        | Data::ForIn { body, .. }
+        | Data::ForOf { body, .. } => Rc::ptr_eq(body, node),
         Data::If { body, .. } => Rc::ptr_eq(body, node),
         _ => false,
     }
@@ -2866,14 +3349,24 @@ fn statement_points_at(stmt: &N, node: &N) -> bool {
 fn walks_through(p: &N, node: &N) -> bool {
     match &p.data {
         Data::Seq { exprs } => exprs.first().is_some_and(|e| Rc::ptr_eq(e, node)),
-        Data::Call { expr, is_new: false, .. }
+        Data::Call {
+            expr,
+            is_new: false,
+            ..
+        }
         | Data::TaggedTemplate { tag: expr, .. }
         | Data::Dot { expr, .. }
         | Data::Sub { expr, .. }
         | Data::Chain { expr } => Rc::ptr_eq(expr, node),
         Data::Cond { cond, .. } => Rc::ptr_eq(cond, node),
-        Data::Binary { left, .. } | Data::Assign { left, .. } | Data::DefaultAssign { left, .. } => Rc::ptr_eq(left, node),
-        Data::Unary { expr, prefix: false, .. } => Rc::ptr_eq(expr, node),
+        Data::Binary { left, .. }
+        | Data::Assign { left, .. }
+        | Data::DefaultAssign { left, .. } => Rc::ptr_eq(left, node),
+        Data::Unary {
+            expr,
+            prefix: false,
+            ..
+        } => Rc::ptr_eq(expr, node),
         _ => false,
     }
 }
@@ -2884,7 +3377,9 @@ fn binary_needs_parens(p: &N, node: &N, op: &str) -> bool {
         Data::Unary { .. } => true,
         Data::Dot { expr, .. } | Data::Sub { expr, .. } if Rc::ptr_eq(expr, node) => true,
         Data::Binary { op: pop, right, .. } | Data::Assign { op: pop, right, .. } => {
-            if (op == "??" && (pop == "||" || pop == "&&")) || (pop == "??" && (op == "||" || op == "&&")) {
+            if (op == "??" && (pop == "||" || pop == "&&"))
+                || (pop == "??" && (op == "||" || op == "&&"))
+            {
                 return true;
             }
             let pp = precedence(pop).unwrap_or(0);
@@ -2941,7 +3436,8 @@ fn precedence(op: &str) -> Option<i32> {
         "+" | "-" => 10,
         "*" | "/" | "%" => 11,
         "**" => 12,
-        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | ">>>=" | "&=" | "^=" | "|=" | "**=" | "||=" | "&&=" | "??=" => 0,
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | ">>>=" | "&=" | "^=" | "|="
+        | "**=" | "||=" | "&&=" | "??=" => 0,
         _ => return None,
     })
 }
@@ -2957,7 +3453,10 @@ fn contains_call(node: &N) -> bool {
             return true;
         }
         match &n.data {
-            Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. } | Data::Toplevel { .. } => true,
+            Data::Func { .. }
+            | Data::Class { .. }
+            | Data::StaticBlock { .. }
+            | Data::Toplevel { .. } => true,
             Data::Call { .. } => {
                 found = true;
                 true
@@ -2993,7 +3492,11 @@ fn js_number_string(n: f64) -> String {
         return "0".into();
     }
     if n.is_infinite() {
-        return if n.is_sign_negative() { "-Infinity".into() } else { "Infinity".into() };
+        return if n.is_sign_negative() {
+            "-Infinity".into()
+        } else {
+            "Infinity".into()
+        };
     }
     let mut buf = ryu::Buffer::new();
     let s = buf.format_finite(n).to_string();
@@ -3022,7 +3525,11 @@ fn make_num(num: f64) -> String {
         return "NaN".into();
     }
     if num.is_infinite() {
-        return if num.is_sign_negative() { "-Infinity".into() } else { "Infinity".into() };
+        return if num.is_sign_negative() {
+            "-Infinity".into()
+        } else {
+            "Infinity".into()
+        };
     }
     let mut strv = js_number_string(num).replace("e+", "e");
     if strv.starts_with("0.") {
@@ -3037,8 +3544,14 @@ fn make_num(num: f64) -> String {
         }
     }
     if let Some(rest) = strv.strip_prefix('.') {
-        if let Some(digits) = rest.strip_prefix(|c: char| c == '0').map(|_| rest.trim_start_matches('0')) {
-            if rest.starts_with('0') && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+        if let Some(digits) = rest
+            .strip_prefix(|c: char| c == '0')
+            .map(|_| rest.trim_start_matches('0'))
+        {
+            if rest.starts_with('0')
+                && !digits.is_empty()
+                && digits.chars().all(|c| c.is_ascii_digit())
+            {
                 let len = rest.len() - digits.len();
                 candidates.push(format!("{digits}e-{}", digits.len() + len));
             }
@@ -3073,11 +3586,18 @@ fn trailing_zeros(s: &str) -> Option<usize> {
         return None;
     }
     let n = s.chars().rev().take_while(|c| *c == '0').count();
-    if n > 0 { Some(n) } else { None }
+    if n > 0 {
+        Some(n)
+    } else {
+        None
+    }
 }
 
 fn best_of(cands: Vec<String>) -> String {
-    cands.into_iter().min_by_key(|s| s.len()).unwrap_or_else(|| "0".into())
+    cands
+        .into_iter()
+        .min_by_key(|s| s.len())
+        .unwrap_or_else(|| "0".into())
 }
 
 fn is_high(u: u16) -> bool {
@@ -3101,7 +3621,8 @@ fn to_utf8_units(opts: &OutputOptions, units: &[u16], identifier: bool, regexp: 
         while i < units.len() {
             let u = units[i];
             if braces && is_high(u) && i + 1 < units.len() && is_low(units[i + 1]) {
-                let cp = 0x10000 + ((u32::from(u) - 0xD800) << 10) + (u32::from(units[i + 1]) - 0xDC00);
+                let cp =
+                    0x10000 + ((u32::from(u) - 0xD800) << 10) + (u32::from(units[i + 1]) - 0xDC00);
                 push_ascii(&mut out, &format!("\\u{{{cp:x}}}"));
                 i += 2;
                 continue;
@@ -3223,7 +3744,10 @@ fn needs_inline_script_escape(s: &str) -> bool {
         let i = at + i;
         match bytes.get(i + 1) {
             Some(b'/') => {
-                if bytes.get(i + 2).is_some_and(|&b| b == b's' || b == b'S' || b >= 0x80) {
+                if bytes
+                    .get(i + 2)
+                    .is_some_and(|&b| b == b's' || b == b'S' || b >= 0x80)
+                {
                     return true;
                 }
             }
@@ -3346,9 +3870,15 @@ fn encode_str(opts: &OutputOptions, s: &str, quote: Option<char>, out: &mut Stri
                         "\\0"
                     }
                 }
-                0xe2 if bytes.get(i + 1) == Some(&0x80) && matches!(bytes.get(i + 2), Some(&0xa8) | Some(&0xa9)) => {
+                0xe2 if bytes.get(i + 1) == Some(&0x80)
+                    && matches!(bytes.get(i + 2), Some(&0xa8) | Some(&0xa9)) =>
+                {
                     out.push_str(&s[run..i]);
-                    out.push_str(if bytes[i + 2] == 0xa8 { "\\u2028" } else { "\\u2029" });
+                    out.push_str(if bytes[i + 2] == 0xa8 {
+                        "\\u2028"
+                    } else {
+                        "\\u2029"
+                    });
                     run = i + 3;
                     continue;
                 }
@@ -3398,7 +3928,9 @@ fn is_identifier_string(s: &str, allow_surrogates: bool) -> bool {
         return false;
     }
     let mut chars = s.chars();
-    let Some(first) = chars.next() else { return false };
+    let Some(first) = chars.next() else {
+        return false;
+    };
     ast::unicode::is_identifier_start(first) && chars.all(ast::unicode::is_identifier_char)
 }
 
@@ -3478,12 +4010,35 @@ mod tests {
     /// and the value is parenthesized.
     fn tokenless_return() -> N {
         let top = parser::parse("function f(){return /*c*/x}").ok().unwrap();
-        let Data::Toplevel { body } = &top.data else { panic!() };
+        let Data::Toplevel { body } = &top.data else {
+            panic!()
+        };
         let func = &body[0];
-        let Data::Func { kind, name, args, body: stmts, async_, generator } = &func.data else { panic!() };
-        let Data::Return { value } = &stmts[0].data else { panic!() };
-        let ret = Node::new(Data::Return { value: value.clone() });
-        let func = func.rebuild(Data::Func { kind: *kind, name: name.clone(), args: args.clone(), body: vec![ret], async_: *async_, generator: *generator });
+        let Data::Func {
+            kind,
+            name,
+            args,
+            body: stmts,
+            async_,
+            generator,
+        } = &func.data
+        else {
+            panic!()
+        };
+        let Data::Return { value } = &stmts[0].data else {
+            panic!()
+        };
+        let ret = Node::new(Data::Return {
+            value: value.clone(),
+        });
+        let func = func.rebuild(Data::Func {
+            kind: *kind,
+            name: name.clone(),
+            args: args.clone(),
+            body: vec![ret],
+            async_: *async_,
+            generator: *generator,
+        });
         top.rebuild(Data::Toplevel { body: vec![func] })
     }
 
@@ -3496,7 +4051,10 @@ mod tests {
         let with_lists = print_with(&top, &opts);
         assert_eq!(with_lists, "function f(){return(x)}");
         // One comment, which `comments: "some"` does not keep.
-        assert_eq!(with_comment_counts(1, 0, || print_with(&top, &opts)), with_lists);
+        assert_eq!(
+            with_comment_counts(1, 0, || print_with(&top, &opts)),
+            with_lists
+        );
         let defs = FxMap::default();
         let template = with_comment_counts(1, 0, || print_template(&top, &opts, &defs)).unwrap();
         assert_eq!(template.text(), with_lists);
@@ -3504,10 +4062,19 @@ mod tests {
         let kept = parser::parse("/*! a */f(/* b */);").ok().unwrap();
         let printed = print_with(&kept, &opts);
         assert_eq!(printed, "/*! a */f();");
-        assert_eq!(with_comment_counts(2, 1, || print_with(&kept, &opts)), printed);
+        assert_eq!(
+            with_comment_counts(2, 1, || print_with(&kept, &opts)),
+            printed
+        );
         // `comments: false` keeps none, whatever the counts.
-        let none = OutputOptions { comments: Comments::None, ..OutputOptions::default() };
-        assert_eq!(with_comment_counts(2, 1, || print_with(&kept, &none)), print_with(&kept, &none));
+        let none = OutputOptions {
+            comments: Comments::None,
+            ..OutputOptions::default()
+        };
+        assert_eq!(
+            with_comment_counts(2, 1, || print_with(&kept, &none)),
+            print_with(&kept, &none)
+        );
         assert_eq!(print_with(&kept, &none), "f();");
     }
 }

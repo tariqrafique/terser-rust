@@ -1,13 +1,14 @@
 //! Recursive descent parser. Token positions come from `token::Tokenizer`.
 
 use crate::token::{PErr, PtrMap, PtrSet, Tokenizer, TT};
-use ast::{Data, DefKind, FuncKind, Key, MethodKind, N, Node, SymKind};
+use ast::{Data, DefKind, FuncKind, Key, MethodKind, Node, SymKind, N};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// The `name` of a `JS_Parse_Error`.
 pub const SYNTAX: &str = "SyntaxError";
 
+#[derive(Debug)]
 pub struct ParseError {
     /// `SyntaxError`, or the name of the JavaScript error terser's own code throws on the input
     /// (`TypeError` for a regexp with flags outside `\w`).
@@ -24,6 +25,10 @@ pub struct ParseError {
 #[derive(Clone, Debug)]
 pub struct ParseOptions {
     pub bare_returns: bool,
+    /// Source file key used for AST tokens and source maps.
+    pub filename: Option<String>,
+    /// Input object's source-map key. Kept separate from the parser's error filename.
+    pub source_file: Option<String>,
     pub html5_comments: bool,
     pub module: bool,
     pub shebang: bool,
@@ -33,7 +38,15 @@ pub struct ParseOptions {
 
 impl Default for ParseOptions {
     fn default() -> Self {
-        Self { bare_returns: false, html5_comments: true, module: false, shebang: true, strict: false }
+        Self {
+            bare_returns: false,
+            filename: None,
+            source_file: None,
+            html5_comments: true,
+            module: false,
+            shebang: true,
+            strict: false,
+        }
     }
 }
 
@@ -52,9 +65,15 @@ impl ParseOptions {
     /// `defaults(options, {...})` on a parse options object.
     pub fn from_json(value: &serde_json::Value) -> Self {
         let mut o = Self::default();
-        let Some(map) = value.as_object() else { return o };
+        let Some(map) = value.as_object() else {
+            return o;
+        };
         let flag = |k: &str, d: bool| map.get(k).map_or(d, truthy);
         o.bare_returns = flag("bare_returns", o.bare_returns);
+        o.filename = map
+            .get("filename")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         o.html5_comments = flag("html5_comments", o.html5_comments);
         o.module = flag("module", o.module);
         o.shebang = flag("shebang", o.shebang);
@@ -69,7 +88,9 @@ impl ParseOptions {
             _ => serde_json::Map::new(),
         };
         if let Some(v) = options.get("module").filter(|v| truthy(v)) {
-            parse.entry("module".to_string()).or_insert_with(|| v.clone());
+            parse
+                .entry("module".to_string())
+                .or_insert_with(|| v.clone());
         }
         Self::from_json(&serde_json::Value::Object(parse))
     }
@@ -158,7 +179,11 @@ enum PName {
     /// `*`, which terser returns as `null`.
     Star,
     /// A name; `ty` is the type of the token it came from (terser's `prev().type`).
-    Name { name: String, ty: TT, quote: Option<char> },
+    Name {
+        name: String,
+        ty: TT,
+        quote: Option<char>,
+    },
 }
 
 struct Tracker {
@@ -191,7 +216,12 @@ impl Tracker {
 impl<'a> Parser<'a> {
     fn new(src: &'a str, opts: &ParseOptions) -> Self {
         Self {
-            tz: Tokenizer::new(src, opts.html5_comments, opts.shebang),
+            tz: Tokenizer::new_with_filename(
+                src,
+                opts.html5_comments,
+                opts.shebang,
+                opts.source_file.as_deref().unwrap_or("0"),
+            ),
             module: opts.module,
             bare_returns: opts.bare_returns,
             strict: opts.strict,
@@ -305,22 +335,46 @@ impl<'a> Parser<'a> {
         }
     }
     fn perr(&self, e: PErr) -> ParseError {
-        ParseError { name: SYNTAX, message: e.message, line: e.line, col: e.col, pos: e.pos }
+        ParseError {
+            name: SYNTAX,
+            message: e.message,
+            line: e.line,
+            col: e.col,
+            pos: e.pos,
+        }
     }
     fn at(&self, msg: impl Into<String>, idx: usize) -> ParseError {
         let (line, col) = self.tz.line_col(idx);
-        ParseError { name: SYNTAX, message: msg.into(), line, col, pos: self.tz.tokpos() }
+        ParseError {
+            name: SYNTAX,
+            message: msg.into(),
+            line,
+            col,
+            pos: self.tz.tokpos(),
+        }
     }
     /// `croak(msg, token.line, token.col, token.pos)`: the position is the token's own.
     fn at_own(&self, msg: impl Into<String>, idx: usize) -> ParseError {
         let (line, col) = self.tz.line_col(idx);
-        ParseError { name: SYNTAX, message: msg.into(), line, col, pos: self.tz.tok_pos(idx) }
+        ParseError {
+            name: SYNTAX,
+            message: msg.into(),
+            line,
+            col,
+            pos: self.tz.tok_pos(idx),
+        }
     }
     /// terser `croak(msg)`: at the token the tokenizer read last, which is the peeked one
     /// while a peek is held.
     fn croak(&self, msg: impl Into<String>) -> ParseError {
         let (line, col, pos) = self.tz.last_tok();
-        ParseError { name: SYNTAX, message: msg.into(), line, col, pos }
+        ParseError {
+            name: SYNTAX,
+            message: msg.into(),
+            line,
+            col,
+            pos,
+        }
     }
     fn unexpected(&self, idx: usize) -> ParseError {
         let ty = self.tz.ty(idx);
@@ -330,7 +384,13 @@ impl<'a> Parser<'a> {
     fn unexpected_tok(&self, tok: &Rc<ast::Tok>) -> ParseError {
         match self.tz.index_of_tok(tok) {
             Some(idx) => self.unexpected(idx),
-            None => ParseError { name: SYNTAX, message: "Unexpected token".into(), line: tok.line, col: tok.col, pos: self.tz.tokpos() },
+            None => ParseError {
+                name: SYNTAX,
+                message: "Unexpected token".into(),
+                line: tok.line,
+                col: tok.col,
+                pos: self.tz.tokpos(),
+            },
         }
     }
     fn expect(&mut self, ty: TT, val: &str) -> Result<(), ParseError> {
@@ -341,7 +401,10 @@ impl<'a> Parser<'a> {
             let got_ty = self.ty();
             let got = self.sval();
             let ty = ty.name();
-            Err(self.at(format!("Unexpected token {got_ty} «{got}», expected {ty} «{val}»"), self.token))
+            Err(self.at(
+                format!("Unexpected token {got_ty} «{got}», expected {ty} «{val}»"),
+                self.token,
+            ))
         }
     }
     fn expect_punc(&mut self, p: &str) -> Result<(), ParseError> {
@@ -350,12 +413,19 @@ impl<'a> Parser<'a> {
 
     fn mk(&mut self, data: Data, start: usize, end: usize) -> N {
         let s = self.tz.tok_rc(start);
-        let e = if end == start { Rc::clone(&s) } else { self.tz.tok_rc(end) };
+        let e = if end == start {
+            Rc::clone(&s)
+        } else {
+            self.tz.tok_rc(end)
+        };
         Node::spanned(Some(s), Some(e), data)
     }
 
     fn can_asi(&self) -> bool {
-        !self.strict && (self.is(TT::Eof, None) || self.is(TT::Punc, Some("}")) || self.tz.has_newline_before(self.token))
+        !self.strict
+            && (self.is(TT::Eof, None)
+                || self.is(TT::Punc, Some("}"))
+                || self.tz.has_newline_before(self.token))
     }
     fn semicolon(&mut self, optional: bool) -> Result<(), ParseError> {
         if self.is(TT::Punc, Some(";")) {
@@ -369,13 +439,18 @@ impl<'a> Parser<'a> {
         self.in_generator == self.in_function
     }
     fn can_await(&self) -> bool {
-        self.in_async == self.in_function || (self.in_function == 0 && self.tz.has_directive("use strict"))
+        self.in_async == self.in_function
+            || (self.in_function == 0 && self.tz.has_directive("use strict"))
     }
 
     fn handle_regexp(&mut self) -> Result<(), ParseError> {
         if self.is(TT::Operator, Some("/")) || self.is(TT::Operator, Some("/=")) {
             let v = self.sval();
-            let rest = if v.len() > 1 { v[1..].to_string() } else { String::new() };
+            let rest = if v.len() > 1 {
+                v[1..].to_string()
+            } else {
+                String::new()
+            };
             self.peeked = None;
             self.token = self.tz.next_token(Some(rest)).map_err(|e| self.perr(e))?;
             self.cur = self.tz.kind(self.token);
@@ -384,7 +459,12 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn statement(&mut self, export_default: bool, for_body: bool, if_body: bool) -> Result<N, ParseError> {
+    fn statement(
+        &mut self,
+        export_default: bool,
+        for_body: bool,
+        if_body: bool,
+    ) -> Result<N, ParseError> {
         let start = self.token;
         let unwrapped = std::mem::replace(&mut self.body_unwrapped, false);
         self.handle_regexp()?;
@@ -424,15 +504,28 @@ impl<'a> Parser<'a> {
     /// list), the first comment takes the `(`'s newline, and the comments after
     /// `)` go after the expression's last token. `inner_start` / `inner_end` are
     /// the expression's tokens before `ex.start = start` / `ex.end = end`.
-    fn move_paren_comments(&mut self, paren: usize, inner_start: Option<usize>, end: usize, inner_end: Option<usize>) {
+    fn move_paren_comments(
+        &mut self,
+        paren: usize,
+        inner_start: Option<usize>,
+        end: usize,
+        inner_end: Option<usize>,
+    ) {
         if let Some(s) = inner_start {
             let outer = self.tz.comments_before_len(paren);
             self.outer_counts.insert(self.tz.pos_of(paren), outer);
-            if outer > 0 || self.tz.comments_before_len(s) > 0 || self.tz.comments_after_len(s) > 0 || s == paren {
+            if outer > 0
+                || self.tz.comments_before_len(s) > 0
+                || self.tz.comments_after_len(s) > 0
+                || s == paren
+            {
                 self.comments_moved = true;
             }
             self.tz.merge_comments_before(paren, s);
-            if outer == 0 && self.tz.comments_before_len(paren) > 0 && self.tz.first_comment_nlb(paren) == Some(false) {
+            if outer == 0
+                && self.tz.comments_before_len(paren) > 0
+                && self.tz.first_comment_nlb(paren) == Some(false)
+            {
                 let nlb = self.tz.nlb(paren);
                 self.tz.set_first_comment_nlb(paren, nlb);
                 self.tz.set_nlb(paren, false);
@@ -440,7 +533,10 @@ impl<'a> Parser<'a> {
             self.tz.alias_comments_after(paren, s);
         }
         if let Some(e) = inner_end {
-            if self.tz.comments_before_len(e) > 0 || self.tz.comments_after_len(end) > 0 || self.tz.comments_before_len(end) > 0 {
+            if self.tz.comments_before_len(e) > 0
+                || self.tz.comments_after_len(end) > 0
+                || self.tz.comments_before_len(end) > 0
+            {
                 self.comments_moved = true;
             }
             self.tz.alias_comments_before(end, e);
@@ -466,7 +562,10 @@ impl<'a> Parser<'a> {
         {
             let mut all = PtrSet::default();
             Self::mark_dirty(&top, &stale, None, &mut all);
-            assert!(all == dirty, "finish: the pruned search missed a node that holds an out-of-date token");
+            assert!(
+                all == dirty,
+                "finish: the pruned search missed a node that holds an out-of-date token"
+            );
         }
         if dirty.is_empty() {
             return top;
@@ -485,7 +584,8 @@ impl<'a> Parser<'a> {
         if dirty.contains(&key) {
             return true;
         }
-        let mut any = Self::stale_tok(&n.start, stale).is_some() || Self::stale_tok(&n.end, stale).is_some();
+        let mut any =
+            Self::stale_tok(&n.start, stale).is_some() || Self::stale_tok(&n.end, stale).is_some();
         let Some(at) = at else {
             ast::transform_children(n, &mut |c| any |= Self::mark_dirty(c, stale, None, dirty));
             if any {
@@ -495,10 +595,20 @@ impl<'a> Parser<'a> {
         };
         let mut one = |c: &N, dirty: &mut PtrSet| Self::mark_dirty(c, stale, Some(at), dirty);
         match &n.data {
-            Data::Toplevel { body } | Data::Block { body } | Data::Default { body } | Data::StaticBlock { body } => {
+            Data::Toplevel { body }
+            | Data::Block { body }
+            | Data::Default { body }
+            | Data::StaticBlock { body } => {
                 any |= Self::mark_list(body, stale, at, dirty);
             }
-            Data::Func { kind: _, name, args, body, async_: _, generator: _ } => {
+            Data::Func {
+                kind: _,
+                name,
+                args,
+                body,
+                async_: _,
+                generator: _,
+            } => {
                 if let Some(name) = name {
                     any |= one(name, dirty);
                 }
@@ -511,20 +621,34 @@ impl<'a> Parser<'a> {
                 any |= one(expr, dirty);
                 any |= Self::mark_list(body, stale, at, dirty);
             }
-            Data::Array { elements: list } | Data::Object { props: list } | Data::Seq { exprs: list } => {
+            Data::Array { elements: list }
+            | Data::Object { props: list }
+            | Data::Seq { exprs: list } => {
                 any |= Self::mark_list(list, stale, at, dirty);
             }
-            Data::Call { expr, args, optional: _, is_new: _ } => {
+            Data::Call {
+                expr,
+                args,
+                optional: _,
+                is_new: _,
+            } => {
                 any |= one(expr, dirty);
                 any |= Self::mark_list(args, stale, at, dirty);
             }
-            Data::Class { stmt: _, name, extends, props } => {
+            Data::Class {
+                stmt: _,
+                name,
+                extends,
+                props,
+            } => {
                 for c in [name, extends].into_iter().flatten() {
                     any |= one(c, dirty);
                 }
                 any |= Self::mark_list(props, stale, at, dirty);
             }
-            _ => ast::transform_children(n, &mut |c| any |= Self::mark_dirty(c, stale, Some(at), dirty)),
+            _ => ast::transform_children(n, &mut |c| {
+                any |= Self::mark_dirty(c, stale, Some(at), dirty)
+            }),
         }
         if any {
             dirty.insert(key);
@@ -539,11 +663,16 @@ impl<'a> Parser<'a> {
     /// before it and the start of the second element after it.
     fn mark_list(list: &[N], stale: &PtrMap<usize>, at: &[u32], dirty: &mut PtrSet) -> bool {
         let start = |c: &N| c.start.as_ref().map(|t| t.pos);
-        let in_order = list.iter().all(|c| c.start.is_some()) && list.windows(2).all(|w| start(&w[0]) < start(&w[1]));
+        let in_order = list.iter().all(|c| c.start.is_some())
+            && list.windows(2).all(|w| start(&w[0]) < start(&w[1]));
         let mut any = false;
         for (j, c) in list.iter().enumerate() {
             let visit = !in_order || {
-                let lo = if j == 0 { 0 } else { start(&list[j - 1]).unwrap_or(0) };
+                let lo = if j == 0 {
+                    0
+                } else {
+                    start(&list[j - 1]).unwrap_or(0)
+                };
                 let hi = list.get(j + 2).and_then(start);
                 let i = at.partition_point(|&p| p < lo);
                 i < at.len() && hi.is_none_or(|h| at[i] < h)
@@ -555,7 +684,13 @@ impl<'a> Parser<'a> {
         any
     }
 
-    fn refresh_tokens(&mut self, n: &N, stale: &PtrMap<usize>, dirty: &PtrSet, memo: &mut PtrMap<N>) -> N {
+    fn refresh_tokens(
+        &mut self,
+        n: &N,
+        stale: &PtrMap<usize>,
+        dirty: &PtrSet,
+        memo: &mut PtrMap<N>,
+    ) -> N {
         let key = Rc::as_ptr(n) as usize;
         if !dirty.contains(&key) {
             return Rc::clone(n);
@@ -585,7 +720,12 @@ impl<'a> Parser<'a> {
         node
     }
 
-    fn statement_inner(&mut self, export_default: bool, for_body: bool, if_body: bool) -> Result<N, ParseError> {
+    fn statement_inner(
+        &mut self,
+        export_default: bool,
+        for_body: bool,
+        if_body: bool,
+    ) -> Result<N, ParseError> {
         match self.kind() {
             TT::Str => {
                 if self.in_directives {
@@ -607,10 +747,22 @@ impl<'a> Parser<'a> {
                 let stat = self.simple_statement()?;
                 if dir {
                     if let Data::Simple { body } = &stat.data {
-                        if let Data::String { value, quote, units } = &body.data {
+                        if let Data::String {
+                            value,
+                            quote,
+                            units,
+                        } = &body.data
+                        {
                             return Ok(self.mk(
-                                Data::Directive { value: value.clone(), quote: *quote, units: units.clone() },
-                                body.start.as_ref().map(|_| self.prev.unwrap_or(self.token)).unwrap_or(self.token),
+                                Data::Directive {
+                                    value: value.clone(),
+                                    quote: *quote,
+                                    units: units.clone(),
+                                },
+                                body.start
+                                    .as_ref()
+                                    .map(|_| self.prev.unwrap_or(self.token))
+                                    .unwrap_or(self.token),
                                 self.prev.unwrap_or(self.token),
                             ));
                         }
@@ -618,7 +770,9 @@ impl<'a> Parser<'a> {
                 }
                 Ok(stat)
             }
-            TT::Num | TT::BigInt | TT::Regexp | TT::Operator | TT::Atom | TT::TemplateHead => self.simple_statement(),
+            TT::Num | TT::BigInt | TT::Regexp | TT::Operator | TT::Atom | TT::TemplateHead => {
+                self.simple_statement()
+            }
             TT::Name => {
                 let v = self.sval();
                 let pk = self.peek_tok()?;
@@ -630,7 +784,10 @@ impl<'a> Parser<'a> {
                     }
                     return self.function(FuncKind::Decl, false, true, export_default);
                 }
-                if v == "import" && !self.is_at(pk, TT::Punc, Some("(")) && !self.is_at(pk, TT::Punc, Some(".")) {
+                if v == "import"
+                    && !self.is_at(pk, TT::Punc, Some("("))
+                    && !self.is_at(pk, TT::Punc, Some("."))
+                {
                     if self.token != self.top_stmt {
                         // Not a toplevel statement: the scope pass throws if its scope is no toplevel.
                         ast::note_early_check();
@@ -640,13 +797,18 @@ impl<'a> Parser<'a> {
                     self.semicolon(false)?;
                     return Ok(node);
                 }
-                if v == "using" && self.is_at(pk, TT::Name, None) && !self.tz.has_newline_before(pk) {
+                if v == "using" && self.is_at(pk, TT::Name, None) && !self.tz.has_newline_before(pk)
+                {
                     self.bump()?;
                     let node = self.using_decl(false)?;
                     self.semicolon(false)?;
                     return Ok(node);
                 }
-                if v == "await" && self.can_await() && self.is_at(pk, TT::Name, Some("using")) && !self.tz.has_newline_before(pk) {
+                if v == "await"
+                    && self.can_await()
+                    && self.is_at(pk, TT::Name, Some("using"))
+                    && !self.tz.has_newline_before(pk)
+                {
                     let (ch, pos) = self.tz.peek_next_token_start_or_newline();
                     if self.tz.ch_starts_binding_identifier(ch.as_deref(), pos) {
                         self.bump()?;
@@ -709,7 +871,11 @@ impl<'a> Parser<'a> {
                     let cond = self.expression(true, false)?;
                     self.expect_punc(")")?;
                     self.semicolon(true)?;
-                    Ok(self.mk(Data::Do { body, cond }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+                    Ok(self.mk(
+                        Data::Do { body, cond },
+                        self.prev.unwrap_or(self.token),
+                        self.prev.unwrap_or(self.token),
+                    ))
                 }
                 "while" => {
                     self.bump()?;
@@ -720,7 +886,11 @@ impl<'a> Parser<'a> {
                     self.body_unwrapped = true;
                     let body = self.statement(false, true, false)?;
                     self.in_loop -= 1;
-                    Ok(self.mk(Data::While { cond, body }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+                    Ok(self.mk(
+                        Data::While { cond, body },
+                        self.prev.unwrap_or(self.token),
+                        self.prev.unwrap_or(self.token),
+                    ))
                 }
                 "for" => {
                     self.bump()?;
@@ -767,7 +937,11 @@ impl<'a> Parser<'a> {
                     } else {
                         None
                     };
-                    Ok(self.mk(Data::Return { value }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+                    Ok(self.mk(
+                        Data::Return { value },
+                        self.prev.unwrap_or(self.token),
+                        self.prev.unwrap_or(self.token),
+                    ))
                 }
                 "switch" => {
                     self.bump()?;
@@ -775,7 +949,11 @@ impl<'a> Parser<'a> {
                     let expr = self.expression(true, false)?;
                     self.expect_punc(")")?;
                     let body = self.switch_body()?;
-                    Ok(self.mk(Data::Switch { expr, body }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+                    Ok(self.mk(
+                        Data::Switch { expr, body },
+                        self.prev.unwrap_or(self.token),
+                        self.prev.unwrap_or(self.token),
+                    ))
                 }
                 "throw" => {
                     self.bump()?;
@@ -784,7 +962,11 @@ impl<'a> Parser<'a> {
                     }
                     let value = self.expression(true, false)?;
                     self.semicolon(false)?;
-                    Ok(self.mk(Data::Throw { value }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+                    Ok(self.mk(
+                        Data::Throw { value },
+                        self.prev.unwrap_or(self.token),
+                        self.prev.unwrap_or(self.token),
+                    ))
                 }
                 "try" => {
                     self.bump()?;
@@ -818,7 +1000,11 @@ impl<'a> Parser<'a> {
                     self.expect_punc(")")?;
                     self.body_unwrapped = true;
                     let body = self.statement(false, false, false)?;
-                    Ok(self.mk(Data::With { expr, body }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+                    Ok(self.mk(
+                        Data::With { expr, body },
+                        self.prev.unwrap_or(self.token),
+                        self.prev.unwrap_or(self.token),
+                    ))
                 }
                 "export" => {
                     let pk = self.peek_tok()?;
@@ -844,7 +1030,11 @@ impl<'a> Parser<'a> {
     fn simple_statement(&mut self) -> Result<N, ParseError> {
         let body = self.expression(true, false)?;
         self.semicolon(false)?;
-        Ok(self.mk(Data::Simple { body }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+        Ok(self.mk(
+            Data::Simple { body },
+            self.prev.unwrap_or(self.token),
+            self.prev.unwrap_or(self.token),
+        ))
     }
 
     fn labeled(&mut self) -> Result<N, ParseError> {
@@ -856,18 +1046,27 @@ impl<'a> Parser<'a> {
             _ => String::new(),
         };
         if name == "await" && self.in_async == self.in_function && self.in_function != 0 {
-            return Err(self.at("await cannot be used as label inside async function", self.prev.unwrap_or(self.token)));
+            return Err(self.at(
+                "await cannot be used as label inside async function",
+                self.prev.unwrap_or(self.token),
+            ));
         }
         if self.labels.iter().any(|l| l.name == name) {
             return Err(self.croak(format!("Label {name} defined twice")));
         }
         self.expect_punc(":")?;
-        self.labels.push(LabelFrame { name: name.clone(), continues: Vec::new() });
+        self.labels.push(LabelFrame {
+            name: name.clone(),
+            continues: Vec::new(),
+        });
         let body = self.statement(false, false, false)?;
         let frame = self.labels.pop().unwrap();
         if !is_iteration(&body) && matches!(label.data, Data::This | Data::Super) {
             // `label.references.forEach`: `AST_This` and `AST_Super` have no `references`.
-            return Err(thrown("TypeError", "Cannot read properties of undefined (reading 'forEach')"));
+            return Err(thrown(
+                "TypeError",
+                "Cannot read properties of undefined (reading 'forEach')",
+            ));
         }
         if !is_iteration(&body) {
             if let Some(tok) = frame.continues.first().copied() {
@@ -877,7 +1076,11 @@ impl<'a> Parser<'a> {
                 ));
             }
         }
-        Ok(self.mk(Data::Labeled { label, body }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+        Ok(self.mk(
+            Data::Labeled { label, body },
+            self.prev.unwrap_or(self.token),
+            self.prev.unwrap_or(self.token),
+        ))
     }
 
     fn break_cont(&mut self, is_break: bool) -> Result<N, ParseError> {
@@ -911,8 +1114,16 @@ impl<'a> Parser<'a> {
             return Err(self.croak(format!("{word} not inside a loop or switch")));
         }
         self.semicolon(false)?;
-        let data = if is_break { Data::Break { label } } else { Data::Continue { label } };
-        Ok(self.mk(data, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+        let data = if is_break {
+            Data::Break { label }
+        } else {
+            Data::Continue { label }
+        };
+        Ok(self.mk(
+            data,
+            self.prev.unwrap_or(self.token),
+            self.prev.unwrap_or(self.token),
+        ))
     }
 
     fn switch_like(&self) -> bool {
@@ -947,7 +1158,11 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        Ok(self.mk(Data::If { cond, body, alt }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+        Ok(self.mk(
+            Data::If { cond, body, alt },
+            self.prev.unwrap_or(self.token),
+            self.prev.unwrap_or(self.token),
+        ))
     }
 
     fn switch_body(&mut self) -> Result<Vec<N>, ParseError> {
@@ -964,13 +1179,21 @@ impl<'a> Parser<'a> {
                 let expr = self.expression(true, false)?;
                 self.expect_punc(":")?;
                 let stmts = self.switch_stmts()?;
-                body.push(self.mk(Data::Case { expr, body: stmts }, start, self.prev.unwrap_or(start)));
+                body.push(self.mk(
+                    Data::Case { expr, body: stmts },
+                    start,
+                    self.prev.unwrap_or(start),
+                ));
             } else if self.is(TT::Keyword, Some("default")) {
                 let start = self.token;
                 self.bump()?;
                 self.expect_punc(":")?;
                 let stmts = self.switch_stmts()?;
-                body.push(self.mk(Data::Default { body: stmts }, start, self.prev.unwrap_or(start)));
+                body.push(self.mk(
+                    Data::Default { body: stmts },
+                    start,
+                    self.prev.unwrap_or(start),
+                ));
             } else {
                 return Err(self.unexpected(self.token));
             }
@@ -1014,7 +1237,11 @@ impl<'a> Parser<'a> {
             let stmts = self.block()?;
             let bstart = self.prev.unwrap_or(start);
             let b = self.mk(Data::Block { body: stmts }, bstart, bstart);
-            Some(self.mk(Data::Catch { arg, body: b }, start, self.prev.unwrap_or(start)))
+            Some(self.mk(
+                Data::Catch { arg, body: b },
+                start,
+                self.prev.unwrap_or(start),
+            ))
         } else {
             None
         };
@@ -1022,15 +1249,31 @@ impl<'a> Parser<'a> {
             let start = self.token;
             self.bump()?;
             let stmts = self.block()?;
-            let block = self.mk(Data::Block { body: stmts }, start, self.prev.unwrap_or(start));
-            Some(self.mk(Data::Finally { body: block }, start, self.prev.unwrap_or(start)))
+            let block = self.mk(
+                Data::Block { body: stmts },
+                start,
+                self.prev.unwrap_or(start),
+            );
+            Some(self.mk(
+                Data::Finally { body: block },
+                start,
+                self.prev.unwrap_or(start),
+            ))
         } else {
             None
         };
         if catch.is_none() && finally.is_none() {
             return Err(self.croak("Missing catch/finally blocks"));
         }
-        Ok(self.mk(Data::Try { body, catch, finally }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+        Ok(self.mk(
+            Data::Try {
+                body,
+                catch,
+                finally,
+            },
+            self.prev.unwrap_or(self.token),
+            self.prev.unwrap_or(self.token),
+        ))
     }
 
     fn for_stmt(&mut self) -> Result<N, ParseError> {
@@ -1085,10 +1328,14 @@ impl<'a> Parser<'a> {
                 if let Some(init_node) = &init {
                     if let Data::Defs { defs, kind, .. } = &init_node.data {
                         if defs.len() > 1 {
-                            return Err(self.at_node(init_node, "Only one variable declaration allowed in for..in loop"));
+                            return Err(self.at_node(
+                                init_node,
+                                "Only one variable declaration allowed in for..in loop",
+                            ));
                         }
                         if is_in && *kind == DefKind::Using {
-                            return Err(self.at_node(init_node, "Invalid using declaration in for..in loop"));
+                            return Err(self
+                                .at_node(init_node, "Invalid using declaration in for..in loop"));
                         }
                     } else if !is_assignable(init_node) {
                         let d = self.to_destructuring(init_node.clone())?;
@@ -1099,17 +1346,27 @@ impl<'a> Parser<'a> {
                     }
                 }
                 self.bump()?;
-                let init = init.ok_or_else(|| self.croak("Invalid left-hand side in for..in loop"))?;
+                let init =
+                    init.ok_or_else(|| self.croak("Invalid left-hand side in for..in loop"))?;
                 let object = self.expression(true, false)?;
                 self.expect_punc(")")?;
                 self.in_loop += 1;
                 let body = self.statement(false, true, false)?;
                 self.in_loop -= 1;
                 return if is_in {
-                    Ok(self.mk(Data::ForIn { init, object, body }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+                    Ok(self.mk(
+                        Data::ForIn { init, object, body },
+                        self.prev.unwrap_or(self.token),
+                        self.prev.unwrap_or(self.token),
+                    ))
                 } else {
                     Ok(self.mk(
-                        Data::ForOf { init, object, body, await_: await_tok.is_some() },
+                        Data::ForOf {
+                            init,
+                            object,
+                            body,
+                            await_: await_tok.is_some(),
+                        },
                         self.prev.unwrap_or(self.token),
                         self.prev.unwrap_or(self.token),
                     ))
@@ -1119,14 +1376,31 @@ impl<'a> Parser<'a> {
             return Err(self.at("`for await` invalid in this context", tok));
         }
         self.expect_punc(";")?;
-        let cond = if self.is(TT::Punc, Some(";")) { None } else { Some(self.expression(true, false)?) };
+        let cond = if self.is(TT::Punc, Some(";")) {
+            None
+        } else {
+            Some(self.expression(true, false)?)
+        };
         self.expect_punc(";")?;
-        let step = if self.is(TT::Punc, Some(")")) { None } else { Some(self.expression(true, false)?) };
+        let step = if self.is(TT::Punc, Some(")")) {
+            None
+        } else {
+            Some(self.expression(true, false)?)
+        };
         self.expect_punc(")")?;
         self.in_loop += 1;
         let body = self.statement(false, true, false)?;
         self.in_loop -= 1;
-        Ok(self.mk(Data::For { init, cond, step, body }, self.prev.unwrap_or(self.token), self.prev.unwrap_or(self.token)))
+        Ok(self.mk(
+            Data::For {
+                init,
+                cond,
+                step,
+                body,
+            },
+            self.prev.unwrap_or(self.token),
+            self.prev.unwrap_or(self.token),
+        ))
     }
 
     fn var_decl(&mut self, kind: DefKind, no_in: bool, await_: bool) -> Result<N, ParseError> {
@@ -1138,7 +1412,11 @@ impl<'a> Parser<'a> {
         };
         let start = self.prev.unwrap_or(self.token);
         let defs = self.vardefs(no_in, kind, sym, false)?;
-        Ok(self.mk(Data::Defs { kind, defs, await_ }, start, self.prev.unwrap_or(start)))
+        Ok(self.mk(
+            Data::Defs { kind, defs, await_ },
+            start,
+            self.prev.unwrap_or(start),
+        ))
     }
 
     fn using_decl(&mut self, no_in: bool) -> Result<N, ParseError> {
@@ -1153,23 +1431,48 @@ impl<'a> Parser<'a> {
         let start = self.prev.unwrap_or(self.token);
         self.bump()?;
         let defs = self.vardefs(no_in, DefKind::Using, SymKind::Using, true)?;
-        Ok(self.mk(Data::Defs { kind: DefKind::Using, defs, await_: true }, start, self.prev.unwrap_or(start)))
+        Ok(self.mk(
+            Data::Defs {
+                kind: DefKind::Using,
+                defs,
+                await_: true,
+            },
+            start,
+            self.prev.unwrap_or(start),
+        ))
     }
 
-    fn vardefs(&mut self, no_in: bool, kind: DefKind, sym: SymKind, await_: bool) -> Result<Vec<N>, ParseError> {
+    fn vardefs(
+        &mut self,
+        no_in: bool,
+        kind: DefKind,
+        sym: SymKind,
+        await_: bool,
+    ) -> Result<Vec<N>, ParseError> {
         let mut defs = Vec::new();
         loop {
             let start = self.token;
             if self.is(TT::Punc, Some("{")) || self.is(TT::Punc, Some("[")) {
                 // `var { a } = b`: no check of the name, none of the initializer.
-                let name = self.binding(sym, &mut Tracker::new(false, self.tz.has_directive("use strict"), kind == DefKind::Var))?;
+                let name = self.binding(
+                    sym,
+                    &mut Tracker::new(
+                        false,
+                        self.tz.has_directive("use strict"),
+                        kind == DefKind::Var,
+                    ),
+                )?;
                 let value = if self.is(TT::Operator, Some("=")) {
                     self.bump()?;
                     Some(self.expression(false, no_in)?)
                 } else {
                     None
                 };
-                defs.push(self.mk(Data::VarDef { name, value }, start, self.prev.unwrap_or(start)));
+                defs.push(self.mk(
+                    Data::VarDef { name, value },
+                    start,
+                    self.prev.unwrap_or(start),
+                ));
             } else {
                 let name = self.symbol(sym)?;
                 let value = if self.is(TT::Operator, Some("=")) {
@@ -1185,9 +1488,14 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                let def = self.mk(Data::VarDef { name, value }, start, self.prev.unwrap_or(start));
+                let def = self.mk(
+                    Data::VarDef { name, value },
+                    start,
+                    self.prev.unwrap_or(start),
+                );
                 // Checked once the definition is built, after its value.
-                if matches!(&def.data, Data::VarDef { name, .. } if matches!(&name.data, Data::Symbol { name, .. } if name == "import")) {
+                if matches!(&def.data, Data::VarDef { name, .. } if matches!(&name.data, Data::Symbol { name, .. } if name == "import"))
+                {
                     return Err(self.croak("Unexpected token: import"));
                 }
                 defs.push(def);
@@ -1200,7 +1508,13 @@ impl<'a> Parser<'a> {
         Ok(defs)
     }
 
-    fn function(&mut self, kind: FuncKind, generator: bool, async_: bool, export_default: bool) -> Result<N, ParseError> {
+    fn function(
+        &mut self,
+        kind: FuncKind,
+        generator: bool,
+        async_: bool,
+        export_default: bool,
+    ) -> Result<N, ParseError> {
         let mut generator = generator;
         let mut kind = kind;
         if self.is(TT::Operator, Some("*")) {
@@ -1209,7 +1523,11 @@ impl<'a> Parser<'a> {
         }
         let in_stmt = kind == FuncKind::Decl;
         let name = if self.is(TT::Name, None) {
-            let name = self.symbol(if in_stmt { SymKind::Defun } else { SymKind::Lambda })?;
+            let name = self.symbol(if in_stmt {
+                SymKind::Defun
+            } else {
+                SymKind::Lambda
+            })?;
             // `!(name instanceof AST_SymbolDeclaration)`: `this` and `super` make other nodes.
             if matches!(name.data, Data::This | Data::Super) {
                 return Err(self.unexpected(self.prev.unwrap_or(self.token)));
@@ -1228,13 +1546,27 @@ impl<'a> Parser<'a> {
         let start = self.token;
         let (args, body) = self.function_body(true, generator, async_, true, name.as_ref())?;
         Ok(self.mk(
-            Data::Func { kind, name, args, body, async_, generator },
+            Data::Func {
+                kind,
+                name,
+                args,
+                body,
+                async_,
+                generator,
+            },
             start,
             self.prev.unwrap_or(start),
         ))
     }
 
-    fn function_body(&mut self, block: bool, generator: bool, async_: bool, parse_params: bool, name: Option<&N>) -> Result<(Vec<N>, Vec<N>), ParseError> {
+    fn function_body(
+        &mut self,
+        block: bool,
+        generator: bool,
+        async_: bool,
+        parse_params: bool,
+        name: Option<&N>,
+    ) -> Result<(Vec<N>, Vec<N>), ParseError> {
         let loop_ = self.in_loop;
         let labels = self.labels.clone();
         let static_labels = std::mem::replace(&mut self.static_labels, usize::MAX);
@@ -1247,7 +1579,11 @@ impl<'a> Parser<'a> {
         if async_ {
             self.in_async = self.in_function;
         }
-        let args = if parse_params { self.parameters()? } else { Vec::new() };
+        let args = if parse_params {
+            self.parameters()?
+        } else {
+            Vec::new()
+        };
         if block {
             self.in_directives = true;
         }
@@ -1269,7 +1605,11 @@ impl<'a> Parser<'a> {
         } else {
             let start = self.token;
             let value = self.expression(false, false)?;
-            vec![self.mk(Data::Return { value: Some(value) }, start, self.prev.unwrap_or(start))]
+            vec![self.mk(
+                Data::Return { value: Some(value) },
+                start,
+                self.prev.unwrap_or(start),
+            )]
         };
         self.in_function -= 1;
         self.in_loop = loop_;
@@ -1312,7 +1652,11 @@ impl<'a> Parser<'a> {
             let start = self.token_index_of(&param).unwrap_or(self.token);
             self.bump()?;
             let right = self.expression(false, false)?;
-            param = self.mk(Data::DefaultAssign { left: param, right }, start, self.prev.unwrap_or(self.token));
+            param = self.mk(
+                Data::DefaultAssign { left: param, right },
+                start,
+                self.prev.unwrap_or(self.token),
+            );
         }
         if let Some(exp) = expand {
             if !self.is(TT::Punc, Some(")")) {
@@ -1349,7 +1693,10 @@ impl<'a> Parser<'a> {
             match name.as_str() {
                 "arguments" | "eval" | "yield" => {
                     if tr.strict {
-                        return Err(self.at(format!("Unexpected {name} identifier as parameter inside strict mode"), tok));
+                        return Err(self.at(
+                            format!("Unexpected {name} identifier as parameter inside strict mode"),
+                            tok,
+                        ));
                     }
                 }
                 // The names `RESERVED_WORDS` holds that are not tokens of their own.
@@ -1410,7 +1757,11 @@ impl<'a> Parser<'a> {
                     let right = self.expression(false, false)?;
                     if let Some(left) = names.pop() {
                         let start = self.token_index_of(&left).unwrap_or(first_token);
-                        names.push(self.mk(Data::DefaultAssign { left, right }, start, self.prev.unwrap_or(start)));
+                        names.push(self.mk(
+                            Data::DefaultAssign { left, right },
+                            start,
+                            self.prev.unwrap_or(start),
+                        ));
                     }
                 }
                 if is_expand {
@@ -1420,13 +1771,21 @@ impl<'a> Parser<'a> {
                     // `elements[elements.length - 1] = ...` on an empty list sets a property
                     // that is no element.
                     if let Some(last) = names.pop() {
-                        names.push(self.mk(Data::Spread { expr: last }, expand_token, expand_token));
+                        names.push(self.mk(
+                            Data::Spread { expr: last },
+                            expand_token,
+                            expand_token,
+                        ));
                     }
                 }
             }
             self.expect_punc("]")?;
             self.check_strict(tr)?;
-            return Ok(self.mk(Data::Destructuring { array: true, names }, first_token, self.prev.unwrap_or(first_token)));
+            return Ok(self.mk(
+                Data::Destructuring { array: true, names },
+                first_token,
+                self.prev.unwrap_or(first_token),
+            ));
         }
         if self.is(TT::Punc, Some("{")) {
             self.bump()?;
@@ -1463,7 +1822,10 @@ impl<'a> Parser<'a> {
                         names.push(self.mk(
                             Data::Prop {
                                 method: None,
-                                key: Key::Static { name: key_name, quote: None },
+                                key: Key::Static {
+                                    name: key_name,
+                                    quote: None,
+                                },
                                 value,
                                 static_: false,
                                 private: false,
@@ -1482,8 +1844,18 @@ impl<'a> Parser<'a> {
                     let prev = self.prev.unwrap_or(property_token);
                     match property {
                         PName::Star => return Err(self.unexpected(prev)),
-                        PName::Name { name, ty: TT::Name, .. } if !self.is(TT::Punc, Some(":")) => {
-                            let value = self.mk(Data::Symbol { name: name.clone(), kind: sym, quote: None }, prev, prev);
+                        PName::Name {
+                            name, ty: TT::Name, ..
+                        } if !self.is(TT::Punc, Some(":")) => {
+                            let value = self.mk(
+                                Data::Symbol {
+                                    name: name.clone(),
+                                    kind: sym,
+                                    quote: None,
+                                },
+                                prev,
+                                prev,
+                            );
                             names.push(self.mk(
                                 Data::Prop {
                                     method: None,
@@ -1507,7 +1879,15 @@ impl<'a> Parser<'a> {
                             };
                             let value = self.binding(sym, tr)?;
                             names.push(self.mk(
-                                Data::Prop { method: None, key, value, static_: false, private: false, generator: false, async_: false },
+                                Data::Prop {
+                                    method: None,
+                                    key,
+                                    value,
+                                    static_: false,
+                                    private: false,
+                                    generator: false,
+                                    async_: false,
+                                },
                                 property_token,
                                 self.prev.unwrap_or(property_token),
                             ));
@@ -1524,9 +1904,24 @@ impl<'a> Parser<'a> {
                     let right = self.expression(false, false)?;
                     if let Some(last) = names.pop() {
                         let last = match &last.data {
-                            Data::Prop { method, key, value, static_, private, generator, async_ } => {
+                            Data::Prop {
+                                method,
+                                key,
+                                value,
+                                static_,
+                                private,
+                                generator,
+                                async_,
+                            } => {
                                 let start = self.token_index_of(value).unwrap_or(first_token);
-                                let value = self.mk(Data::DefaultAssign { left: value.clone(), right }, start, self.prev.unwrap_or(start));
+                                let value = self.mk(
+                                    Data::DefaultAssign {
+                                        left: value.clone(),
+                                        right,
+                                    },
+                                    start,
+                                    self.prev.unwrap_or(start),
+                                );
                                 Node::make(
                                     &last,
                                     Data::Prop {
@@ -1548,7 +1943,14 @@ impl<'a> Parser<'a> {
             }
             self.expect_punc("}")?;
             self.check_strict(tr)?;
-            return Ok(self.mk(Data::Destructuring { array: false, names }, first_token, self.prev.unwrap_or(first_token)));
+            return Ok(self.mk(
+                Data::Destructuring {
+                    array: false,
+                    names,
+                },
+                first_token,
+                self.prev.unwrap_or(first_token),
+            ));
         }
         if self.is(TT::Name, None) {
             self.add_parameter(tr, self.token)?;
@@ -1588,12 +1990,19 @@ impl<'a> Parser<'a> {
                     self.bump()?;
                     return Ok(PName::Star);
                 }
-                if !matches!(self.tv(), "delete" | "in" | "instanceof" | "new" | "typeof" | "void") {
+                if !matches!(
+                    self.tv(),
+                    "delete" | "in" | "instanceof" | "new" | "typeof" | "void"
+                ) {
                     return Err(self.unexpected(tok));
                 }
                 let name = self.sval();
                 self.bump()?;
-                Ok(PName::Name { name, ty, quote: None })
+                Ok(PName::Name {
+                    name,
+                    ty,
+                    quote: None,
+                })
             }
             TT::Name | TT::PrivateName | TT::Str | TT::Keyword | TT::Atom => {
                 let name = self.sval();
@@ -1603,12 +2012,19 @@ impl<'a> Parser<'a> {
             }
             TT::Num | TT::BigInt => {
                 let name = if ty == TT::Num {
-                    self.tz.num_val(tok).map(crate::token::js_num_to_string).unwrap_or_else(|| self.sval())
+                    self.tz
+                        .num_val(tok)
+                        .map(crate::token::js_num_to_string)
+                        .unwrap_or_else(|| self.sval())
                 } else {
                     self.sval()
                 };
                 self.bump()?;
-                Ok(PName::Name { name, ty, quote: None })
+                Ok(PName::Name {
+                    name,
+                    ty,
+                    quote: None,
+                })
             }
             _ => Err(self.unexpected(tok)),
         }
@@ -1643,10 +2059,24 @@ impl<'a> Parser<'a> {
     }
 
     /// terser `_verify_symbol(sym)`; `line` and `col` are those of `sym.start`.
-    fn verify_symbol_at(&self, name: &str, kind: SymKind, line: u32, col: u32) -> Result<(), ParseError> {
-        let err = |msg: String| ParseError { name: SYNTAX, message: msg, line, col, pos: self.tz.tokpos() };
+    fn verify_symbol_at(
+        &self,
+        name: &str,
+        kind: SymKind,
+        line: u32,
+        col: u32,
+    ) -> Result<(), ParseError> {
+        let err = |msg: String| ParseError {
+            name: SYNTAX,
+            message: msg,
+            line,
+            col,
+            pos: self.tz.tokpos(),
+        };
         if self.in_generator() && name == "yield" {
-            return Err(err("Yield cannot be used as identifier inside generators".into()));
+            return Err(err(
+                "Yield cannot be used as identifier inside generators".into()
+            ));
         }
         if self.tz.has_directive("use strict") {
             if name == "yield" {
@@ -1727,7 +2157,16 @@ impl<'a> Parser<'a> {
             }
             self.bump()?;
             let right = self.maybe_assign(no_in)?;
-            return Ok(self.mk(Data::Assign { op, left, right, logical }, start, self.prev.unwrap_or(start)));
+            return Ok(self.mk(
+                Data::Assign {
+                    op,
+                    left,
+                    right,
+                    logical,
+                },
+                start,
+                self.prev.unwrap_or(start),
+            ));
         }
         Ok(left)
     }
@@ -1740,22 +2179,47 @@ impl<'a> Parser<'a> {
             let cons = self.expression(false, false)?;
             self.expect_punc(":")?;
             let alt = self.expression(false, no_in)?;
-            return Ok(self.mk(Data::Cond { cond: expr, cons, alt }, start, self.prev.unwrap_or(start)));
+            return Ok(self.mk(
+                Data::Cond {
+                    cond: expr,
+                    cons,
+                    alt,
+                },
+                start,
+                self.prev.unwrap_or(start),
+            ));
         }
         Ok(expr)
     }
 
-    fn expr_ops(&mut self, no_in: bool, min_prec: i32, allow_arrows: bool) -> Result<N, ParseError> {
+    fn expr_ops(
+        &mut self,
+        no_in: bool,
+        min_prec: i32,
+        allow_arrows: bool,
+    ) -> Result<N, ParseError> {
         if !no_in && min_prec < prec("in") && self.is(TT::PrivateName, None) {
             if !self.in_class {
                 return Err(self.croak("Private field must be used in an enclosing class"));
             }
             let start = self.token;
-            let key = self.mk(Data::Symbol { name: self.sval(), kind: SymKind::Private, quote: None }, start, start);
+            let key = self.mk(
+                Data::Symbol {
+                    name: self.sval(),
+                    kind: SymKind::Private,
+                    quote: None,
+                },
+                start,
+                start,
+            );
             self.bump()?;
             self.expect(TT::Operator, "in")?;
             let value = self.expr_ops(no_in, prec("in"), false)?;
-            let node = self.mk(Data::PrivateIn { key, value }, start, self.prev.unwrap_or(start));
+            let node = self.mk(
+                Data::PrivateIn { key, value },
+                start,
+                self.prev.unwrap_or(start),
+            );
             return self.expr_op(node, 0, no_in);
         }
         let left = self.maybe_unary(allow_arrows)?;
@@ -1781,9 +2245,18 @@ impl<'a> Parser<'a> {
                 break;
             }
             if op == "**" {
-                if let Data::Unary { op: uop, prefix: true, .. } = &left.data {
+                if let Data::Unary {
+                    op: uop,
+                    prefix: true,
+                    ..
+                } = &left.data
+                {
                     if uop != "++" && uop != "--" {
-                        let is_paren = left.start.as_ref().and_then(|t| self.tz.index_of_tok(t)).is_some_and(|i| self.is_at(i, TT::Punc, Some("(")));
+                        let is_paren = left
+                            .start
+                            .as_ref()
+                            .and_then(|t| self.tz.index_of_tok(t))
+                            .is_some_and(|i| self.is_at(i, TT::Punc, Some("(")));
                         if !is_paren {
                             if let Some(t) = left.start.clone() {
                                 return Err(self.unexpected_tok(&t));
@@ -1802,7 +2275,15 @@ impl<'a> Parser<'a> {
             let _ = start;
             let end = self.prev.unwrap_or(self.token);
             let span_start = self.token_index_of(&left).unwrap_or(end);
-            left = self.mk(Data::Binary { op: op.into_owned(), left, right }, span_start, end);
+            left = self.mk(
+                Data::Binary {
+                    op: op.into_owned(),
+                    left,
+                    right,
+                },
+                span_start,
+                end,
+            );
         }
         Ok(left)
     }
@@ -1836,14 +2317,18 @@ impl<'a> Parser<'a> {
                 return Err(self.at_own(format!("Invalid use of {op} operator"), start));
             }
             if op == "delete" {
-                if let Data::Symbol { kind: SymKind::Ref, .. } = &expr.data {
+                if let Data::Symbol {
+                    kind: SymKind::Ref, ..
+                } = &expr.data
+                {
                     if self.tz.has_directive("use strict") {
                         let line = expr.start.as_ref().map(|t| t.line).unwrap_or(0);
                         let col = expr.start.as_ref().map(|t| t.col).unwrap_or(0);
                         let pos = expr.start.as_ref().map(|t| t.pos).unwrap_or(0);
                         return Err(ParseError {
                             name: SYNTAX,
-                            message: "Calling delete on expression not allowed in strict mode".into(),
+                            message: "Calling delete on expression not allowed in strict mode"
+                                .into(),
                             line,
                             col,
                             pos,
@@ -1851,12 +2336,29 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            return Ok(self.mk(Data::Unary { op, expr, prefix: true }, start, self.prev.unwrap_or(start)));
+            return Ok(self.mk(
+                Data::Unary {
+                    op,
+                    expr,
+                    prefix: true,
+                },
+                start,
+                self.prev.unwrap_or(start),
+            ));
         }
         let start = self.token;
         let mut val = self.expr_atom(true)?;
-        while self.is(TT::Operator, None) && is_unary_postfix(self.tv()) && !self.tz.has_newline_before(self.token) {
-            if matches!(val.data, Data::Func { kind: FuncKind::Arrow, .. }) {
+        while self.is(TT::Operator, None)
+            && is_unary_postfix(self.tv())
+            && !self.tz.has_newline_before(self.token)
+        {
+            if matches!(
+                val.data,
+                Data::Func {
+                    kind: FuncKind::Arrow,
+                    ..
+                }
+            ) {
                 return Err(self.unexpected(self.token));
             }
             let op = self.sval();
@@ -1865,7 +2367,15 @@ impl<'a> Parser<'a> {
             }
             let end = self.token;
             self.bump()?;
-            val = self.mk(Data::Unary { op, expr: val, prefix: false }, start, end);
+            val = self.mk(
+                Data::Unary {
+                    op,
+                    expr: val,
+                    prefix: false,
+                },
+                start,
+                end,
+            );
         }
         Ok(val)
     }
@@ -1898,12 +2408,22 @@ impl<'a> Parser<'a> {
                     let end = self.prev.unwrap_or(start);
                     let ex = if let Some(callee) = async_node {
                         // `new AST_Call({ expression: async, args })` has no tokens yet.
-                        let ex = self.mk(Data::Call { expr: callee, args: exprs, optional: false, is_new: false }, start, end);
+                        let ex = self.mk(
+                            Data::Call {
+                                expr: callee,
+                                args: exprs,
+                                optional: false,
+                                is_new: false,
+                            },
+                            start,
+                            end,
+                        );
                         self.annotate(&ex, ex.start.as_deref());
                         ex
                     } else if exprs.len() == 1 {
                         let ex = exprs.into_iter().next().unwrap();
-                        let inner_start = ex.start.as_ref().and_then(|t| self.tz.index_of_pos(t.pos));
+                        let inner_start =
+                            ex.start.as_ref().and_then(|t| self.tz.index_of_pos(t.pos));
                         let inner_end = ex.end.as_ref().and_then(|t| self.tz.index_of_pos(t.pos));
                         self.move_paren_comments(paren, inner_start, end, inner_end);
                         let ex = self.restamp(ex, paren, end);
@@ -1942,7 +2462,15 @@ impl<'a> Parser<'a> {
             let pk = self.peek_tok()?;
             if self.tz.kind(pk) == TT::Arrow {
                 let name = self.sval();
-                let param = self.mk(Data::Symbol { name, kind: SymKind::Funarg, quote: None }, start, start);
+                let param = self.mk(
+                    Data::Symbol {
+                        name,
+                        kind: SymKind::Funarg,
+                        quote: None,
+                    },
+                    start,
+                    start,
+                );
                 self.bump()?;
                 return self.arrow(start, vec![param], async_node.is_some());
             }
@@ -1968,7 +2496,10 @@ impl<'a> Parser<'a> {
             let t = self.template_string()?;
             return self.subscripts(t, allow_calls);
         }
-        if matches!(self.kind(), TT::Name | TT::Num | TT::BigInt | TT::Str | TT::Regexp | TT::Atom) {
+        if matches!(
+            self.kind(),
+            TT::Name | TT::Num | TT::BigInt | TT::Str | TT::Regexp | TT::Atom
+        ) {
             let node = self.atom_node()?;
             return self.subscripts(node, allow_calls);
         }
@@ -1987,7 +2518,11 @@ impl<'a> Parser<'a> {
                 } else if name == "super" {
                     Data::Super
                 } else {
-                    Data::Symbol { name, kind: SymKind::Ref, quote }
+                    Data::Symbol {
+                        name,
+                        kind: SymKind::Ref,
+                        quote,
+                    }
                 }
             }
             TT::Num => {
@@ -1995,7 +2530,10 @@ impl<'a> Parser<'a> {
                 if n.is_infinite() {
                     Data::Infinity
                 } else {
-                    Data::Number { value: n, raw: self.tz.latest_raw() }
+                    Data::Number {
+                        value: n,
+                        raw: self.tz.latest_raw(),
+                    }
                 }
             }
             TT::BigInt => Data::BigInt { value: self.sval() },
@@ -2057,7 +2595,16 @@ impl<'a> Parser<'a> {
         } else {
             Vec::new()
         };
-        let node = self.mk(Data::Call { expr, args, optional: false, is_new: true }, start, self.prev.unwrap_or(start));
+        let node = self.mk(
+            Data::Call {
+                expr,
+                args,
+                optional: false,
+                is_new: true,
+            },
+            start,
+            self.prev.unwrap_or(start),
+        );
         self.annotate(&node, node.start.as_deref());
         self.subscripts(node, allow_calls)
     }
@@ -2066,7 +2613,12 @@ impl<'a> Parser<'a> {
         self.subscripts_chain(expr, allow_calls, false)
     }
 
-    fn subscripts_chain(&mut self, expr: N, allow_calls: bool, is_chain: bool) -> Result<N, ParseError> {
+    fn subscripts_chain(
+        &mut self,
+        expr: N,
+        allow_calls: bool,
+        is_chain: bool,
+    ) -> Result<N, ParseError> {
         let head = expr.start.clone();
         self.subscripts_from(expr, allow_calls, is_chain, head)
     }
@@ -2074,14 +2626,24 @@ impl<'a> Parser<'a> {
     /// terser `subscripts`: every node of the chain gets `start = expr.start`,
     /// the chain's first token (`head`), and `annotate` reads that token. The
     /// port's nodes start at their own operator token.
-    fn subscripts_from(&mut self, expr: N, allow_calls: bool, is_chain: bool, head: Option<Rc<ast::Tok>>) -> Result<N, ParseError> {
+    fn subscripts_from(
+        &mut self,
+        expr: N,
+        allow_calls: bool,
+        is_chain: bool,
+        head: Option<Rc<ast::Tok>>,
+    ) -> Result<N, ParseError> {
         let mut expr = expr;
         // terser `annotate(subscripts(new AST_Dot / AST_Sub ...))`: the last node of a
         // chain with a member access gets the head token's annotation.
         let mut member = false;
         loop {
             member |= self.is(TT::Punc, Some(".")) || self.is(TT::Punc, Some("["));
-            if self.is(TT::Punc, Some(".")) || self.is(TT::Punc, Some("[")) || (allow_calls && self.is(TT::Punc, Some("("))) || self.is(TT::Punc, Some("?.")) || self.is(TT::TemplateHead, None)
+            if self.is(TT::Punc, Some("."))
+                || self.is(TT::Punc, Some("["))
+                || (allow_calls && self.is(TT::Punc, Some("(")))
+                || self.is(TT::Punc, Some("?."))
+                || self.is(TT::TemplateHead, None)
             {
                 if self.is(TT::TemplateHead, None) {
                     if is_chain {
@@ -2094,7 +2656,14 @@ impl<'a> Parser<'a> {
                         self.num_templates.remove(&(Rc::as_ptr(&expr) as usize));
                         self.num_templates.remove(&(Rc::as_ptr(&template) as usize));
                     }
-                    let node = self.mk(Data::TaggedTemplate { tag: expr, template }, start, self.prev.unwrap_or(start));
+                    let node = self.mk(
+                        Data::TaggedTemplate {
+                            tag: expr,
+                            template,
+                        },
+                        start,
+                        self.prev.unwrap_or(start),
+                    );
                     expr = self.with_start(node, expr_start);
                     continue;
                 }
@@ -2113,7 +2682,12 @@ impl<'a> Parser<'a> {
         Ok(expr)
     }
 
-    fn one_subscript(&mut self, expr: N, allow_calls: bool, head: Option<&ast::Tok>) -> Result<N, ParseError> {
+    fn one_subscript(
+        &mut self,
+        expr: N,
+        allow_calls: bool,
+        head: Option<&ast::Tok>,
+    ) -> Result<N, ParseError> {
         let start = self.token;
         // `start: expr.start`
         let expr_start = expr.start.clone();
@@ -2130,20 +2704,47 @@ impl<'a> Parser<'a> {
             } else {
                 return Err(self.unexpected(self.token));
             };
-            let node = self.mk(Data::Dot { expr, prop, optional: false, quote: None, private }, start, self.prev.unwrap_or(start));
+            let node = self.mk(
+                Data::Dot {
+                    expr,
+                    prop,
+                    optional: false,
+                    quote: None,
+                    private,
+                },
+                start,
+                self.prev.unwrap_or(start),
+            );
             return Ok(self.with_start(node, expr_start));
         }
         if self.is(TT::Punc, Some("[")) {
             self.bump()?;
             let prop = self.expression(true, false)?;
             self.expect_punc("]")?;
-            let node = self.mk(Data::Sub { expr, prop, optional: false }, start, self.prev.unwrap_or(start));
+            let node = self.mk(
+                Data::Sub {
+                    expr,
+                    prop,
+                    optional: false,
+                },
+                start,
+                self.prev.unwrap_or(start),
+            );
             return Ok(self.with_start(node, expr_start));
         }
         if allow_calls && self.is(TT::Punc, Some("(")) {
             self.bump()?;
             let args = self.call_args()?;
-            let call = self.mk(Data::Call { expr, args, optional: false, is_new: false }, start, self.prev.unwrap_or(start));
+            let call = self.mk(
+                Data::Call {
+                    expr,
+                    args,
+                    optional: false,
+                    is_new: false,
+                },
+                start,
+                self.prev.unwrap_or(start),
+            );
             let call = self.with_start(call, expr_start);
             self.annotate(&call, head);
             return Ok(call);
@@ -2151,14 +2752,28 @@ impl<'a> Parser<'a> {
         Ok(expr)
     }
 
-    fn optional_chain(&mut self, expr: N, allow_calls: bool, ann_head: Option<Rc<ast::Tok>>) -> Result<N, ParseError> {
+    fn optional_chain(
+        &mut self,
+        expr: N,
+        allow_calls: bool,
+        ann_head: Option<Rc<ast::Tok>>,
+    ) -> Result<N, ParseError> {
         let head = expr.start.clone();
         let start = self.token;
         self.bump()?;
         let inner = if allow_calls && self.is(TT::Punc, Some("(")) {
             self.bump()?;
             let args = self.call_args()?;
-            let call = self.mk(Data::Call { expr, args, optional: true, is_new: false }, start, self.prev.unwrap_or(start));
+            let call = self.mk(
+                Data::Call {
+                    expr,
+                    args,
+                    optional: true,
+                    is_new: false,
+                },
+                start,
+                self.prev.unwrap_or(start),
+            );
             let call = self.with_start(call, head.clone());
             self.annotate(&call, ann_head.as_deref());
             call
@@ -2169,13 +2784,31 @@ impl<'a> Parser<'a> {
             let private = self.is(TT::PrivateName, None);
             let prop = self.sval();
             self.bump()?;
-            let node = self.mk(Data::Dot { expr, prop, optional: true, quote: None, private }, start, self.prev.unwrap_or(start));
+            let node = self.mk(
+                Data::Dot {
+                    expr,
+                    prop,
+                    optional: true,
+                    quote: None,
+                    private,
+                },
+                start,
+                self.prev.unwrap_or(start),
+            );
             self.with_start(node, head.clone())
         } else if self.is(TT::Punc, Some("[")) {
             self.bump()?;
             let prop = self.expression(true, false)?;
             self.expect_punc("]")?;
-            let node = self.mk(Data::Sub { expr, prop, optional: true }, start, self.prev.unwrap_or(start));
+            let node = self.mk(
+                Data::Sub {
+                    expr,
+                    prop,
+                    optional: true,
+                },
+                start,
+                self.prev.unwrap_or(start),
+            );
             self.with_start(node, head.clone())
         } else {
             return Err(self.unexpected(self.token));
@@ -2184,7 +2817,11 @@ impl<'a> Parser<'a> {
         if matches!(continued.data, Data::Chain { .. }) {
             return Ok(self.with_start(continued, head));
         }
-        let chain = self.mk(Data::Chain { expr: continued }, start, self.prev.unwrap_or(start));
+        let chain = self.mk(
+            Data::Chain { expr: continued },
+            start,
+            self.prev.unwrap_or(start),
+        );
         Ok(self.with_start(chain, head))
     }
 
@@ -2216,7 +2853,12 @@ impl<'a> Parser<'a> {
         Ok(args)
     }
 
-    fn expr_list(&mut self, closing: &str, trailing: bool, holes: bool) -> Result<Vec<N>, ParseError> {
+    fn expr_list(
+        &mut self,
+        closing: &str,
+        trailing: bool,
+        holes: bool,
+    ) -> Result<Vec<N>, ParseError> {
         let mut a = Vec::new();
         let mut first = true;
         while !self.is(TT::Punc, Some(closing)) {
@@ -2293,7 +2935,15 @@ impl<'a> Parser<'a> {
                     PName::Computed(_) => "[object Object]".to_string(),
                     PName::Star => "null".to_string(),
                 };
-                value = self.mk(Data::Symbol { name: sym, kind: SymKind::Ref, quote: None }, prev, prev);
+                value = self.mk(
+                    Data::Symbol {
+                        name: sym,
+                        kind: SymKind::Ref,
+                        quote: None,
+                    },
+                    prev,
+                    prev,
+                );
                 prop_name = name;
             } else if let PName::Star = name {
                 return Err(self.unexpected(self.prev.unwrap_or(start)));
@@ -2307,7 +2957,11 @@ impl<'a> Parser<'a> {
                 self.bump()?;
                 let right = self.expression(false, false)?;
                 let left_start = self.token_index_of(&value).unwrap_or(start);
-                value = self.mk(Data::DefaultAssign { left: value, right }, left_start, self.prev.unwrap_or(start));
+                value = self.mk(
+                    Data::DefaultAssign { left: value, right },
+                    left_start,
+                    self.prev.unwrap_or(start),
+                );
             }
             let (key, _) = match prop_name {
                 PName::Name { name, quote, .. } => (Key::Static { name, quote }, ()),
@@ -2315,11 +2969,25 @@ impl<'a> Parser<'a> {
                 // A `null` key (`{*a}`): printing it throws.
                 PName::Star => {
                     self.defer_null_name();
-                    (Key::Static { name: "null".into(), quote: None }, ())
+                    (
+                        Key::Static {
+                            name: "null".into(),
+                            quote: None,
+                        },
+                        (),
+                    )
                 }
             };
             let prop = self.mk(
-                Data::Prop { method: None, key, value, static_: false, private: false, generator: false, async_: false },
+                Data::Prop {
+                    method: None,
+                    key,
+                    value,
+                    static_: false,
+                    private: false,
+                    generator: false,
+                    async_: false,
+                },
                 start,
                 self.prev.unwrap_or(start),
             );
@@ -2327,7 +2995,11 @@ impl<'a> Parser<'a> {
             props.push(prop);
         }
         self.bump()?;
-        Ok(self.mk(Data::Object { props }, first_start, self.prev.unwrap_or(first_start)))
+        Ok(self.mk(
+            Data::Object { props },
+            first_start,
+            self.prev.unwrap_or(first_start),
+        ))
     }
 
     /// `is_not_method_start()` of terser's `object_or_class_property`.
@@ -2344,7 +3016,11 @@ impl<'a> Parser<'a> {
     /// node, `null` (a `*` read as a name) is an unexpected token.
     fn symbol_key(&self, name: PName, is_private: bool) -> Result<Key, ParseError> {
         match name {
-            PName::Name { name, quote, .. } => Ok(if is_private { Key::Private(name) } else { Key::Static { name, quote } }),
+            PName::Name { name, quote, .. } => Ok(if is_private {
+                Key::Private(name)
+            } else {
+                Key::Static { name, quote }
+            }),
             PName::Computed(expr) => Ok(Key::Computed(expr)),
             PName::Star => Err(self.unexpected(self.token)),
         }
@@ -2354,12 +3030,19 @@ impl<'a> Parser<'a> {
     /// the key was read as `name`: the modifiers (`static`, `async`, `*`, `get`, `set`), the
     /// accessor, method or class field. Without any it returns the (possibly renewed) name back
     /// for a shorthand property.
-    fn object_or_class_property(&mut self, name: PName, start: usize, is_class: bool) -> Result<(Option<N>, PName), ParseError> {
+    fn object_or_class_property(
+        &mut self,
+        name: PName,
+        start: usize,
+        is_class: bool,
+    ) -> Result<(Option<N>, PName), ParseError> {
         let name_is = |n: &PName, s: &str| matches!(n, PName::Name { name, .. } if name == s);
         let mut name = name;
         // The name the caller read: a shorthand property keeps it, not the name of a later token.
         let mut first_name: Option<PName> = None;
-        let mut is_private = self.prev.is_some_and(|p| self.tz.kind(p) == TT::PrivateName);
+        let mut is_private = self
+            .prev
+            .is_some_and(|p| self.tz.kind(p) == TT::PrivateName);
         let mut is_async = false;
         let mut is_static = false;
         let mut is_generator = false;
@@ -2377,7 +3060,10 @@ impl<'a> Parser<'a> {
                 self.static_labels = static_labels;
                 self.bump()?;
                 let end = self.prev.unwrap_or(block_start);
-                return Ok((Some(self.mk(Data::StaticBlock { body }, block_start, end)), name));
+                return Ok((
+                    Some(self.mk(Data::StaticBlock { body }, block_start, end)),
+                    name,
+                ));
             }
             is_static = true;
             let next = self.as_property_name()?;
@@ -2388,17 +3074,28 @@ impl<'a> Parser<'a> {
             let next = self.as_property_name()?;
             first_name.get_or_insert(std::mem::replace(&mut name, next));
         }
-        if self.prev.is_some_and(|p| self.tz.kind(p) == TT::Operator && self.tz.val_is(p, "*")) {
+        if self
+            .prev
+            .is_some_and(|p| self.tz.kind(p) == TT::Operator && self.tz.val_is(p, "*"))
+        {
             is_generator = true;
             let next = self.as_property_name()?;
             first_name.get_or_insert(std::mem::replace(&mut name, next));
         }
         if (name_is(&name, "get") || name_is(&name, "set")) && self.not_method_start(is_private) {
-            accessor = Some(if name_is(&name, "get") { MethodKind::Get } else { MethodKind::Set });
+            accessor = Some(if name_is(&name, "get") {
+                MethodKind::Get
+            } else {
+                MethodKind::Set
+            });
             let next = self.as_property_name()?;
             first_name.get_or_insert(std::mem::replace(&mut name, next));
         }
-        if !is_private && self.prev.is_some_and(|p| self.tz.kind(p) == TT::PrivateName) {
+        if !is_private
+            && self
+                .prev
+                .is_some_and(|p| self.tz.kind(p) == TT::PrivateName)
+        {
             is_private = true;
         }
 
@@ -2406,7 +3103,11 @@ impl<'a> Parser<'a> {
             let method = accessor.or(Some(MethodKind::Method));
             let key_tok = self.token;
             let key = self.symbol_key(name, is_private)?;
-            let (mut generator, async_) = if accessor.is_some() { (false, false) } else { (is_generator, is_async) };
+            let (mut generator, async_) = if accessor.is_some() {
+                (false, false)
+            } else {
+                (is_generator, is_async)
+            };
             // `create_accessor()` is `function_(AST_Accessor)`, which reads a `*` and a name.
             let mut fname = None;
             if accessor.is_some() {
@@ -2422,7 +3123,11 @@ impl<'a> Parser<'a> {
             let (args, body) = self.function_body(true, generator, async_, true, fname.as_ref())?;
             let value = self.mk(
                 Data::Func {
-                    kind: if accessor.is_some() { FuncKind::Accessor } else { FuncKind::Expr },
+                    kind: if accessor.is_some() {
+                        FuncKind::Accessor
+                    } else {
+                        FuncKind::Expr
+                    },
                     name: fname,
                     args,
                     body,
@@ -2454,7 +3159,16 @@ impl<'a> Parser<'a> {
             if self.is(TT::Operator, Some("=")) {
                 self.bump()?;
                 let value = self.expression(false, false)?;
-                let node = self.mk(Data::Field { key, value: Some(value), static_: is_static, private: is_private }, start, self.prev.unwrap_or(start));
+                let node = self.mk(
+                    Data::Field {
+                        key,
+                        value: Some(value),
+                        static_: is_static,
+                        private: is_private,
+                    },
+                    start,
+                    self.prev.unwrap_or(start),
+                );
                 self.annotate(&node, node.start.as_deref());
                 return Ok((Some(node), PName::Star));
             } else if self.is(TT::Name, None)
@@ -2467,7 +3181,16 @@ impl<'a> Parser<'a> {
                 || self.is(TT::Num, None)
                 || self.is(TT::BigInt, None)
             {
-                let node = self.mk(Data::Field { key, value: None, static_: is_static, private: is_private }, start, self.prev.unwrap_or(start));
+                let node = self.mk(
+                    Data::Field {
+                        key,
+                        value: None,
+                        static_: is_static,
+                        private: is_private,
+                    },
+                    start,
+                    self.prev.unwrap_or(start),
+                );
                 self.annotate(&node, node.start.as_deref());
                 return Ok((Some(node), PName::Star));
             }
@@ -2483,7 +3206,11 @@ impl<'a> Parser<'a> {
         self.tz.add_directive("use strict");
         let mut name = None;
         if self.is(TT::Name, None) && self.tv() != "extends" {
-            name = Some(self.symbol(if stmt { SymKind::DefClass } else { SymKind::Class })?);
+            name = Some(self.symbol(if stmt {
+                SymKind::DefClass
+            } else {
+                SymKind::Class
+            })?);
         }
         let mut stmt = stmt;
         if stmt && name.is_none() {
@@ -2521,7 +3248,16 @@ impl<'a> Parser<'a> {
         self.in_class = save;
         self.tz.pop_directives_stack();
         self.bump()?;
-        Ok(self.mk(Data::Class { stmt, name, extends, props }, start, self.prev.unwrap_or(start)))
+        Ok(self.mk(
+            Data::Class {
+                stmt,
+                name,
+                extends,
+                props,
+            },
+            start,
+            self.prev.unwrap_or(start),
+        ))
     }
 
     fn arrow(&mut self, start: usize, args: Vec<N>, async_: bool) -> Result<N, ParseError> {
@@ -2533,7 +3269,14 @@ impl<'a> Parser<'a> {
         let (_empty, body) = self.function_body(block, false, async_, false, None)?;
         // terser sets end to the statement array's `.end`, which is undefined.
         let mut node = self.mk(
-            Data::Func { kind: FuncKind::Arrow, name: None, args, body, async_, generator: false },
+            Data::Func {
+                kind: FuncKind::Arrow,
+                name: None,
+                args,
+                body,
+                async_,
+                generator: false,
+            },
             start,
             self.prev.unwrap_or(start),
         );
@@ -2591,20 +3334,33 @@ impl<'a> Parser<'a> {
 
     fn at_node(&self, node: &N, msg: &str) -> ParseError {
         if let Some(t) = &node.start {
-            ParseError { name: SYNTAX, message: msg.into(), line: t.line, col: t.col, pos: self.tz.tokpos() }
+            ParseError {
+                name: SYNTAX,
+                message: msg.into(),
+                line: t.line,
+                col: t.col,
+                pos: self.tz.tokpos(),
+            }
         } else {
             self.croak(msg)
         }
     }
 
     fn to_fun_args_list(&mut self, exprs: Vec<N>) -> Result<Vec<N>, ParseError> {
-        exprs.into_iter().map(|e| self.to_fun_arg(e, None)).collect()
+        exprs
+            .into_iter()
+            .map(|e| self.to_fun_arg(e, None))
+            .collect()
     }
 
     /// terser's `insert_default` of `to_fun_args`.
     fn insert_default(&self, ex: N, default_value: Option<N>) -> N {
         match default_value {
-            Some(right) => Node::spanned(ex.start.clone(), right.end.clone(), Data::DefaultAssign { left: ex, right }),
+            Some(right) => Node::spanned(
+                ex.start.clone(),
+                right.end.clone(),
+                Data::DefaultAssign { left: ex, right },
+            ),
             None => ex,
         }
     }
@@ -2615,11 +3371,29 @@ impl<'a> Parser<'a> {
     fn to_fun_arg(&mut self, ex: N, default_seen_above: Option<N>) -> Result<N, ParseError> {
         match &ex.data {
             Data::Object { props } => {
-                let names = props.iter().map(|p| self.to_fun_arg(p.clone(), None)).collect::<Result<Vec<_>, _>>()?;
-                let node = Node::spanned(ex.start.clone(), ex.end.clone(), Data::Destructuring { array: false, names });
+                let names = props
+                    .iter()
+                    .map(|p| self.to_fun_arg(p.clone(), None))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let node = Node::spanned(
+                    ex.start.clone(),
+                    ex.end.clone(),
+                    Data::Destructuring {
+                        array: false,
+                        names,
+                    },
+                );
                 Ok(self.insert_default(node, default_seen_above))
             }
-            Data::Prop { method: None, key, value, static_, private, generator, async_ } => {
+            Data::Prop {
+                method: None,
+                key,
+                value,
+                static_,
+                private,
+                generator,
+                async_,
+            } => {
                 let value = self.to_fun_arg(value.clone(), None)?;
                 let node = Node::copy(
                     &ex,
@@ -2637,12 +3411,33 @@ impl<'a> Parser<'a> {
             }
             Data::Hole => Ok(ex),
             Data::Destructuring { array, names } => {
-                let names = names.iter().map(|n| self.to_fun_arg(n.clone(), None)).collect::<Result<Vec<_>, _>>()?;
-                let node = Node::copy(&ex, Data::Destructuring { array: *array, names });
+                let names = names
+                    .iter()
+                    .map(|n| self.to_fun_arg(n.clone(), None))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let node = Node::copy(
+                    &ex,
+                    Data::Destructuring {
+                        array: *array,
+                        names,
+                    },
+                );
                 Ok(self.insert_default(node, default_seen_above))
             }
-            Data::Symbol { name, kind: SymKind::Ref, .. } => {
-                let node = Node::spanned(ex.start.clone(), ex.end.clone(), Data::Symbol { name: name.clone(), kind: SymKind::Funarg, quote: None });
+            Data::Symbol {
+                name,
+                kind: SymKind::Ref,
+                ..
+            } => {
+                let node = Node::spanned(
+                    ex.start.clone(),
+                    ex.end.clone(),
+                    Data::Symbol {
+                        name: name.clone(),
+                        kind: SymKind::Funarg,
+                        quote: None,
+                    },
+                );
                 Ok(self.insert_default(node, default_seen_above))
             }
             Data::Spread { expr } => {
@@ -2651,8 +3446,15 @@ impl<'a> Parser<'a> {
                 Ok(self.insert_default(node, default_seen_above))
             }
             Data::Array { elements } => {
-                let names = elements.iter().map(|e| self.to_fun_arg(e.clone(), None)).collect::<Result<Vec<_>, _>>()?;
-                let node = Node::spanned(ex.start.clone(), ex.end.clone(), Data::Destructuring { array: true, names });
+                let names = elements
+                    .iter()
+                    .map(|e| self.to_fun_arg(e.clone(), None))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let node = Node::spanned(
+                    ex.start.clone(),
+                    ex.end.clone(),
+                    Data::Destructuring { array: true, names },
+                );
                 Ok(self.insert_default(node, default_seen_above))
             }
             Data::Assign { left, right, .. } => {
@@ -2661,7 +3463,13 @@ impl<'a> Parser<'a> {
             }
             Data::DefaultAssign { left, right } => {
                 let left = self.to_fun_arg(left.clone(), None)?;
-                Ok(Node::copy(&ex, Data::DefaultAssign { left, right: right.clone() }))
+                Ok(Node::copy(
+                    &ex,
+                    Data::DefaultAssign {
+                        left,
+                        right: right.clone(),
+                    },
+                ))
             }
             // `croak("Invalid function parameter", ex.start.line, ex.start.col)`
             _ => Err(self.at_node(&ex, "Invalid function parameter")),
@@ -2674,8 +3482,18 @@ impl<'a> Parser<'a> {
     fn to_destructuring(&mut self, node: N) -> Result<N, ParseError> {
         match &node.data {
             Data::Object { props } => {
-                let names = props.iter().map(|p| self.to_destructuring(p.clone())).collect::<Result<Vec<_>, _>>()?;
-                Ok(Node::spanned(node.start.clone(), node.end.clone(), Data::Destructuring { array: false, names }))
+                let names = props
+                    .iter()
+                    .map(|p| self.to_destructuring(p.clone()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Node::spanned(
+                    node.start.clone(),
+                    node.end.clone(),
+                    Data::Destructuring {
+                        array: false,
+                        names,
+                    },
+                ))
             }
             Data::Array { elements } => {
                 let len = elements.len();
@@ -2684,25 +3502,53 @@ impl<'a> Parser<'a> {
                     let mut el = el.clone();
                     if let Data::Spread { expr } = &el.data {
                         if i + 1 != len {
-                            return Err(self.at_node(&el, "Spread must the be last element in destructuring array"));
+                            return Err(self.at_node(
+                                &el,
+                                "Spread must the be last element in destructuring array",
+                            ));
                         }
                         let expr = self.to_destructuring(expr.clone())?;
                         el = Node::copy(&el, Data::Spread { expr });
                     }
                     names.push(self.to_destructuring(el)?);
                 }
-                Ok(Node::spanned(node.start.clone(), node.end.clone(), Data::Destructuring { array: true, names }))
+                Ok(Node::spanned(
+                    node.start.clone(),
+                    node.end.clone(),
+                    Data::Destructuring { array: true, names },
+                ))
             }
-            Data::Prop { method, key, value, static_, private, generator, async_ } => {
+            Data::Prop {
+                method,
+                key,
+                value,
+                static_,
+                private,
+                generator,
+                async_,
+            } => {
                 let value = self.to_destructuring(value.clone())?;
                 Ok(Node::copy(
                     &node,
-                    Data::Prop { method: *method, key: key.clone(), value, static_: *static_, private: *private, generator: *generator, async_: *async_ },
+                    Data::Prop {
+                        method: *method,
+                        key: key.clone(),
+                        value,
+                        static_: *static_,
+                        private: *private,
+                        generator: *generator,
+                        async_: *async_,
+                    },
                 ))
             }
-            Data::Assign { left, right, .. } => {
-                Ok(Node::spanned(node.start.clone(), node.end.clone(), Data::DefaultAssign { left: left.clone(), right: right.clone() }))
-            }
+            Data::Assign { left, right, .. } => Ok(Node::spanned(
+                node.start.clone(),
+                node.end.clone(),
+                Data::DefaultAssign {
+                    left: left.clone(),
+                    right: right.clone(),
+                },
+            )),
             _ => Ok(node),
         }
     }
@@ -2725,7 +3571,11 @@ impl<'a> Parser<'a> {
             }
             Some(self.maybe_assign(false)?)
         };
-        Ok(self.mk(Data::Yield { expr, star }, start, self.prev.unwrap_or(start)))
+        Ok(self.mk(
+            Data::Yield { expr, star },
+            start,
+            self.prev.unwrap_or(start),
+        ))
     }
 
     /// terser `template_string`: the token after an expression is taken as the next segment
@@ -2737,7 +3587,11 @@ impl<'a> Parser<'a> {
         let mut num_segment = false;
         loop {
             // A token that is no template part has no raw text: a tagged template prints `undefined`.
-            let raw = self.tz.template_raws.remove(&self.token).unwrap_or_else(|| "undefined".to_string());
+            let raw = self
+                .tz
+                .template_raws
+                .remove(&self.token)
+                .unwrap_or_else(|| "undefined".to_string());
             let value = self.sval();
             let end = self.tz.template_end(self.token);
             let units = self.tz.units_of(self.token);
@@ -2753,7 +3607,11 @@ impl<'a> Parser<'a> {
             self.handle_regexp()?;
             segments.push(ast::Seg::Expr(self.expression(true, false)?));
         }
-        let node = self.mk(Data::Template { segments }, start, self.prev.unwrap_or(start));
+        let node = self.mk(
+            Data::Template { segments },
+            start,
+            self.prev.unwrap_or(start),
+        );
         if num_segment {
             self.num_templates.insert(Rc::as_ptr(&node) as usize);
         }
@@ -2778,7 +3636,11 @@ impl<'a> Parser<'a> {
 
     fn import_statement(&mut self) -> Result<N, ParseError> {
         let start = self.prev.unwrap_or(self.token);
-        let imported_name = if self.is(TT::Name, None) { Some(self.symbol_name_only(SymKind::Import)?) } else { None };
+        let imported_name = if self.is(TT::Name, None) {
+            Some(self.symbol_name_only(SymKind::Import)?)
+        } else {
+            None
+        };
         if self.is(TT::Punc, Some(",")) {
             self.bump()?;
         }
@@ -2792,14 +3654,21 @@ impl<'a> Parser<'a> {
         let module_name = self.atom_node()?;
         let attributes = self.maybe_attributes()?;
         Ok(self.mk(
-            Data::Import { imported_name, imported_names, module_name, attributes },
+            Data::Import {
+                imported_name,
+                imported_names,
+                module_name,
+                attributes,
+            },
             start,
             self.prev.unwrap_or(start),
         ))
     }
 
     fn maybe_attributes(&mut self) -> Result<Option<N>, ParseError> {
-        if (self.is(TT::Keyword, Some("with")) || self.is(TT::Name, Some("assert"))) && !self.tz.has_newline_before(self.token) {
+        if (self.is(TT::Keyword, Some("with")) || self.is(TT::Name, Some("assert")))
+            && !self.tz.has_newline_before(self.token)
+        {
             self.bump()?;
             return Ok(Some(self.object_lit()?));
         }
@@ -2832,15 +3701,51 @@ impl<'a> Parser<'a> {
                 None
             };
             let start = self.prev.unwrap_or(self.token);
-            let star = self.mk(Data::Symbol { name: "*".into(), kind: if is_import { SymKind::ImportForeign } else { SymKind::Export }, quote: None }, start, start);
+            let star = self.mk(
+                Data::Symbol {
+                    name: "*".into(),
+                    kind: if is_import {
+                        SymKind::ImportForeign
+                    } else {
+                        SymKind::Export
+                    },
+                    quote: None,
+                },
+                start,
+                start,
+            );
             let (foreign, name) = if is_import {
-                let name = mapped.unwrap_or_else(|| self.mk(Data::Symbol { name: "*".into(), kind: SymKind::Import, quote: None }, start, start));
+                let name = mapped.unwrap_or_else(|| {
+                    self.mk(
+                        Data::Symbol {
+                            name: "*".into(),
+                            kind: SymKind::Import,
+                            quote: None,
+                        },
+                        start,
+                        start,
+                    )
+                });
                 (star, name)
             } else {
-                let foreign = mapped.unwrap_or_else(|| self.mk(Data::Symbol { name: "*".into(), kind: SymKind::ExportForeign, quote: None }, start, start));
+                let foreign = mapped.unwrap_or_else(|| {
+                    self.mk(
+                        Data::Symbol {
+                            name: "*".into(),
+                            kind: SymKind::ExportForeign,
+                            quote: None,
+                        },
+                        start,
+                        start,
+                    )
+                });
                 (foreign, star)
             };
-            return Ok(Some(vec![self.mk(Data::NameMap { foreign, name }, start, start)]));
+            return Ok(Some(vec![self.mk(
+                Data::NameMap { foreign, name },
+                start,
+                start,
+            )]));
         }
         Ok(None)
     }
@@ -2860,22 +3765,37 @@ impl<'a> Parser<'a> {
                 "null".to_string()
             }
         };
-        Ok((self.mk(Data::Symbol { name, kind, quote }, prev, prev), star))
+        Ok((
+            self.mk(Data::Symbol { name, kind, quote }, prev, prev),
+            star,
+        ))
     }
 
     /// A `null` local name (`{*}`): printing it throws.
     fn defer_null_name(&mut self) {
         if self.deferred.is_none() {
-            self.deferred = Some(thrown("TypeError", "Cannot read properties of null (reading 'toString')"));
+            self.deferred = Some(thrown(
+                "TypeError",
+                "Cannot read properties of null (reading 'toString')",
+            ));
         }
     }
 
     fn map_name(&mut self, is_import: bool) -> Result<N, ParseError> {
         let start = self.token;
         let start_quote = self.tz.quote(start);
-        let foreign_kind = if is_import { SymKind::ImportForeign } else { SymKind::ExportForeign };
-        let kind = if is_import { SymKind::Import } else { SymKind::Export };
-        let (first, first_star) = self.make_symbol(if is_import { foreign_kind } else { kind }, start_quote)?;
+        let foreign_kind = if is_import {
+            SymKind::ImportForeign
+        } else {
+            SymKind::ExportForeign
+        };
+        let kind = if is_import {
+            SymKind::Import
+        } else {
+            SymKind::Export
+        };
+        let (first, first_star) =
+            self.make_symbol(if is_import { foreign_kind } else { kind }, start_quote)?;
         let (foreign, name);
         if self.is(TT::Name, Some("as")) {
             self.bump()?;
@@ -2908,12 +3828,18 @@ impl<'a> Parser<'a> {
             foreign = self.clone_symbol(&first, foreign_kind, true);
             name = first;
         }
-        Ok(self.mk(Data::NameMap { foreign, name }, start, self.prev.unwrap_or(start)))
+        Ok(self.mk(
+            Data::NameMap { foreign, name },
+            start,
+            self.prev.unwrap_or(start),
+        ))
     }
 
     fn clone_symbol(&mut self, node: &N, kind: SymKind, keep_quote: bool) -> N {
         let (name, quote) = match &node.data {
-            Data::Symbol { name, quote, .. } => (name.clone(), if keep_quote { *quote } else { None }),
+            Data::Symbol { name, quote, .. } => {
+                (name.clone(), if keep_quote { *quote } else { None })
+            }
             _ => (String::new(), None),
         };
         let start = self.token_index_of(node).unwrap_or(self.token);
@@ -2928,7 +3854,15 @@ impl<'a> Parser<'a> {
             let start = self.token;
             self.verify_symbol(&name, kind, start)?;
             self.bump()?;
-            return Ok(self.mk(Data::Symbol { name, kind, quote: None }, start, start));
+            return Ok(self.mk(
+                Data::Symbol {
+                    name,
+                    kind,
+                    quote: None,
+                },
+                start,
+                start,
+            ));
         }
         self.symbol(kind)
     }
@@ -2977,7 +3911,14 @@ impl<'a> Parser<'a> {
                 ));
             }
             return Ok(self.mk(
-                Data::Export { is_default, names: Some(names), value: None, definition: None, module_name: None, attributes: None },
+                Data::Export {
+                    is_default,
+                    names: Some(names),
+                    value: None,
+                    definition: None,
+                    module_name: None,
+                    attributes: None,
+                },
                 start,
                 self.prev.unwrap_or(start),
             ));
@@ -2985,15 +3926,24 @@ impl<'a> Parser<'a> {
         // The peek is asked only after the other conditions: it would read the token after a
         // `/` before `statement` can read that `/` as the start of a regexp.
         if self.is(TT::Punc, Some("{"))
-            || (is_default && (self.is(TT::Keyword, Some("class")) || self.is(TT::Keyword, Some("function"))) && {
-                let pk = self.peek_tok()?;
-                self.is_at(pk, TT::Punc, None)
-            })
+            || (is_default
+                && (self.is(TT::Keyword, Some("class")) || self.is(TT::Keyword, Some("function")))
+                && {
+                    let pk = self.peek_tok()?;
+                    self.is_at(pk, TT::Punc, None)
+                })
         {
             let value = self.expression(false, false)?;
             self.semicolon(false)?;
             return Ok(self.mk(
-                Data::Export { is_default, names: None, value: Some(value), definition: None, module_name: None, attributes: None },
+                Data::Export {
+                    is_default,
+                    names: None,
+                    value: Some(value),
+                    definition: None,
+                    module_name: None,
+                    attributes: None,
+                },
                 start,
                 self.prev.unwrap_or(start),
             ));
@@ -3004,20 +3954,46 @@ impl<'a> Parser<'a> {
         if definitions && is_default {
             return Err(self.unexpected_node_start(&node, start));
         }
-        if definitions || matches!(node.data, Data::Func { kind: FuncKind::Decl, .. } | Data::Class { stmt: true, .. }) {
+        if definitions
+            || matches!(
+                node.data,
+                Data::Func {
+                    kind: FuncKind::Decl,
+                    ..
+                } | Data::Class { stmt: true, .. }
+            )
+        {
             return Ok(self.mk(
-                Data::Export { is_default, names: None, value: None, definition: Some(node), module_name: None, attributes: None },
+                Data::Export {
+                    is_default,
+                    names: None,
+                    value: None,
+                    definition: Some(node),
+                    module_name: None,
+                    attributes: None,
+                },
                 start,
                 self.prev.unwrap_or(start),
             ));
         }
         let value = match &node.data {
-            Data::Class { stmt: false, .. } | Data::Func { kind: FuncKind::Expr, .. } => node.clone(),
+            Data::Class { stmt: false, .. }
+            | Data::Func {
+                kind: FuncKind::Expr,
+                ..
+            } => node.clone(),
             Data::Simple { body } => Rc::clone(body),
             _ => return Err(self.unexpected_node_start(&node, start)),
         };
         Ok(self.mk(
-            Data::Export { is_default, names: None, value: Some(value), definition: None, module_name: None, attributes: None },
+            Data::Export {
+                is_default,
+                names: None,
+                value: Some(value),
+                definition: None,
+                module_name: None,
+                attributes: None,
+            },
             start,
             self.prev.unwrap_or(start),
         ))
@@ -3034,28 +4010,62 @@ impl<'a> Parser<'a> {
 
 /// A JavaScript error of terser's own code, which has no position.
 fn thrown(name: &'static str, message: &str) -> ParseError {
-    ParseError { name, message: message.into(), line: 0, col: 0, pos: 0 }
+    ParseError {
+        name,
+        message: message.into(),
+        line: 0,
+        col: 0,
+        pos: 0,
+    }
 }
 
 fn is_iteration(n: &N) -> bool {
     matches!(
         n.data,
-        Data::Do { .. } | Data::While { .. } | Data::For { .. } | Data::ForIn { .. } | Data::ForOf { .. }
+        Data::Do { .. }
+            | Data::While { .. }
+            | Data::For { .. }
+            | Data::ForIn { .. }
+            | Data::ForOf { .. }
     )
 }
 
 fn is_assignable(n: &N) -> bool {
-    matches!(n.data, Data::Symbol { kind: SymKind::Ref, .. } | Data::Dot { .. } | Data::Sub { .. })
+    matches!(
+        n.data,
+        Data::Symbol {
+            kind: SymKind::Ref,
+            ..
+        } | Data::Dot { .. }
+            | Data::Sub { .. }
+    )
 }
 
 fn is_assign_op(op: &str) -> bool {
     matches!(
         op.as_bytes(),
-        b"=" | b"+=" | b"-=" | b"??=" | b"&&=" | b"||=" | b"/=" | b"*=" | b"**=" | b"%=" | b">>=" | b"<<=" | b">>>=" | b"|=" | b"^=" | b"&="
+        b"=" | b"+="
+            | b"-="
+            | b"??="
+            | b"&&="
+            | b"||="
+            | b"/="
+            | b"*="
+            | b"**="
+            | b"%="
+            | b">>="
+            | b"<<="
+            | b">>>="
+            | b"|="
+            | b"^="
+            | b"&="
     )
 }
 fn is_unary_prefix(op: &str) -> bool {
-    matches!(op.as_bytes(), b"typeof" | b"void" | b"delete" | b"--" | b"++" | b"!" | b"~" | b"-" | b"+")
+    matches!(
+        op.as_bytes(),
+        b"typeof" | b"void" | b"delete" | b"--" | b"++" | b"!" | b"~" | b"-" | b"+"
+    )
 }
 fn is_unary_postfix(op: &str) -> bool {
     matches!(op.as_bytes(), b"--" | b"++")
@@ -3101,9 +4111,31 @@ mod tests {
     #[test]
     fn prec_opt() {
         let table = [
-            ("||", 1), ("??", 2), ("&&", 3), ("|", 4), ("^", 5), ("&", 6), ("==", 7), ("===", 7), ("!=", 7), ("!==", 7),
-            ("<", 8), (">", 8), ("<=", 8), (">=", 8), ("in", 8), ("instanceof", 8), (">>", 9), ("<<", 9), (">>>", 9),
-            ("+", 10), ("-", 10), ("*", 11), ("/", 11), ("%", 11), ("**", 12),
+            ("||", 1),
+            ("??", 2),
+            ("&&", 3),
+            ("|", 4),
+            ("^", 5),
+            ("&", 6),
+            ("==", 7),
+            ("===", 7),
+            ("!=", 7),
+            ("!==", 7),
+            ("<", 8),
+            (">", 8),
+            ("<=", 8),
+            (">=", 8),
+            ("in", 8),
+            ("instanceof", 8),
+            (">>", 9),
+            ("<<", 9),
+            (">>>", 9),
+            ("+", 10),
+            ("-", 10),
+            ("*", 11),
+            ("/", 11),
+            ("%", 11),
+            ("**", 12),
         ];
         for (op, p) in table {
             assert_eq!(super::prec_opt(op), Some(p), "{op}");
@@ -3122,7 +4154,26 @@ mod tests {
                 all.push(s);
             }
         }
-        all.extend(["typeof", "void", "delete", "new", "instanceo", "instanceoff", "=", "+=", "?", "++", "--", ">>>=", "&&=", "||=", "??="].map(String::from));
+        all.extend(
+            [
+                "typeof",
+                "void",
+                "delete",
+                "new",
+                "instanceo",
+                "instanceoff",
+                "=",
+                "+=",
+                "?",
+                "++",
+                "--",
+                ">>>=",
+                "&&=",
+                "||=",
+                "??=",
+            ]
+            .map(String::from),
+        );
         for op in all {
             if !table.iter().any(|(o, _)| *o == op) {
                 assert_eq!(super::prec_opt(&op), None, "{op}");
@@ -3136,7 +4187,10 @@ mod tests {
 fn split_regexp(raw: &str) -> Option<(String, String)> {
     let end = raw.rfind('/').filter(|&i| i > 0)?;
     let flags = &raw[end + 1..];
-    if !flags.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+    if !flags
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
         return None;
     }
     Some((raw[1..end].to_string(), flags.to_string()))
@@ -3144,7 +4198,11 @@ fn split_regexp(raw: &str) -> Option<(String, String)> {
 
 fn js_key(n: f64) -> String {
     if n.is_infinite() {
-        return if n.is_sign_negative() { "-Infinity".into() } else { "Infinity".into() };
+        return if n.is_sign_negative() {
+            "-Infinity".into()
+        } else {
+            "Infinity".into()
+        };
     }
     if n == 0.0 {
         return "0".into();
@@ -3168,9 +4226,12 @@ fn js_key(n: f64) -> String {
 /// comment before the token sets the node's annotation, and the scan stops
 /// there. Only calls are annotated here; the compressor reads nothing else.
 fn annotate(node: &N, comments_before: &[ast::Comment], outer: Option<usize>) {
-    let marked = |v: &str, tag: &str| v.contains(&format!("@{tag}")) || v.contains(&format!("#{tag}"));
+    let marked =
+        |v: &str, tag: &str| v.contains(&format!("@{tag}")) || v.contains(&format!("#{tag}"));
     // `comments_outside_parens`: a `(` token holds the inner comments too.
-    let n = outer.unwrap_or(comments_before.len()).min(comments_before.len());
+    let n = outer
+        .unwrap_or(comments_before.len())
+        .min(comments_before.len());
     for c in comments_before[..n].iter().rev() {
         let v = c.value.as_str();
         if !(v.contains("@__") || v.contains("#__")) {

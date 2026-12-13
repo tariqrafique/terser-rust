@@ -1,5 +1,6 @@
 use codegen::Mapping;
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -69,10 +70,12 @@ pub(crate) fn encode(
     mappings: &[Mapping],
     options: &SourceMapOptions,
     source: &str,
+    source_files: &[(String, String)],
+    resolver: Option<&dyn Fn(&str) -> Result<Value, String>>,
 ) -> Result<(Value, Value, String), String> {
     let input_map = options.input_map(source)?;
     let (mappings, input_contents) = if let Some(input_map) = input_map.as_ref() {
-        compose(mappings, input_map)?
+        compose(mappings, input_map, resolver)?
     } else {
         (mappings.to_vec(), Vec::new())
     };
@@ -134,7 +137,14 @@ pub(crate) fn encode(
         entries.push(("sourceRoot", Value::String(root.clone())));
     }
     entries.push(("sources", json_strings(&sources)));
-    if options.include_sources && !sources.is_empty() {
+    let has_input_contents = sources.iter().any(|source_name| {
+        input_contents
+            .iter()
+            .any(|(name, content)| name == source_name && content.is_some())
+    });
+    if !sources.is_empty()
+        && (has_input_contents || (options.include_sources && input_map.is_none()))
+    {
         let contents = sources
             .iter()
             .map(|source_name| {
@@ -143,8 +153,11 @@ pub(crate) fn encode(
                     .find(|(name, _)| name == source_name)
                     .and_then(|(_, content)| content.clone())
                     .or_else(|| {
-                        if input_map.is_none() && source_name == "0" {
-                            Some(source.to_owned())
+                        if input_map.is_none() && options.include_sources {
+                            source_files
+                                .iter()
+                                .find(|(name, _)| name == source_name)
+                                .map(|(_, content)| content.clone())
                         } else {
                             None
                         }
@@ -156,6 +169,7 @@ pub(crate) fn encode(
         entries.push(("sourcesContent", Value::Array(contents)));
     }
     entries.push(("mappings", Value::String(mapping_string.clone())));
+    entries.push(("ignoreList", Value::Array(Vec::new())));
     let encoded_obj = ordered_object(&entries);
     let decoded_entries = entries
         .iter()
@@ -221,6 +235,21 @@ struct OriginalPosition {
 
 impl InputMap {
     fn parse(value: &Value) -> Result<Self, String> {
+        Self::parse_with_resolver(value, None)
+    }
+
+    fn parse_with_resolver(
+        value: &Value,
+        resolver: Option<&dyn Fn(&str) -> Result<Value, String>>,
+    ) -> Result<Self, String> {
+        Self::parse_resolved(value, resolver, &mut HashSet::new())
+    }
+
+    fn parse_resolved(
+        value: &Value,
+        resolver: Option<&dyn Fn(&str) -> Result<Value, String>>,
+        resolving: &mut HashSet<String>,
+    ) -> Result<Self, String> {
         let object = value
             .as_object()
             .ok_or_else(|| "sourceMap.content must be a version 3 source map object".to_owned())?;
@@ -228,7 +257,7 @@ impl InputMap {
             return Err("sourceMap.content must be a version 3 source map".into());
         }
         if object.contains_key("sections") {
-            Self::parse_indexed(object)
+            Self::parse_indexed(object, resolver, resolving)
         } else {
             Self::parse_basic(object)
         }
@@ -300,7 +329,11 @@ impl InputMap {
         })
     }
 
-    fn parse_indexed(object: &Map<String, Value>) -> Result<Self, String> {
+    fn parse_indexed(
+        object: &Map<String, Value>,
+        resolver: Option<&dyn Fn(&str) -> Result<Value, String>>,
+        resolving: &mut HashSet<String>,
+    ) -> Result<Self, String> {
         let sections = object
             .get("sections")
             .and_then(Value::as_array)
@@ -333,21 +366,35 @@ impl InputMap {
             if has_map && has_url {
                 return Err("sourceMap.content section cannot contain both `map` and `url`".into());
             }
-            if has_url {
-                if section.get("url").and_then(Value::as_str).is_some() {
-                    return Err("URL-backed sourceMap.content sections are not supported; embed the section map with `map`".into());
+            if !has_map && !has_url {
+                return Err("sourceMap.content section must contain a `map` or `url`".into());
+            }
+            let map = if has_map {
+                if !section["map"].is_object() {
+                    return Err("sourceMap.content section `map` must be an object".to_owned());
                 }
-                return Err("sourceMap.content section `url` must be a string".into());
-            }
-            if !has_map {
-                return Err(
-                    "sourceMap.content section must contain an embedded `map` object".into(),
-                );
-            }
-            let map_value = section["map"]
-                .as_object()
-                .ok_or_else(|| "sourceMap.content section `map` must be an object".to_owned())?;
-            let map = Box::new(Self::parse(&Value::Object(map_value.clone()))?);
+                Self::parse_resolved(&section["map"], resolver, resolving)?
+            } else {
+                let url = section["url"]
+                    .as_str()
+                    .ok_or_else(|| "sourceMap.content section `url` must be a string".to_owned())?;
+                let resolver_callback = resolver.ok_or_else(|| {
+                    format!(
+                        "cannot resolve sourceMap.content section URL `{url}` without a source-map resolver"
+                    )
+                })?;
+                if !resolving.insert(url.to_owned()) {
+                    return Err(format!("recursive source-map section URL `{url}`"));
+                }
+                let result = resolver_callback(url)
+                    .map_err(|error| {
+                        format!("failed to resolve sourceMap.content section URL `{url}`: {error}")
+                    })
+                    .and_then(|map| Self::parse_resolved(&map, Some(resolver_callback), resolving));
+                resolving.remove(url);
+                result?
+            };
+            let map = Box::new(map);
             if let Some(last) = map.last_mapping_position()? {
                 let absolute_last = add_offset(last, offset)?;
                 if absolute_last < offset {
@@ -455,8 +502,9 @@ impl InputMap {
 fn compose(
     mappings: &[Mapping],
     input: &Value,
+    resolver: Option<&dyn Fn(&str) -> Result<Value, String>>,
 ) -> Result<(Vec<Mapping>, Vec<(String, Option<String>)>), String> {
-    let input_map = InputMap::parse(input)?;
+    let input_map = InputMap::parse_with_resolver(input, resolver)?;
     let mut contents = Vec::new();
     input_map.source_contents(&mut contents);
     let mut composed = Vec::with_capacity(mappings.len());
@@ -922,14 +970,21 @@ mod tests {
             name: Some("x".into()),
         };
         let opts = SourceMapOptions::default();
-        let (map, decoded, json) = encode(&[mapping], &opts, "x()").unwrap();
+        let (map, decoded, json) = encode(
+            &[mapping],
+            &opts,
+            "x()",
+            &[("0".into(), "x()".into())],
+            None,
+        )
+        .unwrap();
         assert_eq!(map["sources"], serde_json::json!(["0"]));
         assert_eq!(map["names"], serde_json::json!(["x"]));
         assert_eq!(map["mappings"], "AAAAA");
         assert_eq!(decoded["mappings"], serde_json::json!([[[0, 0, 0, 0, 0]]]));
         assert_eq!(
             json,
-            r#"{"version":3,"names":["x"],"sources":["0"],"mappings":"AAAAA"}"#
+            r#"{"version":3,"names":["x"],"sources":["0"],"mappings":"AAAAA","ignoreList":[]}"#
         );
     }
 
@@ -949,7 +1004,14 @@ mod tests {
             original_column: Some(2),
             name: None,
         };
-        let (map, _, _) = encode(&[mapping], &opts, "source").unwrap();
+        let (map, _, _) = encode(
+            &[mapping],
+            &opts,
+            "source",
+            &[("0".into(), "source".into())],
+            None,
+        )
+        .unwrap();
         assert_eq!(map["file"], "out.js");
         assert_eq!(map["sourceRoot"], "/src");
         assert_eq!(map["sourcesContent"], serde_json::json!(["source"]));
@@ -992,7 +1054,7 @@ mod tests {
             },
         ];
         let options = SourceMapOptions::default();
-        let (encoded, decoded, json) = encode(&mappings, &options, "").unwrap();
+        let (encoded, decoded, json) = encode(&mappings, &options, "", &[], None).unwrap();
         assert_eq!(encoded["sources"], serde_json::json!(["0", "b.js"]));
         assert_eq!(encoded["names"], serde_json::json!(["foo", "bar"]));
         assert_eq!(encoded["mappings"], "AAAAA,KAAUA;ECETC");
@@ -1046,7 +1108,7 @@ mod tests {
             mapping(0, 3, 3, 1, Some("minified")),
             mapping(0, 4, 3, 8, Some("minified")),
         ];
-        let (composed, contents) = compose(&input_mappings, &input).unwrap();
+        let (composed, contents) = compose(&input_mappings, &input, None).unwrap();
         assert_eq!(
             composed
                 .iter()
@@ -1080,6 +1142,8 @@ mod tests {
                 ..Default::default()
             },
             "",
+            &[],
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -1104,7 +1168,7 @@ mod tests {
             mapping(0, 2, 0, 2, None),
             mapping(0, 5, 0, 5, None),
         ];
-        let (composed, contents) = compose(&input_mappings, &input).unwrap();
+        let (composed, contents) = compose(&input_mappings, &input, None).unwrap();
         assert_eq!(composed[0].source.as_deref(), Some("/src/input.js"));
         assert_eq!(composed[0].name.as_deref(), Some("first"));
         assert_eq!(composed[1].name.as_deref(), Some("first"));
@@ -1121,13 +1185,51 @@ mod tests {
             include_sources: true,
             ..Default::default()
         };
-        let (output_map, _, _) = encode(&input_mappings, &options, "minified").unwrap();
+        let (output_map, _, _) = encode(&input_mappings, &options, "minified", &[], None).unwrap();
         assert_eq!(output_map["sources"], serde_json::json!(["/src/input.js"]));
         assert_eq!(
             output_map["sourcesContent"],
             serde_json::json!(["original source"])
         );
         assert_eq!(output_map["names"], serde_json::json!(["first", "second"]));
+    }
+
+    #[test]
+    fn source_map_resolves_url_backed_index_sections_and_nested_urls() {
+        let input = serde_json::json!({
+            "version": 3,
+            "sections": [{
+                "offset": {"line": 0, "column": 0},
+                "url": "outer.map"
+            }]
+        });
+        let nested = serde_json::json!({
+            "version": 3,
+            "sections": [{
+                "offset": {"line": 0, "column": 0},
+                "url": "inner.map"
+            }]
+        });
+        let flat = serde_json::json!({
+            "version": 3,
+            "sources": ["original.js"],
+            "names": ["originalName"],
+            "mappings": "AAAAA",
+            "sourcesContent": ["source text"]
+        });
+        let resolver = |url: &str| match url {
+            "outer.map" => Ok(nested.clone()),
+            "inner.map" => Ok(flat.clone()),
+            _ => Err(format!("unknown map URL {url}")),
+        };
+        let mappings = [mapping(0, 0, 0, 0, Some("generatedName"))];
+        let (composed, contents) = compose(&mappings, &input, Some(&resolver)).unwrap();
+        assert_eq!(composed[0].source.as_deref(), Some("original.js"));
+        assert_eq!(composed[0].name.as_deref(), Some("originalName"));
+        assert_eq!(
+            contents,
+            vec![("original.js".into(), Some("source text".into()))]
+        );
     }
 
     #[test]
@@ -1151,7 +1253,7 @@ mod tests {
             mapping(0, 2, 0, 5, None),
             mapping(0, 3, 0, 8, None),
         ];
-        let (composed, _) = compose(&mappings, &input).unwrap();
+        let (composed, _) = compose(&mappings, &input, None).unwrap();
         assert_eq!(composed[0].source.as_deref(), Some("left.js"));
         assert_eq!(composed[1].source.as_deref(), Some("left.js"));
         assert_eq!(composed[2].source, None);
@@ -1189,7 +1291,7 @@ mod invalid_source_map_tests {
     }
 
     #[test]
-    fn source_map_rejects_malformed_offsets_and_url_sections() {
+    fn source_map_rejects_malformed_offsets_and_unresolved_url_sections() {
         let missing_offset = serde_json::json!({
             "version": 3,
             "sections": [{"map": {"version": 3, "sources": [], "mappings": ""}}]
@@ -1215,7 +1317,7 @@ mod invalid_source_map_tests {
         });
         assert!(InputMap::parse(&url_section)
             .unwrap_err()
-            .contains("URL-backed"));
+            .contains("without a source-map resolver"));
     }
 
     #[test]

@@ -10,11 +10,16 @@ fn renumber(s: &str) -> String {
     let mut ids: HashMap<&str, usize> = HashMap::new();
     let mut rest = s;
     loop {
-        let next = ["comments_id: ", "comments_after_id: "].iter().filter_map(|k| rest.find(k).map(|i| i + k.len())).min();
+        let next = ["comments_id: ", "comments_after_id: "]
+            .iter()
+            .filter_map(|k| rest.find(k).map(|i| i + k.len()))
+            .min();
         let Some(at) = next else { break };
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let len = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        let len = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
         let n = ids.len();
         let id = *ids.entry(&rest[..len]).or_insert(n);
         out.push_str(&id.to_string());
@@ -25,14 +30,19 @@ fn renumber(s: &str) -> String {
 }
 
 fn main() {
-    let mut opts = parser::ParseOptions { module: true, ..Default::default() };
+    let mut opts = parser::ParseOptions {
+        module: true,
+        ..Default::default()
+    };
     let mut full = false;
     for file in std::env::args().skip(1) {
         match file.as_str() {
             "--script" => opts.module = false,
             "--full" => full = true,
             _ => {
-                let Ok(src) = std::fs::read_to_string(&file) else { continue };
+                let Ok(src) = std::fs::read_to_string(&file) else {
+                    continue;
+                };
                 ast::reset_ids();
                 let form = match parser::parse_with(&src, &opts) {
                     Ok(tree) => renumber(&format!("{tree:?}")),

@@ -7,7 +7,7 @@
 //! print, which is what makes the output byte-exact.
 
 use ast::fx::{FxMap, FxSet};
-use ast::{Data, FuncKind, Key, N, SymKind};
+use ast::{Data, FuncKind, Key, SymKind, N};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -135,6 +135,7 @@ struct Analyzer<'a> {
     /// terser `mangle_names` `mangled_names`: the name cache's values, which
     /// a toplevel definition never takes.
     cache_values: HashSet<String>,
+    updated_cache: Option<HashMap<String, String>>,
     /// `export {x as y} from "m"`: `x` names the other module's export and is
     /// bound as a global (terser pass 2, `AST_NameMapping` with `module_name`).
     forced_globals: FxSet<usize>,
@@ -190,7 +191,7 @@ pub enum KeepName {
     #[default]
     Off,
     All,
-    Pattern(regex::Regex),
+    Pattern(regress::Regex),
 }
 
 impl KeepName {
@@ -198,7 +199,7 @@ impl KeepName {
         match self {
             KeepName::Off => false,
             KeepName::All => true,
-            KeepName::Pattern(re) => re.is_match(name),
+            KeepName::Pattern(re) => re.find(name).is_some(),
         }
     }
 
@@ -210,7 +211,7 @@ impl KeepName {
 /// terser `nth_identifier`. `Base54` is terser's frequency-sorted `base54`;
 /// the others stand for the function-valued options of the compress tests
 /// (they have no `reset` / `sort`, so no frequency is counted).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub enum NthIdentifier {
     #[default]
     Base54,
@@ -218,19 +219,26 @@ pub enum NthIdentifier {
     Const(String),
     /// `get(n)` returns the `n`th character, `"undefined"` past the end.
     Index(Vec<char>),
+    /// Rust counterpart for a function-valued `nth_identifier.get`.
+    Callback(std::sync::Arc<dyn Fn(i32) -> String + Send + Sync>),
+}
+
+impl std::fmt::Debug for NthIdentifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Base54 => f.write_str("Base54"),
+            Self::Const(value) => f.debug_tuple("Const").field(value).finish(),
+            Self::Index(chars) => f.debug_tuple("Index").field(chars).finish(),
+            Self::Callback(_) => f.write_str("Callback"),
+        }
+    }
 }
 
 /// A JavaScript RegExp as a Rust regex (`i`, `m`, `s` flags; `g` / `y` do not
 /// change `test` on a fresh object).
-pub fn js_regex(source: &str, flags: &str) -> Option<regex::Regex> {
-    let mut prefix = String::new();
-    for flag in ['i', 'm', 's'] {
-        if flags.contains(flag) {
-            prefix.push(flag);
-        }
-    }
-    let pattern = if prefix.is_empty() { source.to_string() } else { format!("(?{prefix}){source}") };
-    regex::Regex::new(&pattern).ok()
+pub fn js_regex(source: &str, flags: &str) -> Option<regress::Regex> {
+    let flags = regress::Flags::new(flags.chars().map(|flag| flag as u32));
+    regress::Regex::with_flags(source, flags).ok()
 }
 
 #[derive(Clone)]
@@ -242,6 +250,7 @@ pub struct ScopeError {
     pub line: u32,
     pub col: u32,
     pub pos: u32,
+    pub filename: Option<String>,
 }
 
 /// The name mangler's result.
@@ -258,6 +267,8 @@ pub struct Mangled {
     /// The tree printed with the new names, when [`mangle_and_print`] could take it from
     /// the print the character frequency is counted on (`codegen::Template`).
     pub code: Option<String>,
+    /// Updated global name cache after mangling.
+    pub cache: HashMap<String, String>,
 }
 
 /// Whether the two ways of counting the character frequency are compared (debug builds, or
@@ -274,7 +285,11 @@ pub fn mangle(root: &N, opts: &MangleOptions) -> Result<Mangled, ScopeError> {
 
 /// [`mangle`] for a caller that prints `root` with `format` next: `Mangled::code` is that
 /// print when one print could serve both the character frequency and the output.
-pub fn mangle_and_print(root: &N, opts: &MangleOptions, format: Option<&codegen::OutputOptions>) -> Result<Mangled, ScopeError> {
+pub fn mangle_and_print(
+    root: &N,
+    opts: &MangleOptions,
+    format: Option<&codegen::OutputOptions>,
+) -> Result<Mangled, ScopeError> {
     let mut a = Analyzer::new();
     a.opts = opts.clone();
     a.scopes[0].strict = opts.module;
@@ -300,8 +315,12 @@ pub fn mangle_and_print(root: &N, opts: &MangleOptions, format: Option<&codegen:
         // One print for the frequency and the output where that is exact (`codegen::Template`).
         // Not with private names (named from the frequency, printed through another table)
         // or labels (`assign` binds their nodes after this print).
-        let fused = format.filter(|_| a.privates.is_empty() && a.label_nodes.is_empty() && a.label_ref_nodes.is_empty());
-        template = ast::prof::time("mangle.print", || fused.and_then(|format| codegen::print_template(root, format, &a.node_def)));
+        let fused = format.filter(|_| {
+            a.privates.is_empty() && a.label_nodes.is_empty() && a.label_ref_nodes.is_empty()
+        });
+        template = ast::prof::time("mangle.print", || {
+            fused.and_then(|format| codegen::print_template(root, format, &a.node_def))
+        });
         match &template {
             Some(t) => {
                 if check_freq() {
@@ -314,7 +333,8 @@ pub fn mangle_and_print(root: &N, opts: &MangleOptions, format: Option<&codegen:
                 freq.consider(t.text(), 1);
             }
             None => {
-                let printed = ast::prof::time("mangle.print", || codegen::print_without_comments(root));
+                let printed =
+                    ast::prof::time("mangle.print", || codegen::print_without_comments(root));
                 freq.consider(&printed, 1);
             }
         }
@@ -330,7 +350,10 @@ pub fn mangle_and_print(root: &N, opts: &MangleOptions, format: Option<&codegen:
                 let mut slow = NameGen::new(opts.nth_identifier.clone());
                 slow.count = before;
                 a.subtract_by_node(root, &mut slow);
-                assert!(slow.count == freq.count, "character frequency: the per-definition count differs from the tree walk");
+                assert!(
+                    slow.count == freq.count,
+                    "character frequency: the per-definition count differs from the tree walk"
+                );
             }
         } else {
             a.subtract_by_node(root, &mut freq);
@@ -348,7 +371,11 @@ pub fn mangle_and_print(root: &N, opts: &MangleOptions, format: Option<&codegen:
         privates.insert(name.to_string(), freq.get(n));
     }
     let undeclared = if opts.properties {
-        a.node_def.iter().filter(|(_, id)| a.defs[**id as usize].undeclared).map(|(p, _)| *p).collect()
+        a.node_def
+            .iter()
+            .filter(|(_, id)| a.defs[**id as usize].undeclared)
+            .map(|(p, _)| *p)
+            .collect()
     } else {
         HashSet::new()
     };
@@ -364,7 +391,14 @@ pub fn mangle_and_print(root: &N, opts: &MangleOptions, format: Option<&codegen:
         .collect();
     let code = template.map(|t: codegen::Template| ast::prof::time("print", || t.finish(&strs)));
     let names = codegen::Names::from_defs(std::mem::take(&mut a.node_def), strs);
-    Ok(Mangled { names, privates, undeclared, base54: freq, code })
+    Ok(Mangled {
+        names,
+        privates,
+        undeclared,
+        base54: freq,
+        code,
+        cache: a.updated_cache.unwrap_or_default(),
+    })
 }
 
 /// terser `compute_char_frequency` with `mangle.properties`: each printed
@@ -387,7 +421,11 @@ fn subtract_props(n: &N, freq: &mut NameGen) {
     }
     ast::walk_children(n, &mut |c| subtract_props(c, freq));
     match &n.data {
-        Data::Dot { prop, private: true, .. } => freq.consider(&format!("#{prop}"), -1),
+        Data::Dot {
+            prop,
+            private: true,
+            ..
+        } => freq.consider(&format!("#{prop}"), -1),
         Data::Dot { prop, .. } => freq.consider(prop, -1),
         Data::Sub { prop, .. } => skip_string(prop, freq),
         _ => {}
@@ -437,7 +475,11 @@ pub fn expand_names(root: &N, opts: &MangleOptions) -> Result<N, ScopeError> {
     avoid.insert("arguments".into());
     for &id in &visit {
         let d = &a.defs[id];
-        if let Some(cached) = cache.as_ref().filter(|_| d.global).and_then(|c| c.get(d.name())) {
+        if let Some(cached) = cache
+            .as_ref()
+            .filter(|_| d.global)
+            .and_then(|c| c.get(d.name()))
+        {
             avoid.insert(cached.clone());
         } else if a.unmangleable(id) {
             avoid.insert(d.name().to_string());
@@ -473,7 +515,11 @@ pub fn expand_names(root: &N, opts: &MangleOptions) -> Result<N, ScopeError> {
     fn rename(n: &N, map: &FxMap<usize, &str>) -> N {
         if let Data::Symbol { kind, quote, .. } = &n.data {
             if let Some(name) = map.get(&(Rc::as_ptr(n) as usize)) {
-                return n.rebuild(Data::Symbol { name: name.to_string(), kind: *kind, quote: *quote });
+                return n.rebuild(Data::Symbol {
+                    name: name.to_string(),
+                    kind: *kind,
+                    quote: *quote,
+                });
             }
         }
         ast::map_children(n, &mut |c| rename(c, map))
@@ -527,6 +573,7 @@ impl<'a> Analyzer<'a> {
             children_parent_is_scope: false,
             function_defs: None,
             cache_values: HashSet::new(),
+            updated_cache: None,
             forced_globals: FxSet::default(),
             enclosed_done: false,
             taken_scope: usize::MAX,
@@ -553,7 +600,13 @@ impl<'a> Analyzer<'a> {
         self.defs[def].uses += 1;
     }
 
-    fn define(&mut self, scope: usize, node: &'a N, name: &'a str, kind: SymKind) -> Result<(), ScopeError> {
+    fn define(
+        &mut self,
+        scope: usize,
+        node: &'a N,
+        name: &'a str,
+        kind: SymKind,
+    ) -> Result<(), ScopeError> {
         let ptr = Rc::as_ptr(node) as usize;
         if let Some(id) = self.scopes[scope].vars.get(name).copied() {
             self.bind(ptr, id);
@@ -728,7 +781,13 @@ impl<'a> Analyzer<'a> {
 
     fn walk(&mut self, n: &'a N) {
         // terser's `AST_Scope`s: the toplevel, lambdas, classes and static blocks.
-        let scope_node = matches!(n.data, Data::Toplevel { .. } | Data::Func { .. } | Data::Class { .. } | Data::StaticBlock { .. });
+        let scope_node = matches!(
+            n.data,
+            Data::Toplevel { .. }
+                | Data::Func { .. }
+                | Data::Class { .. }
+                | Data::StaticBlock { .. }
+        );
         let saved = std::mem::replace(&mut self.children_parent_is_scope, scope_node);
         self.parent_is_scope = saved;
         self.walk_node(n);
@@ -738,13 +797,29 @@ impl<'a> Analyzer<'a> {
     fn walk_node(&mut self, n: &'a N) {
         self.scan_private(n);
         match &n.data {
-            Data::Func { kind, name, args, body, .. } => self.walk_func(*kind, name.as_ref(), args, body),
-            Data::Class { name, extends, props, .. } => {
+            Data::Func {
+                kind,
+                name,
+                args,
+                body,
+                ..
+            } => self.walk_func(*kind, name.as_ref(), args, body),
+            Data::Class {
+                name,
+                extends,
+                props,
+                ..
+            } => {
                 // A declaration name is bound outside the class. An expression
                 // name is bound inside, and `extends` is resolved from inside
                 // so the class scope will not reuse that binding's name.
                 if let Some(name) = name {
-                    if let Data::Symbol { name: nm, kind: SymKind::DefClass, .. } = &name.data {
+                    if let Data::Symbol {
+                        name: nm,
+                        kind: SymKind::DefClass,
+                        ..
+                    } = &name.data
+                    {
                         let _ = self.define(self.cur, name, nm, SymKind::DefClass);
                     }
                 }
@@ -752,7 +827,12 @@ impl<'a> Analyzer<'a> {
                 let prev_f = self.fn_scope;
                 self.push_scope(false, true, true);
                 if let Some(name) = name {
-                    if let Data::Symbol { kind: SymKind::Class, name: nm, .. } = &name.data {
+                    if let Data::Symbol {
+                        kind: SymKind::Class,
+                        name: nm,
+                        ..
+                    } = &name.data
+                    {
                         let _ = self.define(self.cur, name, nm, SymKind::Class);
                     }
                 }
@@ -783,7 +863,12 @@ impl<'a> Analyzer<'a> {
                 self.pop_scope(prev_c, prev_f);
             }
             Data::Block { body } => self.walk_block(body),
-            Data::For { init, cond, step, body } => {
+            Data::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
                 let prev_c = self.cur;
                 let prev_f = self.fn_scope;
                 self.push_scope(true, false, false);
@@ -800,7 +885,9 @@ impl<'a> Analyzer<'a> {
                 self.walk(body);
                 self.pop_scope(prev_c, prev_f);
             }
-            Data::ForIn { init, object, body, .. } => {
+            Data::ForIn {
+                init, object, body, ..
+            } => {
                 let prev_c = self.cur;
                 let prev_f = self.fn_scope;
                 self.push_scope(true, false, false);
@@ -810,7 +897,9 @@ impl<'a> Analyzer<'a> {
                 self.walk(body);
                 self.pop_scope(prev_c, prev_f);
             }
-            Data::ForOf { init, object, body, .. } => {
+            Data::ForOf {
+                init, object, body, ..
+            } => {
                 let prev_c = self.cur;
                 let prev_f = self.fn_scope;
                 self.push_scope(true, false, false);
@@ -876,8 +965,11 @@ impl<'a> Analyzer<'a> {
                 }
             }
             Data::Symbol { kind, name, .. } => self.see_symbol(n, *kind, name),
-            Data::Call { expr, args, is_new, .. } => {
-                let eval_call = !*is_new && matches!(&expr.data, Data::Symbol { name, kind: SymKind::Ref, .. } if name == "eval");
+            Data::Call {
+                expr, args, is_new, ..
+            } => {
+                let eval_call = !*is_new
+                    && matches!(&expr.data, Data::Symbol { name, kind: SymKind::Ref, .. } if name == "eval");
                 self.walk(expr);
                 for a in args {
                     self.walk(a);
@@ -893,7 +985,11 @@ impl<'a> Analyzer<'a> {
             }
             // terser `mark_export`: a declaration directly under `export`
             // keeps its name, except a default-exported function or class.
-            Data::Export { names: Some(names), module_name: Some(_), .. } => {
+            Data::Export {
+                names: Some(names),
+                module_name: Some(_),
+                ..
+            } => {
                 for m in names {
                     if let Data::NameMap { name, .. } = &m.data {
                         self.forced_globals.insert(Rc::as_ptr(name) as usize);
@@ -901,10 +997,20 @@ impl<'a> Analyzer<'a> {
                 }
                 self.walk_children(&n.data);
             }
-            Data::Export { is_default, definition: Some(def), .. } => {
+            Data::Export {
+                is_default,
+                definition: Some(def),
+                ..
+            } => {
                 self.walk_children(&n.data);
                 let default_decl = *is_default
-                    && matches!(def.data, Data::Func { kind: FuncKind::Decl, .. } | Data::Class { stmt: true, .. });
+                    && matches!(
+                        def.data,
+                        Data::Func {
+                            kind: FuncKind::Decl,
+                            ..
+                        } | Data::Class { stmt: true, .. }
+                    );
                 if !default_decl {
                     let mut syms = Vec::new();
                     export_decl_symbols(def, &mut syms);
@@ -922,9 +1028,24 @@ impl<'a> Analyzer<'a> {
     #[inline]
     fn scan_private(&mut self, n: &'a N) {
         match &n.data {
-            Data::Dot { prop, private: true, .. } => self.note_private(prop),
-            Data::Field { key: Key::Private(name), .. } | Data::Prop { key: Key::Private(name), .. } => self.note_private(name),
-            Data::Symbol { kind: SymKind::Private, name, .. } => self.note_private(name),
+            Data::Dot {
+                prop,
+                private: true,
+                ..
+            } => self.note_private(prop),
+            Data::Field {
+                key: Key::Private(name),
+                ..
+            }
+            | Data::Prop {
+                key: Key::Private(name),
+                ..
+            } => self.note_private(name),
+            Data::Symbol {
+                kind: SymKind::Private,
+                name,
+                ..
+            } => self.note_private(name),
             _ => {}
         }
     }
@@ -932,14 +1053,19 @@ impl<'a> Analyzer<'a> {
     /// The children of a node `walk_node` has no case for, in tree order.
     fn walk_children(&mut self, data: &'a Data) {
         match data {
-            Data::Toplevel { body } | Data::Block { body } | Data::StaticBlock { body } | Data::Default { body } => {
+            Data::Toplevel { body }
+            | Data::Block { body }
+            | Data::StaticBlock { body }
+            | Data::Default { body } => {
                 for x in body {
                     self.walk(x);
                 }
             }
-            Data::Simple { body } | Data::Throw { value: body } | Data::Spread { expr: body } | Data::Await { expr: body } | Data::Chain { expr: body } => {
-                self.walk(body)
-            }
+            Data::Simple { body }
+            | Data::Throw { value: body }
+            | Data::Spread { expr: body }
+            | Data::Await { expr: body }
+            | Data::Chain { expr: body } => self.walk(body),
             Data::Return { value } | Data::Yield { expr: value, .. } => {
                 if let Some(x) = value {
                     self.walk(x);
@@ -956,7 +1082,11 @@ impl<'a> Analyzer<'a> {
                 self.walk(cond);
                 self.walk(body);
             }
-            Data::Try { body, catch, finally } => {
+            Data::Try {
+                body,
+                catch,
+                finally,
+            } => {
                 self.walk(body);
                 if let Some(c) = catch {
                     self.walk(c);
@@ -978,7 +1108,11 @@ impl<'a> Analyzer<'a> {
                     self.walk(x);
                 }
             }
-            Data::Array { elements } | Data::Seq { exprs: elements } | Data::Destructuring { names: elements, .. } => {
+            Data::Array { elements }
+            | Data::Seq { exprs: elements }
+            | Data::Destructuring {
+                names: elements, ..
+            } => {
                 for x in elements {
                     self.walk(x);
                 }
@@ -1005,7 +1139,10 @@ impl<'a> Analyzer<'a> {
             Data::Binary { left, right, .. }
             | Data::Assign { left, right, .. }
             | Data::DefaultAssign { left, right }
-            | Data::PrivateIn { key: left, value: right } => {
+            | Data::PrivateIn {
+                key: left,
+                value: right,
+            } => {
                 self.walk(left);
                 self.walk(right);
             }
@@ -1034,7 +1171,13 @@ impl<'a> Analyzer<'a> {
                 self.walk(foreign);
                 self.walk(name);
             }
-            Data::Import { imported_name, imported_names, module_name, attributes, .. } => {
+            Data::Import {
+                imported_name,
+                imported_names,
+                module_name,
+                attributes,
+                ..
+            } => {
                 if let Some(n) = imported_name {
                     self.walk(n);
                 }
@@ -1048,7 +1191,14 @@ impl<'a> Analyzer<'a> {
                     self.walk(a);
                 }
             }
-            Data::Export { names, value, definition, module_name, attributes, .. } => {
+            Data::Export {
+                names,
+                value,
+                definition,
+                module_name,
+                attributes,
+                ..
+            } => {
                 if let Some(ns) = names {
                     for x in ns {
                         self.walk(x);
@@ -1072,7 +1222,8 @@ impl<'a> Analyzer<'a> {
     }
 
     fn walk_func(&mut self, kind: FuncKind, name: Option<&'a N>, args: &'a [N], body: &'a [N]) {
-        let strict_body = body_is_strict(body) || self.scopes[self.cur].strict || kind == FuncKind::Accessor;
+        let strict_body =
+            body_is_strict(body) || self.scopes[self.cur].strict || kind == FuncKind::Accessor;
         // terser `mangle_names`: `node instanceof AST_Defun && !(tw.parent() instanceof
         // AST_Scope)` (a block, an `if`, a label, a `case`, an `export`) puts the defun
         // scope in `scopes_with_block_defuns`.
@@ -1082,8 +1233,15 @@ impl<'a> Analyzer<'a> {
         }
         if kind == FuncKind::Decl {
             if let Some(name) = name {
-                if let Data::Symbol { name: nm, kind: sk, .. } = &name.data {
-                    let target = if self.scopes[self.cur].strict { self.cur } else { self.fn_scope };
+                if let Data::Symbol {
+                    name: nm, kind: sk, ..
+                } = &name.data
+                {
+                    let target = if self.scopes[self.cur].strict {
+                        self.cur
+                    } else {
+                        self.fn_scope
+                    };
                     let _ = self.define(target, name, nm, *sk);
                 }
             }
@@ -1097,10 +1255,16 @@ impl<'a> Analyzer<'a> {
         }
         if kind != FuncKind::Decl {
             if let Some(name) = name {
-                if let Data::Symbol { name: nm, kind: sk, .. } = &name.data {
+                if let Data::Symbol {
+                    name: nm, kind: sk, ..
+                } = &name.data
+                {
                     let _ = self.define(fs, name, nm, *sk);
                     if kind == FuncKind::Expr {
-                        self.scopes[fs].lambda_def = self.node_def.get(&(Rc::as_ptr(name) as usize)).map(|d| *d as usize);
+                        self.scopes[fs].lambda_def = self
+                            .node_def
+                            .get(&(Rc::as_ptr(name) as usize))
+                            .map(|d| *d as usize);
                     }
                 }
             }
@@ -1119,7 +1283,8 @@ impl<'a> Analyzer<'a> {
             return;
         }
         let id = self.defs.len();
-        self.defs.push(Def::new("arguments", scope, SymKind::Funarg));
+        self.defs
+            .push(Def::new("arguments", scope, SymKind::Funarg));
         self.scopes[scope].vars.insert("arguments", id);
         self.scopes[scope].vars_order.push(id);
     }
@@ -1158,7 +1323,11 @@ impl<'a> Analyzer<'a> {
     fn bind_pattern(&mut self, n: &'a N, scope: usize) {
         match &n.data {
             Data::Symbol { kind, name, .. } if is_binding(*kind) => {
-                let where_ = if *kind == SymKind::Var { self.fn_scope } else { scope };
+                let where_ = if *kind == SymKind::Var {
+                    self.fn_scope
+                } else {
+                    scope
+                };
                 let _ = self.define(where_, n, name, *kind);
                 if *kind == SymKind::Var {
                     self.rebind_var(n, name, where_);
@@ -1194,8 +1363,18 @@ impl<'a> Analyzer<'a> {
             SymKind::Ref | SymKind::Export => self.refs.push((n, name, kind, self.cur as u32)),
             SymKind::Label => self.label_nodes.push(n),
             SymKind::LabelRef => self.refs_label(n),
-            SymKind::Var | SymKind::Let | SymKind::Const | SymKind::Using | SymKind::Funarg | SymKind::Catch | SymKind::Import => {
-                let scope = if kind == SymKind::Var || kind == SymKind::Funarg { self.fn_scope } else { self.cur };
+            SymKind::Var
+            | SymKind::Let
+            | SymKind::Const
+            | SymKind::Using
+            | SymKind::Funarg
+            | SymKind::Catch
+            | SymKind::Import => {
+                let scope = if kind == SymKind::Var || kind == SymKind::Funarg {
+                    self.fn_scope
+                } else {
+                    self.cur
+                };
                 if !self.node_def.contains_key(&(Rc::as_ptr(n) as usize)) {
                     let _ = self.define(scope, n, name, kind);
                     if kind == SymKind::Var {
@@ -1219,8 +1398,14 @@ impl<'a> Analyzer<'a> {
         }
         let ptr = Rc::as_ptr(n) as usize;
         if let Some(found) = self.find(self.cur, name) {
-            if self.node_def.get(&ptr).is_some_and(|&d| d as usize != found)
-                && matches!(self.defs[found].kind, SymKind::Let | SymKind::Const | SymKind::Using)
+            if self
+                .node_def
+                .get(&ptr)
+                .is_some_and(|&d| d as usize != found)
+                && matches!(
+                    self.defs[found].kind,
+                    SymKind::Let | SymKind::Const | SymKind::Using
+                )
             {
                 self.bind(ptr, found);
             }
@@ -1322,7 +1507,8 @@ impl<'a> Analyzer<'a> {
                 if keep_ref_scope {
                     self.ref_scope.insert(ptr, scope);
                 }
-                let found = if !self.forced_globals.is_empty() && self.forced_globals.contains(&ptr) {
+                let found = if !self.forced_globals.is_empty() && self.forced_globals.contains(&ptr)
+                {
                     None
                 } else if found[i] != NONE {
                     Some(found[i] as usize)
@@ -1432,10 +1618,15 @@ impl<'a> Analyzer<'a> {
         let catches = std::mem::take(&mut self.catch_syms);
         for (node, cscope) in catches {
             let ptr = Rc::as_ptr(node) as usize;
-            let Some(&old) = self.node_def.get(&ptr) else { continue };
+            let Some(&old) = self.node_def.get(&ptr) else {
+                continue;
+            };
             let name = self.defs[old as usize].orig;
             let defun = self.scopes[cscope].fn_scope;
-            let def = match self.find(defun, name).or_else(|| self.globals.get(name).copied()) {
+            let def = match self
+                .find(defun, name)
+                .or_else(|| self.globals.get(name).copied())
+            {
                 Some(def) => def,
                 None => {
                     let id = self.defs.len();
@@ -1468,7 +1659,9 @@ impl<'a> Analyzer<'a> {
     /// every variable of its parent scope.
     fn enclose_for_scopes(&mut self) {
         for scope in self.for_scopes.clone() {
-            let Some(parent) = self.scopes[scope].parent else { continue };
+            let Some(parent) = self.scopes[scope].parent else {
+                continue;
+            };
             let vars: Vec<usize> = self.scopes[parent]
                 .vars_order
                 .iter()
@@ -1558,7 +1751,12 @@ impl<'a> Analyzer<'a> {
         }
         // Scope ids are in tree order: a scope's variables, then its children's.
         for s in &self.scopes {
-            order.extend(s.vars_order.iter().copied().filter(|id| !self.defs[*id].undeclared));
+            order.extend(
+                s.vars_order
+                    .iter()
+                    .copied()
+                    .filter(|id| !self.defs[*id].undeclared),
+            );
         }
         if self.opts.keep_fnames.is_on() {
             let mut fdefs = HashSet::new();
@@ -1576,7 +1774,8 @@ impl<'a> Analyzer<'a> {
         let mut to_mangle = Vec::new();
         for id in order {
             if self.defs[id].export_dont {
-                self.unmangleable_names.insert(self.defs[id].name().to_string());
+                self.unmangleable_names
+                    .insert(self.defs[id].name().to_string());
             } else if !self.reserved(self.defs[id].name()) {
                 to_mangle.push(id);
             }
@@ -1584,14 +1783,19 @@ impl<'a> Analyzer<'a> {
         if self.opts.keep_fnames.is_on() || self.opts.keep_classnames.is_on() {
             for &id in &to_mangle {
                 if self.defs[id].name().encode_utf16().count() < 6 && self.unmangleable(id) {
-                    self.unmangleable_names.insert(self.defs[id].name().to_string());
+                    self.unmangleable_names
+                        .insert(self.defs[id].name().to_string());
                 }
             }
         }
         for id in to_mangle {
             // terser `SymbolDef.mangle`.
             let global = self.defs[id].global;
-            if let Some(cached) = cache.as_ref().filter(|_| global).and_then(|c| c.get(self.defs[id].name())) {
+            if let Some(cached) = cache
+                .as_ref()
+                .filter(|_| global)
+                .and_then(|c| c.get(self.defs[id].name()))
+            {
                 self.defs[id].mangled = Some(cached.clone());
                 self.taken_scope = usize::MAX;
                 continue;
@@ -1602,7 +1806,10 @@ impl<'a> Analyzer<'a> {
             let name = if let Some(redef) = self.redefined_catch(id) {
                 // A name that no scope counter handed out.
                 self.taken_scope = usize::MAX;
-                self.defs[redef].mangled.clone().unwrap_or_else(|| self.defs[redef].name().to_string())
+                self.defs[redef]
+                    .mangled
+                    .clone()
+                    .unwrap_or_else(|| self.defs[redef].name().to_string())
             } else {
                 let mut scope = self.defs[id].scope;
                 if self.opts.ie8 && self.defs[id].kind == SymKind::Lambda {
@@ -1618,6 +1825,7 @@ impl<'a> Analyzer<'a> {
             self.defs[id].mangled = Some(name);
         }
         self.function_defs = None;
+        self.updated_cache = cache;
     }
 
     /// terser's `next_mangled` methods: `AST_Toplevel` skips the name cache's
@@ -1632,9 +1840,12 @@ impl<'a> Analyzer<'a> {
             }
         }
         let tricky = match self.scopes[scope].lambda_def {
-            Some(lambda) if self.defs[def].kind == SymKind::Funarg => {
-                Some(self.defs[lambda].mangled.clone().unwrap_or_else(|| self.defs[lambda].name().to_string()))
-            }
+            Some(lambda) if self.defs[def].kind == SymKind::Funarg => Some(
+                self.defs[lambda]
+                    .mangled
+                    .clone()
+                    .unwrap_or_else(|| self.defs[lambda].name().to_string()),
+            ),
             _ => None,
         };
         loop {
@@ -1661,7 +1872,11 @@ impl<'a> Analyzer<'a> {
         let packed = pack_name(m);
         if let (Some(set), Some(key)) = (&self.taken, packed) {
             let hit = set.contains(&key);
-            debug_assert_eq!(hit, self.name_taken_scan(scope, m), "next_mangled: the name set of scope {scope} is stale for {m}");
+            debug_assert_eq!(
+                hit,
+                self.name_taken_scan(scope, m),
+                "next_mangled: the name set of scope {scope} is stale for {m}"
+            );
             return hit;
         }
         self.taken_asked += 1;
@@ -1746,23 +1961,73 @@ fn binding_scope_kind(n: &N) -> Option<SymKind> {
 fn is_binding(kind: SymKind) -> bool {
     matches!(
         kind,
-        SymKind::Var | SymKind::Let | SymKind::Const | SymKind::Using | SymKind::Funarg | SymKind::Catch | SymKind::Import | SymKind::Defun | SymKind::Lambda | SymKind::Class | SymKind::DefClass
+        SymKind::Var
+            | SymKind::Let
+            | SymKind::Const
+            | SymKind::Using
+            | SymKind::Funarg
+            | SymKind::Catch
+            | SymKind::Import
+            | SymKind::Defun
+            | SymKind::Lambda
+            | SymKind::Class
+            | SymKind::DefClass
     )
 }
 
 fn body_is_strict(body: &[N]) -> bool {
-    body.iter().any(|n| matches!(&n.data, Data::Directive { value, .. } if value == "use strict"))
+    body.iter()
+        .any(|n| matches!(&n.data, Data::Directive { value, .. } if value == "use strict"))
 }
 
 fn is_reserved(name: &str) -> bool {
     matches!(
         name,
-        "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default"
-            | "delete" | "do" | "else" | "export" | "extends" | "finally" | "for" | "function"
-            | "if" | "in" | "instanceof" | "let" | "new" | "return" | "switch" | "throw" | "try"
-            | "typeof" | "var" | "void" | "while" | "with" | "enum" | "import" | "super" | "this"
-            | "false" | "null" | "true" | "implements" | "interface" | "package" | "private"
-            | "protected" | "public" | "static" | "arguments"
+        "break"
+            | "case"
+            | "catch"
+            | "class"
+            | "const"
+            | "continue"
+            | "debugger"
+            | "default"
+            | "delete"
+            | "do"
+            | "else"
+            | "export"
+            | "extends"
+            | "finally"
+            | "for"
+            | "function"
+            | "if"
+            | "in"
+            | "instanceof"
+            | "let"
+            | "new"
+            | "return"
+            | "switch"
+            | "throw"
+            | "try"
+            | "typeof"
+            | "var"
+            | "void"
+            | "while"
+            | "with"
+            | "enum"
+            | "import"
+            | "super"
+            | "this"
+            | "false"
+            | "null"
+            | "true"
+            | "implements"
+            | "interface"
+            | "package"
+            | "private"
+            | "protected"
+            | "public"
+            | "static"
+            | "arguments"
     )
 }
 
@@ -1784,7 +2049,13 @@ impl NameGen {
         for c in leading.iter().chain(digits.iter()) {
             count[*c as usize] = Some(0);
         }
-        let mut freq = Self { nth, leading, digits, count, chars: Vec::new() };
+        let mut freq = Self {
+            nth,
+            leading,
+            digits,
+            count,
+            chars: Vec::new(),
+        };
         freq.sort();
         freq
     }
@@ -1836,6 +2107,7 @@ impl NameGen {
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "undefined".into())
             }
+            NthIdentifier::Callback(callback) => return callback(num),
         }
         let mut ret = String::new();
         let mut base = 54i32;
@@ -1872,7 +2144,9 @@ fn export_decl_symbols<'a>(n: &'a N, out: &mut Vec<&'a N>) {
                     names.iter().for_each(|x| pattern(x, true, out));
                 }
             }
-            Data::DefaultAssign { left, .. } | Data::Spread { expr: left } => pattern(left, nested, out),
+            Data::DefaultAssign { left, .. } | Data::Spread { expr: left } => {
+                pattern(left, nested, out)
+            }
             Data::Prop { value, .. } => pattern(value, nested, out),
             _ => {}
         }

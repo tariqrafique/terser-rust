@@ -12,25 +12,25 @@ mod conditional;
 mod drop_unused;
 mod eval;
 mod global_defs;
-mod sequence;
-mod size;
 mod hoist;
 mod loops;
 mod names;
 mod natives;
 mod object;
-mod summary;
-mod tighten;
-mod trace;
 mod reduce_vars;
 mod regexp;
+mod sequence;
+mod size;
+mod summary;
 mod syms;
+mod tighten;
+mod trace;
 mod unary;
 
-use ast::{Data, Key, N, Node, Seg};
+use ast::fx::{FxHashMap as HashMap, FxHashSet as HashSet};
+use ast::{Data, Key, Node, Seg, N};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
-use ast::fx::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 
 /// Marks the crate as linked into the minify pipeline.
@@ -122,14 +122,16 @@ struct Opts {
 pub(crate) enum KeepName {
     Off,
     All,
-    Pattern(Option<regex::Regex>),
+    Pattern(Option<regress::Regex>),
 }
 
 impl KeepName {
     fn of(v: &Value) -> Self {
         match v {
             Value::Bool(true) => KeepName::All,
-            Value::Object(obj) if obj.get("__terser_type").and_then(Value::as_str) == Some("RegExp") => {
+            Value::Object(obj)
+                if obj.get("__terser_type").and_then(Value::as_str) == Some("RegExp") =>
+            {
                 match TopRetain::of(v) {
                     Some(TopRetain::Pattern(re)) => KeepName::Pattern(re),
                     _ => KeepName::Off,
@@ -144,7 +146,7 @@ impl KeepName {
         match self {
             KeepName::Off => false,
             KeepName::All => true,
-            KeepName::Pattern(re) => re.as_ref().is_some_and(|re| re.is_match(name)),
+            KeepName::Pattern(re) => re.as_ref().is_some_and(|re| re.find(name).is_some()),
         }
     }
 }
@@ -289,7 +291,11 @@ impl Opts {
             return Self::defaults();
         };
         let off = obj.get("defaults").and_then(Value::as_bool) == Some(false);
-        let mut opts = if off { Self::all_off() } else { Self::defaults() };
+        let mut opts = if off {
+            Self::all_off()
+        } else {
+            Self::defaults()
+        };
         if let Some(v) = bool_key(obj, "drop_debugger") {
             opts.drop_debugger = v;
         }
@@ -486,40 +492,81 @@ fn truthy(v: &Value) -> bool {
 pub(crate) fn pure_access_global(name: &str) -> bool {
     matches!(
         name,
-        "Array" | "Boolean" | "clearInterval" | "clearTimeout" | "console" | "Date" | "decodeURI"
-            | "decodeURIComponent" | "encodeURI" | "encodeURIComponent" | "Error" | "escape" | "eval"
-            | "EvalError" | "Function" | "isFinite" | "isNaN" | "JSON" | "Math" | "Number" | "parseFloat"
-            | "parseInt" | "RangeError" | "ReferenceError" | "RegExp" | "Object" | "setInterval"
-            | "setTimeout" | "String" | "SyntaxError" | "TypeError" | "unescape" | "URIError"
+        "Array"
+            | "Boolean"
+            | "clearInterval"
+            | "clearTimeout"
+            | "console"
+            | "Date"
+            | "decodeURI"
+            | "decodeURIComponent"
+            | "encodeURI"
+            | "encodeURIComponent"
+            | "Error"
+            | "escape"
+            | "eval"
+            | "EvalError"
+            | "Function"
+            | "isFinite"
+            | "isNaN"
+            | "JSON"
+            | "Math"
+            | "Number"
+            | "parseFloat"
+            | "parseInt"
+            | "RangeError"
+            | "ReferenceError"
+            | "RegExp"
+            | "Object"
+            | "setInterval"
+            | "setTimeout"
+            | "String"
+            | "SyntaxError"
+            | "TypeError"
+            | "unescape"
+            | "URIError"
     )
 }
 
 /// terser `Compressor` constructor `this.top_retain`: a `RegExp` tests the name, a
 /// string is split on `,`, an array is a list of names. A function option cannot be
 /// run here; it retains nothing.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) enum TopRetain {
     Names(Vec<String>),
-    Pattern(Option<regex::Regex>),
+    Pattern(Option<regress::Regex>),
+    Callback(std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>),
+}
+
+impl std::fmt::Debug for TopRetain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Names(names) => f.debug_tuple("Names").field(names).finish(),
+            Self::Pattern(pattern) => f.debug_tuple("Pattern").field(pattern).finish(),
+            Self::Callback(_) => f.write_str("Callback"),
+        }
+    }
 }
 
 impl TopRetain {
     fn of(v: &Value) -> Option<Self> {
         match v {
             Value::String(s) => Some(TopRetain::Names(s.split(',').map(str::to_string).collect())),
-            Value::Array(items) => Some(TopRetain::Names(items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())),
-            Value::Object(obj) if obj.get("__terser_type").and_then(Value::as_str) == Some("RegExp") => {
+            Value::Array(items) => Some(TopRetain::Names(
+                items
+                    .iter()
+                    .filter_map(|i| i.as_str().map(str::to_string))
+                    .collect(),
+            )),
+            Value::Object(obj)
+                if obj.get("__terser_type").and_then(Value::as_str) == Some("RegExp") =>
+            {
                 let source = obj.get("source").and_then(Value::as_str).unwrap_or("");
                 let flags = obj.get("flags").and_then(Value::as_str).unwrap_or("");
-                let mut pattern = String::new();
-                if flags.contains('i') {
-                    pattern.push_str("(?i)");
-                }
-                if flags.contains('m') {
-                    pattern.push_str("(?m)");
-                }
-                pattern.push_str(source);
-                Some(TopRetain::Pattern(regex::Regex::new(&pattern).ok()))
+                let flags = regress::Flags::new(flags.chars().map(|flag| flag as u32));
+                Some(TopRetain::Pattern(
+                    regress::Regex::with_flags(source, flags).ok(),
+                ))
             }
             Value::Object(_) => Some(TopRetain::Names(Vec::new())),
             _ => None,
@@ -530,7 +577,8 @@ impl TopRetain {
     pub(crate) fn retains(&self, name: &str) -> bool {
         match self {
             TopRetain::Names(names) => names.iter().any(|n| n == name),
-            TopRetain::Pattern(re) => re.as_ref().is_some_and(|re| re.is_match(name)),
+            TopRetain::Pattern(re) => re.as_ref().is_some_and(|re| re.find(name).is_some()),
+            TopRetain::Callback(callback) => callback(name),
         }
     }
 }
@@ -539,9 +587,19 @@ fn unsafe_methods_of(value: &Value) -> UnsafeMethods {
     match value {
         Value::Bool(true) => UnsafeMethods::All,
         Value::Bool(false) => UnsafeMethods::Off,
-        Value::Object(obj) if obj.get("__terser_type").and_then(Value::as_str) == Some("RegExp") => {
-            let source = obj.get("source").and_then(Value::as_str).unwrap_or("").to_string();
-            let flags = obj.get("flags").and_then(Value::as_str).unwrap_or("").to_string();
+        Value::Object(obj)
+            if obj.get("__terser_type").and_then(Value::as_str) == Some("RegExp") =>
+        {
+            let source = obj
+                .get("source")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let flags = obj
+                .get("flags")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             UnsafeMethods::Pattern { source, flags }
         }
         _ => UnsafeMethods::Off,
@@ -554,7 +612,11 @@ fn sequences_limit(value: &Value) -> i32 {
         Value::Bool(false) => 0,
         Value::Number(n) => {
             let n = n.as_i64().unwrap_or(0);
-            if n == 1 { 800 } else { n as i32 }
+            if n == 1 {
+                800
+            } else {
+                n as i32
+            }
         }
         _ => 0,
     }
@@ -591,7 +653,11 @@ fn bind_short_consts(defs: &[N], cx: &mut Cx) {
         return;
     };
     for def in defs {
-        let Data::VarDef { name, value: Some(value) } = &def.data else {
+        let Data::VarDef {
+            name,
+            value: Some(value),
+        } = &def.data
+        else {
             continue;
         };
         let Data::Symbol { name, .. } = &name.data else {
@@ -652,29 +718,59 @@ pub fn take_error() -> Option<(&'static str, &'static str)> {
 /// `None` for `compress` means terser's default, which turns compress on.
 /// `false` leaves the tree alone.
 pub fn compress(root: &N, minify_opts: &Value) -> N {
+    compress_with_callbacks(root, minify_opts, None, None)
+}
+
+/// Run compression with Rust predicates for function-valued `pure_funcs` and `top_retain`.
+pub fn compress_with_callbacks(
+    root: &N,
+    minify_opts: &Value,
+    pure_funcs_callback: Option<std::sync::Arc<dyn Fn(&N) -> bool + Send + Sync>>,
+    top_retain_callback: Option<std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+) -> N {
     if COMPRESS_DEPTH.with(|d| d.get()) == 0 {
         EVAL_ERROR.with(|e| e.set(None));
         drop_unused::clear_unused_flags();
     }
     COMPRESS_DEPTH.with(|d| d.set(d.get() + 1));
-    let out = compress_passes(root, minify_opts);
+    let out = compress_passes(root, minify_opts, pure_funcs_callback, top_retain_callback);
     COMPRESS_DEPTH.with(|d| d.set(d.get() - 1));
     out
 }
 
-fn compress_passes(root: &N, minify_opts: &Value) -> N {
-    let opts = match minify_opts.get("compress") {
+fn compress_passes(
+    root: &N,
+    minify_opts: &Value,
+    pure_funcs_callback: Option<std::sync::Arc<dyn Fn(&N) -> bool + Send + Sync>>,
+    top_retain_callback: Option<std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+) -> N {
+    let mut opts = match minify_opts.get("compress") {
         Some(Value::Bool(false)) => return Rc::clone(root),
         Some(value) => Opts::from_compress(value),
         None => Opts::defaults(),
     };
+    if let Some(callback) = top_retain_callback.filter(|_| {
+        minify_opts
+            .get("compress")
+            .and_then(|compress| compress.get("top_retain"))
+            .and_then(Value::as_object)
+            .and_then(|object| object.get("__terser_type"))
+            .and_then(Value::as_str)
+            == Some("Function")
+    }) {
+        opts.top_retain = Some(TopRetain::Callback(callback));
+    }
     // Options later versions add: `defaults(.., croak)` rejects them (the other unknown
     // keys are ignored here).
     if let Some(Value::Object(obj)) = minify_opts.get("compress") {
         for key in obj.keys() {
             match key.as_str() {
-                "builtins_pure" => throws("DefaultsError", "`builtins_pure` is not a supported option"),
-                "builtins_ecma" => throws("DefaultsError", "`builtins_ecma` is not a supported option"),
+                "builtins_pure" => {
+                    throws("DefaultsError", "`builtins_pure` is not a supported option")
+                }
+                "builtins_ecma" => {
+                    throws("DefaultsError", "`builtins_ecma` is not a supported option")
+                }
                 _ => {}
             }
         }
@@ -687,7 +783,10 @@ fn compress_passes(root: &N, minify_opts: &Value) -> N {
     let mangle = match minify_opts.get("mangle") {
         None => Some(false),
         Some(Value::Bool(false)) | Some(Value::Null) => None,
-        Some(Value::Object(m)) => Some(m.get("toplevel").is_some_and(|v| v.as_bool() == Some(true)) || m.get("module").is_some_and(|v| v.as_bool() == Some(true))),
+        Some(Value::Object(m)) => Some(
+            m.get("toplevel").is_some_and(|v| v.as_bool() == Some(true))
+                || m.get("module").is_some_and(|v| v.as_bool() == Some(true)),
+        ),
         Some(_) => Some(false),
     };
     let passes = opts.passes.max(1);
@@ -696,13 +795,36 @@ fn compress_passes(root: &N, minify_opts: &Value) -> N {
     unary::clear_undefined_flags();
     natives::set_raw_options(minify_opts);
     let saved_ie8 = syms::set_ie8(opts.ie8);
-    call::set_pure_options(call::PureOptions {
+    let pure_funcs = minify_opts
+        .get("compress")
+        .and_then(|c| c.get("pure_funcs"))
+        .map(call::PureFuncs::of)
+        .unwrap_or_default();
+    let pure_funcs = if let Some(callback) = pure_funcs_callback.filter(|_| {
+        minify_opts
+            .get("compress")
+            .and_then(|compress| compress.get("pure_funcs"))
+            .and_then(Value::as_object)
+            .and_then(|object| object.get("__terser_type"))
+            .and_then(Value::as_str)
+            == Some("Function")
+    }) {
+        call::PureFuncs::Callback(callback)
+    } else {
+        pure_funcs
+    };
+    let _pure_options = call::set_pure_options(call::PureOptions {
         side_effects: opts.side_effects,
-        pure_funcs: minify_opts.get("compress").and_then(|c| c.get("pure_funcs")).map(call::PureFuncs::of).unwrap_or_default(),
+        pure_funcs,
     });
-    let drop_console = minify_opts.get("compress").and_then(|c| c.get("drop_console")).and_then(call::DropConsole::of);
+    let drop_console = minify_opts
+        .get("compress")
+        .and_then(|c| c.get("drop_console"))
+        .and_then(call::DropConsole::of);
     // terser `toplevel.resolve_defines(this)`.
-    let global_defs = minify_opts.get("compress").and_then(|c| c.get("global_defs"));
+    let global_defs = minify_opts
+        .get("compress")
+        .and_then(|c| c.get("global_defs"));
     let mut tree = global_defs::resolve_defines(root, global_defs, opts.module);
     if expression {
         tree = process_expression(&tree, true);
@@ -760,7 +882,12 @@ fn compress_passes(root: &N, minify_opts: &Value) -> N {
 fn process_expression(n: &N, insert: bool) -> N {
     match &n.data {
         Data::Func { .. } | Data::Class { .. } => Rc::clone(n),
-        Data::Simple { body } if insert => eval::atom(n, Data::Return { value: Some(Rc::clone(body)) }),
+        Data::Simple { body } if insert => eval::atom(
+            n,
+            Data::Return {
+                value: Some(Rc::clone(body)),
+            },
+        ),
         Data::Return { value } if !insert => {
             let body = match value {
                 Some(v) => Rc::clone(v),
@@ -770,7 +897,9 @@ fn process_expression(n: &N, insert: bool) -> N {
         }
         // keep below: `process_expression` edits `if` / `with` / block bodies in place
         // (index.js 606-617).
-        Data::Toplevel { body } => rewrite_completion(n, body, insert, |body| Data::Toplevel { body }),
+        Data::Toplevel { body } => {
+            rewrite_completion(n, body, insert, |body| Data::Toplevel { body })
+        }
         Data::Block { body } => rewrite_completion(n, body, insert, |body| Data::Block { body }),
         Data::If { cond, body, alt } => {
             let body_m = process_expression(body, insert);
@@ -783,7 +912,14 @@ fn process_expression(n: &N, insert: bool) -> N {
             if Rc::ptr_eq(&body_m, body) && same_alt {
                 Rc::clone(n)
             } else {
-                eval::edit(n, Data::If { cond: Rc::clone(cond), body: body_m, alt: alt_m })
+                eval::edit(
+                    n,
+                    Data::If {
+                        cond: Rc::clone(cond),
+                        body: body_m,
+                        alt: alt_m,
+                    },
+                )
             }
         }
         Data::With { expr, body } => {
@@ -791,7 +927,13 @@ fn process_expression(n: &N, insert: bool) -> N {
             if Rc::ptr_eq(&body_m, body) {
                 Rc::clone(n)
             } else {
-                eval::edit(n, Data::With { expr: Rc::clone(expr), body: body_m })
+                eval::edit(
+                    n,
+                    Data::With {
+                        expr: Rc::clone(expr),
+                        body: body_m,
+                    },
+                )
             }
         }
         _ => Rc::clone(n),
@@ -822,7 +964,11 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdBi
     drop_unused::set_options(opts.keep_assign, opts.top_retain.clone());
     drop_unused::clear_param_flags();
     eval::set_options(opts.unsafe_opt, opts.unsafe_regexp, opts.typeofs);
-    drop_unused::set_keep(opts.keep_fargs, opts.keep_fnames.clone(), opts.keep_classnames.clone());
+    drop_unused::set_keep(
+        opts.keep_fargs,
+        opts.keep_fnames.clone(),
+        opts.keep_classnames.clone(),
+    );
     let mut cx = Cx {
         opts,
         frames: vec![HashMap::default()],
@@ -871,20 +1017,36 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdBi
         let mut set = ast::IdSet::default();
         for (nid, id) in table.node_def.borrow().iter() {
             let d = &table.defs[*id];
-            let unmangleable = (d.global && !mangle_toplevel) || d.undeclared || d.pinned || (d.exported && !d.export_mangle) || d.name == "arguments";
+            let unmangleable = (d.global && !mangle_toplevel)
+                || d.undeclared
+                || d.pinned
+                || (d.exported && !d.export_mangle)
+                || d.name == "arguments";
             if !unmangleable {
                 set.insert(*nid);
             }
         }
         eval::set_mangled_symbols(set);
-        eval::set_known_symbols(table.node_def.borrow().keys().copied().collect(), mangle_toplevel);
+        eval::set_known_symbols(
+            table.node_def.borrow().keys().copied().collect(),
+            mangle_toplevel,
+        );
     } else {
         eval::set_mangled_symbols(ast::IdSet::default());
         eval::set_known_symbols(ast::IdSet::default(), false);
     }
     if reduce_vars_on {
         ast::prof::time("compress.reduce_vars", || {
-            reduce_vars::analyze(&mut table, root, &reduce_vars::Env { unused, evaluate, toplevel_vars, toplevel_funcs })
+            reduce_vars::analyze(
+                &mut table,
+                root,
+                &reduce_vars::Env {
+                    unused,
+                    evaluate,
+                    toplevel_vars,
+                    toplevel_funcs,
+                },
+            )
         });
     }
     cx.syms = Some(table);
@@ -894,7 +1056,13 @@ fn compress_pass(root: &N, opts: Opts, mangle: Option<bool>, squeezed: ast::IdBi
     drop_unused::clear_caches();
     let out = if let Some(table) = &cx.syms {
         ast::prof::time("compress.drop_replaced", || {
-            syms::drop_replaced_toplevel(&out, table, unused, toplevel_vars, cx.opts.top_retain.as_ref())
+            syms::drop_replaced_toplevel(
+                &out,
+                table,
+                unused,
+                toplevel_vars,
+                cx.opts.top_retain.as_ref(),
+            )
         })
     } else {
         out
@@ -929,7 +1097,10 @@ fn check_ids(stage: &str, root: &N) {
         return;
     }
     let (id, a, b) = dups[0];
-    panic!("check_ids after {stage}: {} ids on two nodes, first {id:?} on {a} and {b}", dups.len());
+    panic!(
+        "check_ids after {stage}: {} ids on two nodes, first {id:?} on {a} and {b}",
+        dups.len()
+    );
 }
 
 struct Cx {
@@ -1019,19 +1190,30 @@ struct Cx {
 
 impl Cx {
     /// Cached `f(node)` for an ancestor scope node. `kind` separates the sets.
-    pub(crate) fn cached_names(&self, node: &N, kind: u8, f: impl FnOnce(&N) -> HashSet<String>) -> std::rc::Rc<HashSet<String>> {
+    pub(crate) fn cached_names(
+        &self,
+        node: &N,
+        kind: u8,
+        f: impl FnOnce(&N) -> HashSet<String>,
+    ) -> std::rc::Rc<HashSet<String>> {
         let key = (Rc::as_ptr(node) as usize, kind);
         if let Some((_, set)) = self.scope_cache.borrow().get(&key) {
             return std::rc::Rc::clone(set);
         }
         let set = std::rc::Rc::new(f(node));
-        self.scope_cache.borrow_mut().insert(key, (Rc::clone(node), std::rc::Rc::clone(&set)));
+        self.scope_cache
+            .borrow_mut()
+            .insert(key, (Rc::clone(node), std::rc::Rc::clone(&set)));
         set
     }
 
     /// The names of scope `id`'s definitions (`SymTable.scope_defs`), cached until
     /// `define_hoisted` adds one.
-    pub(crate) fn scope_all_names(&self, table: &syms::SymTable, id: usize) -> Option<std::rc::Rc<HashSet<String>>> {
+    pub(crate) fn scope_all_names(
+        &self,
+        table: &syms::SymTable,
+        id: usize,
+    ) -> Option<std::rc::Rc<HashSet<String>>> {
         let defs = table.scope_defs.get(&id)?;
         let mut cache = self.scope_all_names.borrow_mut();
         if let Some((len, names)) = cache.get(&id) {
@@ -1039,7 +1221,8 @@ impl Cx {
                 return Some(std::rc::Rc::clone(names));
             }
         }
-        let names: std::rc::Rc<HashSet<String>> = std::rc::Rc::new(defs.iter().map(|&d| table.defs[d].name.clone()).collect());
+        let names: std::rc::Rc<HashSet<String>> =
+            std::rc::Rc::new(defs.iter().map(|&d| table.defs[d].name.clone()).collect());
         cache.insert(id, (defs.len(), std::rc::Rc::clone(&names)));
         Some(names)
     }
@@ -1065,7 +1248,15 @@ impl Cx {
     pub(crate) fn lambda_uses_arguments(&self, func: &N) -> Option<bool> {
         let t = self.syms.as_ref()?;
         let s = t.scope_of(func)?;
-        Some(!matches!(func.data, Data::Func { kind: ast::FuncKind::Arrow, .. }) && t.scope_uses_arguments.get(s).copied().unwrap_or(false))
+        Some(
+            !matches!(
+                func.data,
+                Data::Func {
+                    kind: ast::FuncKind::Arrow,
+                    ..
+                }
+            ) && t.scope_uses_arguments.get(s).copied().unwrap_or(false),
+        )
     }
 
     /// `lambda.pinned()` (`uses_eval || uses_with`) from this pass's scope analysis.
@@ -1103,7 +1294,13 @@ impl Cx {
     fn enter(&mut self, n: &N) -> Enter {
         if !matches!(
             n.data,
-            Data::Func { .. } | Data::StaticBlock { .. } | Data::Block { .. } | Data::Catch { .. } | Data::Class { .. } | Data::Directive { .. } | Data::Toplevel { .. }
+            Data::Func { .. }
+                | Data::StaticBlock { .. }
+                | Data::Block { .. }
+                | Data::Catch { .. }
+                | Data::Class { .. }
+                | Data::Directive { .. }
+                | Data::Toplevel { .. }
         ) {
             return Enter::None;
         }
@@ -1155,7 +1352,10 @@ impl Cx {
                 self.locals.push(HashSet::default());
                 self.consts.push(HashMap::default());
                 if !already {
-                    self.frames.last_mut().unwrap().insert("use strict".into(), ptr);
+                    self.frames
+                        .last_mut()
+                        .unwrap()
+                        .insert("use strict".into(), ptr);
                 }
                 Enter::Scope
             }
@@ -1214,7 +1414,11 @@ impl Cx {
     /// head of the scope that is `self()` (its body is not walked yet when it is optimized).
     #[inline]
     fn in_asm(&self) -> bool {
-        self.asm_frame.is_some() || self.parents.last().is_some_and(|n| was_scope(&n.data) && scope_has_directive(n, "use asm"))
+        self.asm_frame.is_some()
+            || self
+                .parents
+                .last()
+                .is_some_and(|n| was_scope(&n.data) && scope_has_directive(n, "use asm"))
     }
 
     fn drop_directive(&self, value: &str, ptr: usize) -> bool {
@@ -1305,8 +1509,12 @@ impl Cx {
                 return false;
             }
             let inside = match &node.data {
-                Data::For { init, .. } => !init.as_ref().is_some_and(|init| init.id() == child.id()),
-                Data::ForIn { object, .. } | Data::ForOf { object, .. } => object.id() != child.id(),
+                Data::For { init, .. } => {
+                    !init.as_ref().is_some_and(|init| init.id() == child.id())
+                }
+                Data::ForIn { object, .. } | Data::ForOf { object, .. } => {
+                    object.id() != child.id()
+                }
                 Data::While { .. } | Data::Do { .. } => true,
                 _ => false,
             };
@@ -1319,18 +1527,28 @@ impl Cx {
     }
 
     fn parent_is_simple(&self) -> bool {
-        self.parents.iter().rev().nth(1).is_some_and(|p| matches!(p.data, Data::Simple { .. }))
+        self.parents
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|p| matches!(p.data, Data::Simple { .. }))
     }
 
     fn parent_is_class(&self) -> bool {
-        self.parents.iter().rev().nth(1).is_some_and(|p| matches!(p.data, Data::Class { .. }))
+        self.parents
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|p| matches!(p.data, Data::Class { .. }))
     }
 
     fn nearest_scope_is_class(&self) -> bool {
         for node in self.parents.iter().rev() {
             match &node.data {
                 Data::Class { .. } => return true,
-                Data::Func { .. } | Data::Toplevel { .. } | Data::StaticBlock { .. } => return false,
+                Data::Func { .. } | Data::Toplevel { .. } | Data::StaticBlock { .. } => {
+                    return false
+                }
                 _ => {}
             }
         }
@@ -1368,7 +1586,12 @@ impl Cx {
         let Some(parent) = self.parents.iter().rev().nth(1) else {
             return false;
         };
-        let Data::Call { expr, is_new: false, .. } = &parent.data else {
+        let Data::Call {
+            expr,
+            is_new: false,
+            ..
+        } = &parent.data
+        else {
             return false;
         };
         expr.id() == node.id() || self.parents.last().is_some_and(|top| expr.id() == top.id())
@@ -1394,7 +1617,9 @@ fn collect_binding(n: &N, names: &mut HashSet<String>) {
         Data::Symbol { name, .. } => {
             names.insert(name.clone());
         }
-        Data::DefaultAssign { left, .. } | Data::Assign { left, .. } => collect_binding(left, names),
+        Data::DefaultAssign { left, .. } | Data::Assign { left, .. } => {
+            collect_binding(left, names)
+        }
         Data::Destructuring { names: inner, .. } => {
             for n in inner {
                 collect_binding(n, names);
@@ -1415,25 +1640,39 @@ fn scan_hoisted(body: &[N], names: &mut HashSet<String>) {
 
 fn scan_hoisted_node(n: &N, names: &mut HashSet<String>) {
     match &n.data {
-        Data::Defs { kind: ast::DefKind::Var, defs, .. } => {
+        Data::Defs {
+            kind: ast::DefKind::Var,
+            defs,
+            ..
+        } => {
             for d in defs {
                 collect_binding(d, names);
             }
         }
-        Data::Func { kind: ast::FuncKind::Decl, name, .. } => {
+        Data::Func {
+            kind: ast::FuncKind::Decl,
+            name,
+            ..
+        } => {
             if let Some(name) = name {
                 collect_binding(name, names);
             }
         }
         Data::Func { .. } | Data::Class { .. } => {}
-        Data::Block { body } | Data::StaticBlock { body } | Data::Default { body } => scan_hoisted(body, names),
+        Data::Block { body } | Data::StaticBlock { body } | Data::Default { body } => {
+            scan_hoisted(body, names)
+        }
         Data::If { body, alt, .. } => {
             scan_hoisted_node(body, names);
             if let Some(alt) = alt {
                 scan_hoisted_node(alt, names);
             }
         }
-        Data::Labeled { body, .. } | Data::Do { body, .. } | Data::While { body, .. } | Data::With { body, .. } | Data::Finally { body } => {
+        Data::Labeled { body, .. }
+        | Data::Do { body, .. }
+        | Data::While { body, .. }
+        | Data::With { body, .. }
+        | Data::Finally { body } => {
             scan_hoisted_node(body, names);
         }
         Data::For { init, body, .. } => {
@@ -1448,7 +1687,11 @@ fn scan_hoisted_node(n: &N, names: &mut HashSet<String>) {
         }
         Data::Switch { body, .. } => scan_hoisted(body, names),
         Data::Case { body, .. } => scan_hoisted(body, names),
-        Data::Try { body, catch, finally } => {
+        Data::Try {
+            body,
+            catch,
+            finally,
+        } => {
             scan_hoisted_node(body, names);
             if let Some(c) = catch {
                 scan_hoisted_node(c, names);
@@ -1465,13 +1708,21 @@ fn scan_hoisted_node(n: &N, names: &mut HashSet<String>) {
 fn scan_lexical(body: &[N], names: &mut HashSet<String>) {
     for n in body {
         if let Data::Defs { kind, defs, .. } = &n.data {
-            if matches!(kind, ast::DefKind::Let | ast::DefKind::Const | ast::DefKind::Using) {
+            if matches!(
+                kind,
+                ast::DefKind::Let | ast::DefKind::Const | ast::DefKind::Using
+            ) {
                 for d in defs {
                     collect_binding(d, names);
                 }
             }
         }
-        if let Data::Class { stmt: true, name: Some(name), .. } = &n.data {
+        if let Data::Class {
+            stmt: true,
+            name: Some(name),
+            ..
+        } = &n.data
+        {
             collect_binding(name, names);
         }
     }
@@ -1503,12 +1754,22 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     let hoisted;
     let n = if was_scope(&n.data) && !cx.in_asm() && !scope_has_directive(n, "use asm") {
         let _x = ast::prof::excl("x.hoist");
-        hoisted = hoist::hoist(n, cx.opts.hoist_props, cx.opts.hoist_funs, cx.opts.hoist_vars, cx.opts.toplevel_vars, cx.opts.top_retain.as_ref(), cx.syms.as_ref());
+        hoisted = hoist::hoist(
+            n,
+            cx.opts.hoist_props,
+            cx.opts.hoist_funs,
+            cx.opts.hoist_vars,
+            cx.opts.toplevel_vars,
+            cx.opts.top_retain.as_ref(),
+            cx.syms.as_ref(),
+        );
         // terser `AST_Definitions.to_assignments`.
         let assigned = hoist::take_assigned();
         if let Some(table) = cx.syms.as_mut() {
             for (name, has_value) in &assigned {
-                let Some(id) = table.def_of(name) else { continue };
+                let Some(id) = table.def_of(name) else {
+                    continue;
+                };
                 let d = &mut table.defs[id];
                 if *has_value && cx.opts.reduce_vars {
                     d.fixed = None;
@@ -1553,7 +1814,10 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     let pre = cx.pre_tighten.borrow_mut().remove(&n.id());
     let pre_node;
     let n = if pre {
-        let saved = std::mem::replace(&mut cx.foreign_lambda, matches!(n.data, Data::Func { .. }).then(|| n.id()));
+        let saved = std::mem::replace(
+            &mut cx.foreign_lambda,
+            matches!(n.data, Data::Func { .. }).then(|| n.id()),
+        );
         pre_node = after_descend(Rc::clone(n), n, cx);
         cx.foreign_lambda = saved;
         set_parent(cx, &pre_node);
@@ -1595,8 +1859,16 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     // walk fold a switch-built `if` into `&&`.
     cx.keep_block = keep_block;
     // Trace: the node as terser's `optimize` receives it (tighten_body is part of it).
-    let traced_in = if trace::opt_on() { Some(trace::code(&twice)) } else { None };
-    let twice = if already || pre { twice } else { after_descend(twice, n, cx) };
+    let traced_in = if trace::opt_on() {
+        Some(trace::code(&twice))
+    } else {
+        None
+    };
+    let twice = if already || pre {
+        twice
+    } else {
+        after_descend(twice, n, cx)
+    };
     // `def_optimize`: debugger and directives are handled in `optimize`.
     // Every other node type goes through `eval::fold` (the OPT bodies landed so far).
     let skip = cx.is_optimized(&twice) || cx.is_optimized(n);
@@ -1622,12 +1894,26 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     };
     // terser `if_break_in_loop` `drop_it`: `self.body = ..transform(compressor)`, with the
     // loop as the body's parent. The port transforms the body once the loop is rebuilt.
-    if let Data::For { init, cond, step, body } = &out.data {
+    if let Data::For {
+        init,
+        cond,
+        step,
+        body,
+    } = &out.data
+    {
         if cx.transform_body.borrow_mut().remove(&body.id()) {
             let body_m = transform(body, cx);
             if !Rc::ptr_eq(&body_m, body) {
                 // keep: `self.body = ..`.
-                out = eval::edit(&out, Data::For { init: init.clone(), cond: cond.clone(), step: step.clone(), body: body_m });
+                out = eval::edit(
+                    &out,
+                    Data::For {
+                        init: init.clone(),
+                        cond: cond.clone(),
+                        step: step.clone(),
+                        body: body_m,
+                    },
+                );
             }
         }
     }
@@ -1661,7 +1947,12 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     if let Some(traced_in) = traced_in {
         let traced_out = trace::code(&out);
         if traced_out != traced_in {
-            trace::trace!("opt", t = trace::type_name(n), code = traced_in, out = traced_out);
+            trace::trace!(
+                "opt",
+                t = trace::type_name(n),
+                code = traced_in,
+                out = traced_out
+            );
         }
     }
     // terser `opt === node` (index.js 506): the optimizer edited the node in place (a
@@ -1674,15 +1965,28 @@ fn transform(n: &N, cx: &mut Cx) -> N {
         // optimizer replaced (`OPTIMIZED` only). Without `unused` it returns at once,
         // and the descend still runs.
         let dropped = if cx.opts.unused {
-            let traced = if trace::on() { Some(trace::code(&out)) } else { None };
+            let traced = if trace::on() {
+                Some(trace::code(&out))
+            } else {
+                None
+            };
             let dropped = {
                 let _x = ast::prof::excl("x.drop_unused_cx");
                 drop_unused::drop_unused_cx(&out, cx.opts.toplevel_vars, cx.opts.toplevel_funcs, cx)
             };
             if let Some(code) = traced {
                 let after = trace::code(&dropped);
-                let after = if after == code { "=".to_string() } else { after };
-                trace::trace!("drop_unused", t = trace::type_name(&out), code = code, out = after);
+                let after = if after == code {
+                    "=".to_string()
+                } else {
+                    after
+                };
+                trace::trace!(
+                    "drop_unused",
+                    t = trace::type_name(&out),
+                    code = code,
+                    out = after
+                );
             }
             follow_rebuilt(cx, &out, &dropped);
             dropped
@@ -1696,8 +2000,21 @@ fn transform(n: &N, cx: &mut Cx) -> N {
     // terser `before`: a class is an `AST_Scope`, so its `drop_unused` runs
     // after its optimize and drops an unread class-expression name then, not
     // at the enclosing scope's `drop_unused`.
-    if matches!(out.data, Data::Class { stmt: false, name: Some(_), .. }) && cx.opts.unused && !cx.in_asm() {
-        if let Some(dropped) = cx.syms.as_ref().and_then(|t| drop_unused::drop_class_name(&out, t)) {
+    if matches!(
+        out.data,
+        Data::Class {
+            stmt: false,
+            name: Some(_),
+            ..
+        }
+    ) && cx.opts.unused
+        && !cx.in_asm()
+    {
+        if let Some(dropped) = cx
+            .syms
+            .as_ref()
+            .and_then(|t| drop_unused::drop_class_name(&out, t))
+        {
             out = dropped;
         }
     }
@@ -1733,7 +2050,10 @@ fn transform(n: &N, cx: &mut Cx) -> N {
 /// kind. A call takes its edited arguments and a function its added parameters there, a
 /// statement list takes pending `var`s, and without a symbol table a `const` binds by name.
 fn settled(n: &N, cx: &Cx) -> bool {
-    if matches!(n.data, Data::Call { .. } | Data::Func { .. }) || cx.syms.is_none() || !cx.pending_vars.borrow().is_empty() {
+    if matches!(n.data, Data::Call { .. } | Data::Func { .. })
+        || cx.syms.is_none()
+        || !cx.pending_vars.borrow().is_empty()
+    {
         return false;
     }
     let squeezed = cx.squeezed.borrow();
@@ -1753,7 +2073,10 @@ fn follow_rebuilt(cx: &mut Cx, old: &N, new: &N) {
         return;
     }
     retarget(cx, old, new);
-    let olds: ast::IdMap<&N> = child_refs(&old.data).into_iter().map(|c| (c.id(), c)).collect();
+    let olds: ast::IdMap<&N> = child_refs(&old.data)
+        .into_iter()
+        .map(|c| (c.id(), c))
+        .collect();
     for c in child_refs(&new.data) {
         if let Some(o) = olds.get(&c.id()) {
             follow_rebuilt(cx, o, c);
@@ -1806,94 +2129,208 @@ fn set_parent(cx: &mut Cx, n: &N) {
 
 #[inline]
 fn was_scope(data: &Data) -> bool {
-    matches!(data, Data::Toplevel { .. } | Data::Func { .. } | Data::StaticBlock { .. })
+    matches!(
+        data,
+        Data::Toplevel { .. } | Data::Func { .. } | Data::StaticBlock { .. }
+    )
 }
 
 fn child_refs(data: &Data) -> Vec<&N> {
     let mut out = Vec::new();
     match data {
-        Data::Toplevel { body } | Data::Block { body } | Data::StaticBlock { body } | Data::Default { body } => {
+        Data::Toplevel { body }
+        | Data::Block { body }
+        | Data::StaticBlock { body }
+        | Data::Default { body } => {
             out.extend(body.iter());
         }
-        Data::Simple { body } | Data::Throw { value: body } | Data::Spread { expr: body } | Data::Chain { expr: body } | Data::Await { expr: body } | Data::Unary { expr: body, .. } | Data::Dot { expr: body, .. } | Data::Finally { body } => {
+        Data::Simple { body }
+        | Data::Throw { value: body }
+        | Data::Spread { expr: body }
+        | Data::Chain { expr: body }
+        | Data::Await { expr: body }
+        | Data::Unary { expr: body, .. }
+        | Data::Dot { expr: body, .. }
+        | Data::Finally { body } => {
             out.push(body);
         }
         Data::Return { value } | Data::Yield { expr: value, .. } => {
-            if let Some(v) = value { out.push(v); }
+            if let Some(v) = value {
+                out.push(v);
+            }
         }
-        Data::Labeled { label, body } => { out.push(label); out.push(body); }
-        Data::Do { body, cond } | Data::While { cond: body, body: cond } => { out.push(body); out.push(cond); }
-        Data::For { init, cond, step, body } => {
-            if let Some(v) = init { out.push(v); }
-            if let Some(v) = cond { out.push(v); }
-            if let Some(v) = step { out.push(v); }
+        Data::Labeled { label, body } => {
+            out.push(label);
             out.push(body);
         }
-        Data::ForIn { init, object, body } | Data::ForOf { init, object, body, .. } => {
-            out.push(init); out.push(object); out.push(body);
+        Data::Do { body, cond }
+        | Data::While {
+            cond: body,
+            body: cond,
+        } => {
+            out.push(body);
+            out.push(cond);
         }
-        Data::With { expr, body } => { out.push(expr); out.push(body); }
+        Data::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
+            if let Some(v) = init {
+                out.push(v);
+            }
+            if let Some(v) = cond {
+                out.push(v);
+            }
+            if let Some(v) = step {
+                out.push(v);
+            }
+            out.push(body);
+        }
+        Data::ForIn { init, object, body }
+        | Data::ForOf {
+            init, object, body, ..
+        } => {
+            out.push(init);
+            out.push(object);
+            out.push(body);
+        }
+        Data::With { expr, body } => {
+            out.push(expr);
+            out.push(body);
+        }
         Data::If { cond, body, alt } => {
-            out.push(cond); out.push(body);
-            if let Some(a) = alt { out.push(a); }
-        }
-        Data::Switch { expr, body } => { out.push(expr); out.extend(body.iter()); }
-        Data::Case { expr, body } => { out.push(expr); out.extend(body.iter()); }
-        Data::Try { body, catch, finally } => {
+            out.push(cond);
             out.push(body);
-            if let Some(v) = catch { out.push(v); }
-            if let Some(v) = finally { out.push(v); }
+            if let Some(a) = alt {
+                out.push(a);
+            }
+        }
+        Data::Switch { expr, body } => {
+            out.push(expr);
+            out.extend(body.iter());
+        }
+        Data::Case { expr, body } => {
+            out.push(expr);
+            out.extend(body.iter());
+        }
+        Data::Try {
+            body,
+            catch,
+            finally,
+        } => {
+            out.push(body);
+            if let Some(v) = catch {
+                out.push(v);
+            }
+            if let Some(v) = finally {
+                out.push(v);
+            }
         }
         Data::Catch { arg, body } => {
-            if let Some(a) = arg { out.push(a); }
+            if let Some(a) = arg {
+                out.push(a);
+            }
             out.push(body);
         }
         Data::Defs { defs, .. } => out.extend(defs.iter()),
         Data::VarDef { name, value } => {
             out.push(name);
-            if let Some(v) = value { out.push(v); }
+            if let Some(v) = value {
+                out.push(v);
+            }
         }
-        Data::Func { name, args, body, .. } => {
-            if let Some(n) = name { out.push(n); }
+        Data::Func {
+            name, args, body, ..
+        } => {
+            if let Some(n) = name {
+                out.push(n);
+            }
             out.extend(args.iter());
             out.extend(body.iter());
         }
-        Data::Class { name, extends, props, .. } => {
-            if let Some(n) = name { out.push(n); }
-            if let Some(e) = extends { out.push(e); }
+        Data::Class {
+            name,
+            extends,
+            props,
+            ..
+        } => {
+            if let Some(n) = name {
+                out.push(n);
+            }
+            if let Some(e) = extends {
+                out.push(e);
+            }
             out.extend(props.iter());
         }
         Data::Break { label } | Data::Continue { label } => {
-            if let Some(l) = label { out.push(l); }
+            if let Some(l) = label {
+                out.push(l);
+            }
         }
         Data::Array { elements } | Data::Seq { exprs: elements } => {
             out.extend(elements.iter());
         }
         Data::Object { props } => out.extend(props.iter()),
         Data::Prop { key, value, .. } => {
-            if let ast::Key::Computed(e) = key { out.push(e); }
+            if let ast::Key::Computed(e) = key {
+                out.push(e);
+            }
             out.push(value);
         }
         Data::Field { key, value, .. } => {
-            if let ast::Key::Computed(e) = key { out.push(e); }
-            if let Some(v) = value { out.push(v); }
-        }
-        Data::Destructuring { names, .. } => out.extend(names.iter()),
-        Data::Sub { expr, prop, .. } => { out.push(expr); out.push(prop); }
-        Data::Call { expr, args, .. } => { out.push(expr); out.extend(args.iter()); }
-        Data::Binary { left, right, .. } | Data::Assign { left, right, .. } | Data::DefaultAssign { left, right } | Data::PrivateIn { key: left, value: right } => {
-            out.push(left); out.push(right);
-        }
-        Data::Cond { cond, cons, alt } => { out.push(cond); out.push(cons); out.push(alt); }
-        Data::Template { segments } => {
-            for seg in segments {
-                if let ast::Seg::Expr(e) = seg { out.push(e); }
+            if let ast::Key::Computed(e) = key {
+                out.push(e);
+            }
+            if let Some(v) = value {
+                out.push(v);
             }
         }
-        Data::TaggedTemplate { tag, template } => { out.push(tag); out.push(template); }
-        Data::Export { value, definition, .. } => {
-            if let Some(v) = value { out.push(v); }
-            if let Some(d) = definition { out.push(d); }
+        Data::Destructuring { names, .. } => out.extend(names.iter()),
+        Data::Sub { expr, prop, .. } => {
+            out.push(expr);
+            out.push(prop);
+        }
+        Data::Call { expr, args, .. } => {
+            out.push(expr);
+            out.extend(args.iter());
+        }
+        Data::Binary { left, right, .. }
+        | Data::Assign { left, right, .. }
+        | Data::DefaultAssign { left, right }
+        | Data::PrivateIn {
+            key: left,
+            value: right,
+        } => {
+            out.push(left);
+            out.push(right);
+        }
+        Data::Cond { cond, cons, alt } => {
+            out.push(cond);
+            out.push(cons);
+            out.push(alt);
+        }
+        Data::Template { segments } => {
+            for seg in segments {
+                if let ast::Seg::Expr(e) = seg {
+                    out.push(e);
+                }
+            }
+        }
+        Data::TaggedTemplate { tag, template } => {
+            out.push(tag);
+            out.push(template);
+        }
+        Data::Export {
+            value, definition, ..
+        } => {
+            if let Some(v) = value {
+                out.push(v);
+            }
+            if let Some(d) = definition {
+                out.push(d);
+            }
         }
         _ => {}
     }
@@ -1927,11 +2364,30 @@ fn optimize(n: &N, ptr: usize, cx: &Cx) -> Option<N> {
     }
     match &n.data {
         Data::Debugger if cx.opts.drop_debugger => Some(empty(n)),
-        Data::Directive { value, .. } if cx.opts.directives && cx.drop_directive(value, ptr) => Some(empty(n)),
+        Data::Directive { value, .. } if cx.opts.directives && cx.drop_directive(value, ptr) => {
+            Some(empty(n))
+        }
         // terser `def_optimize(AST_Class)`: empty static blocks are removed.
-        Data::Class { stmt, name, extends, props } if props.iter().any(|p| matches!(&p.data, Data::StaticBlock { body } if body.is_empty())) => {
-            let props = props.iter().filter(|p| !matches!(&p.data, Data::StaticBlock { body } if body.is_empty())).cloned().collect();
-            Some(n.rebuild(Data::Class { stmt: *stmt, name: name.clone(), extends: extends.clone(), props }))
+        Data::Class {
+            stmt,
+            name,
+            extends,
+            props,
+        } if props
+            .iter()
+            .any(|p| matches!(&p.data, Data::StaticBlock { body } if body.is_empty())) =>
+        {
+            let props = props
+                .iter()
+                .filter(|p| !matches!(&p.data, Data::StaticBlock { body } if body.is_empty()))
+                .cloned()
+                .collect();
+            Some(n.rebuild(Data::Class {
+                stmt: *stmt,
+                name: name.clone(),
+                extends: extends.clone(),
+                props,
+            }))
         }
         _ => None,
     }
@@ -2117,7 +2573,14 @@ fn after_descend(n: N, orig: &N, cx: &mut Cx) -> N {
             let from_if = || {
                 cx.lookup("use strict").is_none()
                     && matches!(cx.parent().map(|p| &p.data), Some(Data::If { .. }))
-                    && !matches!(next[0].data, Data::Class { .. } | Data::Defs { kind: ast::DefKind::Let | ast::DefKind::Const | ast::DefKind::Using, .. })
+                    && !matches!(
+                        next[0].data,
+                        Data::Class { .. }
+                            | Data::Defs {
+                                kind: ast::DefKind::Let | ast::DefKind::Const | ast::DefKind::Using,
+                                ..
+                            }
+                    )
             };
             if !cx.keep_block && next.len() == 1 && (from_if() || can_evict(&next[0])) {
                 return Rc::clone(&next[0]);
@@ -2128,11 +2591,22 @@ fn after_descend(n: N, orig: &N, cx: &mut Cx) -> N {
                 finish(&n, Data::Block { body: next }, true)
             }
         }
-        Data::Func { kind, name, args, body, async_, generator } => {
+        Data::Func {
+            kind,
+            name,
+            args,
+            body,
+            async_,
+            generator,
+        } => {
             // The parent stack holds the node as it was before the descends; the collapse of
             // an IIFE's arguments reads the parameters the descends left (`a = void 0` is
             // `a` by now), as terser's in-place edits give it.
-            let top_before = cx.parents.last().filter(|t| t.id() == n.id() && !Rc::ptr_eq(t, &n)).cloned();
+            let top_before = cx
+                .parents
+                .last()
+                .filter(|t| t.id() == n.id() && !Rc::ptr_eq(t, &n))
+                .cloned();
             if top_before.is_some() {
                 *cx.parents.last_mut().unwrap() = Rc::clone(&n);
             }
@@ -2170,7 +2644,14 @@ fn after_descend(n: N, orig: &N, cx: &mut Cx) -> N {
             if same_stmts(body, &next) {
                 n
             } else {
-                finish(&n, Data::Case { expr: Rc::clone(expr), body: next }, true)
+                finish(
+                    &n,
+                    Data::Case {
+                        expr: Rc::clone(expr),
+                        body: next,
+                    },
+                    true,
+                )
             }
         }
         Data::Default { body } => {
@@ -2189,8 +2670,14 @@ pub(crate) fn can_evict(n: &N) -> bool {
     !matches!(
         n.data,
         Data::Class { stmt: true, .. }
-            | Data::Func { kind: ast::FuncKind::Decl, .. }
-            | Data::Defs { kind: ast::DefKind::Let | ast::DefKind::Const | ast::DefKind::Using, .. }
+            | Data::Func {
+                kind: ast::FuncKind::Decl,
+                ..
+            }
+            | Data::Defs {
+                kind: ast::DefKind::Let | ast::DefKind::Const | ast::DefKind::Using,
+                ..
+            }
             | Data::Import { .. }
             | Data::Export { .. }
     )
@@ -2198,67 +2685,104 @@ pub(crate) fn can_evict(n: &N) -> bool {
 
 fn map_children(n: &N, cx: &mut Cx) -> N {
     match &n.data {
-        Data::Toplevel { body } => {
-            match map_list_opt(body, cx) {
-                Some(body) => n.rebuild(Data::Toplevel { body }),
-                None => Rc::clone(n),
-            }
-        }
+        Data::Toplevel { body } => match map_list_opt(body, cx) {
+            Some(body) => n.rebuild(Data::Toplevel { body }),
+            None => Rc::clone(n),
+        },
         Data::Simple { body } => {
             let m = transform(body, cx);
             let c = !Rc::ptr_eq(&m, body);
             finish_with(n, c, || Data::Simple { body: m })
         }
-        Data::StaticBlock { body } => {
-            match map_list_opt(body, cx) {
-                Some(body) => n.rebuild(Data::StaticBlock { body }),
-                None => Rc::clone(n),
-            }
-        }
-        Data::Block { body } => {
-            match map_list_opt(body, cx) {
-                Some(body) => n.rebuild(Data::Block { body }),
-                None => Rc::clone(n),
-            }
-        }
+        Data::StaticBlock { body } => match map_list_opt(body, cx) {
+            Some(body) => n.rebuild(Data::StaticBlock { body }),
+            None => Rc::clone(n),
+        },
+        Data::Block { body } => match map_list_opt(body, cx) {
+            Some(body) => n.rebuild(Data::Block { body }),
+            None => Rc::clone(n),
+        },
         Data::Labeled { label, body } => {
             let label_m = transform(label, cx);
-            expose(cx, n, !Rc::ptr_eq(&label_m, label), || Data::Labeled { label: Rc::clone(&label_m), body: Rc::clone(body) });
+            expose(cx, n, !Rc::ptr_eq(&label_m, label), || Data::Labeled {
+                label: Rc::clone(&label_m),
+                body: Rc::clone(body),
+            });
             let body_m = transform(body, cx);
             let c = !Rc::ptr_eq(&label_m, label) || !Rc::ptr_eq(&body_m, body);
-            finish_with(n, c, || Data::Labeled { label: label_m, body: body_m })
+            finish_with(n, c, || Data::Labeled {
+                label: label_m,
+                body: body_m,
+            })
         }
         Data::Do { body, cond } => {
             let body_m = transform(body, cx);
-            expose(cx, n, !Rc::ptr_eq(&body_m, body), || Data::Do { body: Rc::clone(&body_m), cond: Rc::clone(cond) });
+            expose(cx, n, !Rc::ptr_eq(&body_m, body), || Data::Do {
+                body: Rc::clone(&body_m),
+                cond: Rc::clone(cond),
+            });
             let cond_m = transform_bool(cond, cx);
             let c = !Rc::ptr_eq(&body_m, body) || !Rc::ptr_eq(&cond_m, cond);
-            finish_with(n, c, || Data::Do { body: body_m, cond: cond_m })
+            finish_with(n, c, || Data::Do {
+                body: body_m,
+                cond: cond_m,
+            })
         }
         Data::While { cond, body } => {
             let cond_m = transform_bool(cond, cx);
-            expose(cx, n, !Rc::ptr_eq(&cond_m, cond), || Data::While { cond: Rc::clone(&cond_m), body: Rc::clone(body) });
+            expose(cx, n, !Rc::ptr_eq(&cond_m, cond), || Data::While {
+                cond: Rc::clone(&cond_m),
+                body: Rc::clone(body),
+            });
             let body_m = transform(body, cx);
             let c = !Rc::ptr_eq(&cond_m, cond) || !Rc::ptr_eq(&body_m, body);
-            finish_with(n, c, || Data::While { cond: cond_m, body: body_m })
+            finish_with(n, c, || Data::While {
+                cond: cond_m,
+                body: body_m,
+            })
         }
-        Data::For { init, cond, step, body } => {
+        Data::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
             let prev = cx.in_for_init;
             cx.in_for_init = true;
             let (init, c1) = map_opt(init, cx);
             cx.in_for_init = prev;
-            expose(cx, n, c1, || Data::For { init: init.clone(), cond: cond.clone(), step: step.clone(), body: Rc::clone(body) });
+            expose(cx, n, c1, || Data::For {
+                init: init.clone(),
+                cond: cond.clone(),
+                step: step.clone(),
+                body: Rc::clone(body),
+            });
             let pushed = push_loop_bindings(init.as_ref(), cx);
             let (cond, c2) = map_opt_bool(cond, cx);
-            expose(cx, n, c1 || c2, || Data::For { init: init.clone(), cond: cond.clone(), step: step.clone(), body: Rc::clone(body) });
+            expose(cx, n, c1 || c2, || Data::For {
+                init: init.clone(),
+                cond: cond.clone(),
+                step: step.clone(),
+                body: Rc::clone(body),
+            });
             let (step, c3) = map_opt(step, cx);
-            expose(cx, n, c1 || c2 || c3, || Data::For { init: init.clone(), cond: cond.clone(), step: step.clone(), body: Rc::clone(body) });
+            expose(cx, n, c1 || c2 || c3, || Data::For {
+                init: init.clone(),
+                cond: cond.clone(),
+                step: step.clone(),
+                body: Rc::clone(body),
+            });
             let body_m = transform(body, cx);
             if pushed {
                 pop_loop_bindings(cx);
             }
             let c = c1 || c2 || c3 || !Rc::ptr_eq(&body_m, body);
-            finish_with(n, c, || Data::For { init, cond, step, body: body_m })
+            finish_with(n, c, || Data::For {
+                init,
+                cond,
+                step,
+                body: body_m,
+            })
         }
         Data::ForIn { init, object, body } => {
             let prev = cx.in_for_init;
@@ -2268,19 +2792,38 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             cx.in_lhs = false;
             cx.in_for_init = prev;
             let c1 = !Rc::ptr_eq(&init_m, init);
-            expose(cx, n, c1, || Data::ForIn { init: Rc::clone(&init_m), object: Rc::clone(object), body: Rc::clone(body) });
+            expose(cx, n, c1, || Data::ForIn {
+                init: Rc::clone(&init_m),
+                object: Rc::clone(object),
+                body: Rc::clone(body),
+            });
             let object_m = transform(object, cx);
             let c2 = c1 || !Rc::ptr_eq(&object_m, object);
-            expose(cx, n, c2, || Data::ForIn { init: Rc::clone(&init_m), object: Rc::clone(&object_m), body: Rc::clone(body) });
+            expose(cx, n, c2, || Data::ForIn {
+                init: Rc::clone(&init_m),
+                object: Rc::clone(&object_m),
+                body: Rc::clone(body),
+            });
             let pushed = push_loop_bindings(Some(&init_m), cx);
             let body_m = transform(body, cx);
             if pushed {
                 pop_loop_bindings(cx);
             }
-            let c = !Rc::ptr_eq(&init_m, init) || !Rc::ptr_eq(&object_m, object) || !Rc::ptr_eq(&body_m, body);
-            finish_with(n, c, || Data::ForIn { init: init_m, object: object_m, body: body_m })
+            let c = !Rc::ptr_eq(&init_m, init)
+                || !Rc::ptr_eq(&object_m, object)
+                || !Rc::ptr_eq(&body_m, body);
+            finish_with(n, c, || Data::ForIn {
+                init: init_m,
+                object: object_m,
+                body: body_m,
+            })
         }
-        Data::ForOf { init, object, body, await_ } => {
+        Data::ForOf {
+            init,
+            object,
+            body,
+            await_,
+        } => {
             let prev = cx.in_for_init;
             cx.in_for_init = true;
             cx.in_lhs = true;
@@ -2288,71 +2831,129 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             cx.in_lhs = false;
             cx.in_for_init = prev;
             let c1 = !Rc::ptr_eq(&init_m, init);
-            expose(cx, n, c1, || Data::ForOf { init: Rc::clone(&init_m), object: Rc::clone(object), body: Rc::clone(body), await_: *await_ });
+            expose(cx, n, c1, || Data::ForOf {
+                init: Rc::clone(&init_m),
+                object: Rc::clone(object),
+                body: Rc::clone(body),
+                await_: *await_,
+            });
             let object_m = transform(object, cx);
             let c2 = c1 || !Rc::ptr_eq(&object_m, object);
-            expose(cx, n, c2, || Data::ForOf { init: Rc::clone(&init_m), object: Rc::clone(&object_m), body: Rc::clone(body), await_: *await_ });
+            expose(cx, n, c2, || Data::ForOf {
+                init: Rc::clone(&init_m),
+                object: Rc::clone(&object_m),
+                body: Rc::clone(body),
+                await_: *await_,
+            });
             let pushed = push_loop_bindings(Some(&init_m), cx);
             let body_m = transform(body, cx);
             if pushed {
                 pop_loop_bindings(cx);
             }
-            let c = !Rc::ptr_eq(&init_m, init) || !Rc::ptr_eq(&object_m, object) || !Rc::ptr_eq(&body_m, body);
-            finish_with(n, c, || Data::ForOf { init: init_m, object: object_m, body: body_m, await_: *await_ })
+            let c = !Rc::ptr_eq(&init_m, init)
+                || !Rc::ptr_eq(&object_m, object)
+                || !Rc::ptr_eq(&body_m, body);
+            finish_with(n, c, || Data::ForOf {
+                init: init_m,
+                object: object_m,
+                body: body_m,
+                await_: *await_,
+            })
         }
         Data::With { expr, body } => {
             let expr_m = transform(expr, cx);
-            expose(cx, n, !Rc::ptr_eq(&expr_m, expr), || Data::With { expr: Rc::clone(&expr_m), body: Rc::clone(body) });
+            expose(cx, n, !Rc::ptr_eq(&expr_m, expr), || Data::With {
+                expr: Rc::clone(&expr_m),
+                body: Rc::clone(body),
+            });
             let prev = cx.in_with;
             cx.in_with = true;
             let body_m = transform(body, cx);
             cx.in_with = prev;
             let c = !Rc::ptr_eq(&expr_m, expr) || !Rc::ptr_eq(&body_m, body);
-            finish_with(n, c, || Data::With { expr: expr_m, body: body_m })
+            finish_with(n, c, || Data::With {
+                expr: expr_m,
+                body: body_m,
+            })
         }
         Data::If { cond, body, alt } => {
             let cond_m = transform_bool(cond, cx);
             let c1 = !Rc::ptr_eq(&cond_m, cond);
-            expose(cx, n, c1, || Data::If { cond: Rc::clone(&cond_m), body: Rc::clone(body), alt: alt.clone() });
+            expose(cx, n, c1, || Data::If {
+                cond: Rc::clone(&cond_m),
+                body: Rc::clone(body),
+                alt: alt.clone(),
+            });
             let body_m = transform(body, cx);
-            expose(cx, n, c1 || !Rc::ptr_eq(&body_m, body), || Data::If { cond: Rc::clone(&cond_m), body: Rc::clone(&body_m), alt: alt.clone() });
+            expose(cx, n, c1 || !Rc::ptr_eq(&body_m, body), || Data::If {
+                cond: Rc::clone(&cond_m),
+                body: Rc::clone(&body_m),
+                alt: alt.clone(),
+            });
             let (alt, c3) = map_opt(alt, cx);
             let c = !Rc::ptr_eq(&cond_m, cond) || !Rc::ptr_eq(&body_m, body) || c3;
-            finish_with(n, c, || Data::If { cond: cond_m, body: body_m, alt })
+            finish_with(n, c, || Data::If {
+                cond: cond_m,
+                body: body_m,
+                alt,
+            })
         }
         Data::Switch { expr, body } => {
             let expr_m = transform(expr, cx);
             let c1 = !Rc::ptr_eq(&expr_m, expr);
-            expose(cx, n, c1, || Data::Switch { expr: Rc::clone(&expr_m), body: body.clone() });
+            expose(cx, n, c1, || Data::Switch {
+                expr: Rc::clone(&expr_m),
+                body: body.clone(),
+            });
             let (body, c2) = map_list(body, cx);
             finish_with(n, c1 || c2, || Data::Switch { expr: expr_m, body })
         }
         Data::Case { expr, body } => {
             let expr_m = transform(expr, cx);
             let c1 = !Rc::ptr_eq(&expr_m, expr);
-            expose(cx, n, c1, || Data::Case { expr: Rc::clone(&expr_m), body: body.clone() });
+            expose(cx, n, c1, || Data::Case {
+                expr: Rc::clone(&expr_m),
+                body: body.clone(),
+            });
             let (body, c2) = map_list(body, cx);
             finish_with(n, c1 || c2, || Data::Case { expr: expr_m, body })
         }
-        Data::Default { body } => {
-            match map_list_opt(body, cx) {
-                Some(body) => n.rebuild(Data::Default { body }),
-                None => Rc::clone(n),
-            }
-        }
-        Data::Try { body, catch, finally } => {
+        Data::Default { body } => match map_list_opt(body, cx) {
+            Some(body) => n.rebuild(Data::Default { body }),
+            None => Rc::clone(n),
+        },
+        Data::Try {
+            body,
+            catch,
+            finally,
+        } => {
             let body_m = transform_block(body, cx);
             let c1 = !Rc::ptr_eq(&body_m, body);
-            expose(cx, n, c1, || Data::Try { body: Rc::clone(&body_m), catch: catch.clone(), finally: finally.clone() });
+            expose(cx, n, c1, || Data::Try {
+                body: Rc::clone(&body_m),
+                catch: catch.clone(),
+                finally: finally.clone(),
+            });
             let (catch, c2) = map_opt(catch, cx);
-            expose(cx, n, c1 || c2, || Data::Try { body: Rc::clone(&body_m), catch: catch.clone(), finally: finally.clone() });
+            expose(cx, n, c1 || c2, || Data::Try {
+                body: Rc::clone(&body_m),
+                catch: catch.clone(),
+                finally: finally.clone(),
+            });
             let (finally, c3) = map_opt(finally, cx);
             let c = !Rc::ptr_eq(&body_m, body) || c2 || c3;
-            finish_with(n, c, || Data::Try { body: body_m, catch, finally })
+            finish_with(n, c, || Data::Try {
+                body: body_m,
+                catch,
+                finally,
+            })
         }
         Data::Catch { arg, body } => {
             let (arg, c1) = map_opt(arg, cx);
-            expose(cx, n, c1, || Data::Catch { arg: arg.clone(), body: Rc::clone(body) });
+            expose(cx, n, c1, || Data::Catch {
+                arg: arg.clone(),
+                body: Rc::clone(body),
+            });
             let body_m = transform_block(body, cx);
             let c2 = !Rc::ptr_eq(&body_m, body);
             finish_with(n, c1 || c2, || Data::Catch { arg, body: body_m })
@@ -2364,21 +2965,49 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
         }
         Data::Defs { kind, defs, await_ } => {
             let (defs, c) = map_list(defs, cx);
-            if cx.opts.reduce_vars && *kind == ast::DefKind::Const && !cx.in_for_init && cx.syms.is_none() {
+            if cx.opts.reduce_vars
+                && *kind == ast::DefKind::Const
+                && !cx.in_for_init
+                && cx.syms.is_none()
+            {
                 bind_short_consts(&defs, cx);
             }
-            finish_with(n, c, || Data::Defs { kind: *kind, defs, await_: *await_ })
+            finish_with(n, c, || Data::Defs {
+                kind: *kind,
+                defs,
+                await_: *await_,
+            })
         }
         Data::VarDef { name, value } => {
             let name_m = transform(name, cx);
             let c1 = !Rc::ptr_eq(&name_m, name);
-            expose(cx, n, c1, || Data::VarDef { name: Rc::clone(&name_m), value: value.clone() });
+            expose(cx, n, c1, || Data::VarDef {
+                name: Rc::clone(&name_m),
+                value: value.clone(),
+            });
             let (value, c2) = map_opt(value, cx);
-            finish_with(n, c1 || c2, || Data::VarDef { name: name_m, value })
+            finish_with(n, c1 || c2, || Data::VarDef {
+                name: name_m,
+                value,
+            })
         }
-        Data::Func { kind, name, args, body, async_, generator } => {
+        Data::Func {
+            kind,
+            name,
+            args,
+            body,
+            async_,
+            generator,
+        } => {
             let (name, c1) = map_opt(name, cx);
-            let func = |name: &Option<N>, args: &[N]| Data::Func { kind: *kind, name: name.clone(), args: args.to_vec(), body: body.clone(), async_: *async_, generator: *generator };
+            let func = |name: &Option<N>, args: &[N]| Data::Func {
+                kind: *kind,
+                name: name.clone(),
+                args: args.to_vec(),
+                body: body.clone(),
+                async_: *async_,
+                generator: *generator,
+            };
             expose(cx, n, c1, || func(&name, args));
             let (args, c2) = map_list(args, cx);
             expose(cx, n, c1 || c2, || func(&name, &args));
@@ -2388,15 +3017,42 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let c4 = !added.is_empty();
             let mut args = args;
             args.extend(added);
-            finish_with(n, c1 || c2 || c3 || c4, || Data::Func { kind: *kind, name, args, body, async_: *async_, generator: *generator })
+            finish_with(n, c1 || c2 || c3 || c4, || Data::Func {
+                kind: *kind,
+                name,
+                args,
+                body,
+                async_: *async_,
+                generator: *generator,
+            })
         }
-        Data::Class { stmt, name, extends, props } => {
+        Data::Class {
+            stmt,
+            name,
+            extends,
+            props,
+        } => {
             let (name, c1) = map_opt(name, cx);
-            expose(cx, n, c1, || Data::Class { stmt: *stmt, name: name.clone(), extends: extends.clone(), props: props.clone() });
+            expose(cx, n, c1, || Data::Class {
+                stmt: *stmt,
+                name: name.clone(),
+                extends: extends.clone(),
+                props: props.clone(),
+            });
             let (extends, c2) = map_opt(extends, cx);
-            expose(cx, n, c1 || c2, || Data::Class { stmt: *stmt, name: name.clone(), extends: extends.clone(), props: props.clone() });
+            expose(cx, n, c1 || c2, || Data::Class {
+                stmt: *stmt,
+                name: name.clone(),
+                extends: extends.clone(),
+                props: props.clone(),
+            });
             let (props, c3) = map_list(props, cx);
-            finish_with(n, c1 || c2 || c3, || Data::Class { stmt: *stmt, name, extends, props })
+            finish_with(n, c1 || c2 || c3, || Data::Class {
+                stmt: *stmt,
+                name,
+                extends,
+                props,
+            })
         }
         Data::Return { value } => {
             let (value, c) = map_opt(value, cx);
@@ -2415,7 +3071,12 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             };
             finish_with(n, c, || data)
         }
-        Data::Import { imported_name, imported_names, module_name, attributes } => {
+        Data::Import {
+            imported_name,
+            imported_names,
+            module_name,
+            attributes,
+        } => {
             let (imported_name, c1) = map_opt(imported_name, cx);
             let (imported_names, c2) = match imported_names {
                 Some(list) => {
@@ -2427,9 +3088,21 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let module_m = transform(module_name, cx);
             let (attributes, c4) = map_opt(attributes, cx);
             let c = c1 || c2 || !Rc::ptr_eq(&module_m, module_name) || c4;
-            finish_with(n, c, || Data::Import { imported_name, imported_names, module_name: module_m, attributes })
+            finish_with(n, c, || Data::Import {
+                imported_name,
+                imported_names,
+                module_name: module_m,
+                attributes,
+            })
         }
-        Data::Export { is_default, names, value, definition, module_name, attributes } => {
+        Data::Export {
+            is_default,
+            names,
+            value,
+            definition,
+            module_name,
+            attributes,
+        } => {
             let (names, c1) = match names {
                 Some(list) => {
                     let (list, c) = map_list(list, cx);
@@ -2443,81 +3116,157 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             let (attributes, c5) = map_opt(attributes, cx);
             finish(
                 n,
-                Data::Export { is_default: *is_default, names, value, definition, module_name, attributes },
+                Data::Export {
+                    is_default: *is_default,
+                    names,
+                    value,
+                    definition,
+                    module_name,
+                    attributes,
+                },
                 c1 || c2 || c3 || c4 || c5,
             )
         }
         Data::NameMap { foreign, name } => {
             let foreign_m = transform(foreign, cx);
-            expose(cx, n, !Rc::ptr_eq(&foreign_m, foreign), || Data::NameMap { foreign: Rc::clone(&foreign_m), name: Rc::clone(name) });
+            expose(cx, n, !Rc::ptr_eq(&foreign_m, foreign), || Data::NameMap {
+                foreign: Rc::clone(&foreign_m),
+                name: Rc::clone(name),
+            });
             let name_m = transform(name, cx);
             let c = !Rc::ptr_eq(&foreign_m, foreign) || !Rc::ptr_eq(&name_m, name);
-            finish_with(n, c, || Data::NameMap { foreign: foreign_m, name: name_m })
+            finish_with(n, c, || Data::NameMap {
+                foreign: foreign_m,
+                name: name_m,
+            })
         }
-        Data::Array { elements } => {
-            match map_list_opt(elements, cx) {
-                Some(elements) => n.rebuild(Data::Array { elements }),
-                None => Rc::clone(n),
-            }
-        }
-        Data::Object { props } => {
-            match map_list_opt(props, cx) {
-                Some(props) => n.rebuild(Data::Object { props }),
-                None => Rc::clone(n),
-            }
-        }
-        Data::Prop { method, key, value, static_, private, generator, async_ } => {
+        Data::Array { elements } => match map_list_opt(elements, cx) {
+            Some(elements) => n.rebuild(Data::Array { elements }),
+            None => Rc::clone(n),
+        },
+        Data::Object { props } => match map_list_opt(props, cx) {
+            Some(props) => n.rebuild(Data::Object { props }),
+            None => Rc::clone(n),
+        },
+        Data::Prop {
+            method,
+            key,
+            value,
+            static_,
+            private,
+            generator,
+            async_,
+        } => {
             let (key, c1) = map_key(key, cx);
-            expose(cx, n, c1, || Data::Prop { method: *method, key: key.clone(), value: Rc::clone(value), static_: *static_, private: *private, generator: *generator, async_: *async_ });
+            expose(cx, n, c1, || Data::Prop {
+                method: *method,
+                key: key.clone(),
+                value: Rc::clone(value),
+                static_: *static_,
+                private: *private,
+                generator: *generator,
+                async_: *async_,
+            });
             let value_m = transform(value, cx);
             let c2 = !Rc::ptr_eq(&value_m, value);
             finish(
                 n,
-                Data::Prop { method: *method, key, value: value_m, static_: *static_, private: *private, generator: *generator, async_: *async_ },
+                Data::Prop {
+                    method: *method,
+                    key,
+                    value: value_m,
+                    static_: *static_,
+                    private: *private,
+                    generator: *generator,
+                    async_: *async_,
+                },
                 c1 || c2,
             )
         }
-        Data::Field { key, value, static_, private } => {
+        Data::Field {
+            key,
+            value,
+            static_,
+            private,
+        } => {
             let (key, c1) = map_key(key, cx);
-            expose(cx, n, c1, || Data::Field { key: key.clone(), value: value.clone(), static_: *static_, private: *private });
+            expose(cx, n, c1, || Data::Field {
+                key: key.clone(),
+                value: value.clone(),
+                static_: *static_,
+                private: *private,
+            });
             let (value, c2) = map_opt(value, cx);
-            finish_with(n, c1 || c2, || Data::Field { key, value, static_: *static_, private: *private })
+            finish_with(n, c1 || c2, || Data::Field {
+                key,
+                value,
+                static_: *static_,
+                private: *private,
+            })
         }
         Data::Spread { expr } => {
             let m = transform(expr, cx);
             let c = !Rc::ptr_eq(&m, expr);
             finish_with(n, c, || Data::Spread { expr: m })
         }
-        Data::Destructuring { array, names } => {
-            match map_list_opt(names, cx) {
-                Some(names) => n.rebuild(Data::Destructuring { array: *array, names }),
-                None => Rc::clone(n),
-            }
-        }
-        Data::Seq { exprs } => {
-            match map_list_opt(exprs, cx) {
-                Some(exprs) => n.rebuild(Data::Seq { exprs }),
-                None => Rc::clone(n),
-            }
-        }
-        Data::Dot { expr, prop, optional, quote, private } => {
+        Data::Destructuring { array, names } => match map_list_opt(names, cx) {
+            Some(names) => n.rebuild(Data::Destructuring {
+                array: *array,
+                names,
+            }),
+            None => Rc::clone(n),
+        },
+        Data::Seq { exprs } => match map_list_opt(exprs, cx) {
+            Some(exprs) => n.rebuild(Data::Seq { exprs }),
+            None => Rc::clone(n),
+        },
+        Data::Dot {
+            expr,
+            prop,
+            optional,
+            quote,
+            private,
+        } => {
             let m = transform(expr, cx);
             let c = !Rc::ptr_eq(&m, expr);
-            finish_with(n, c, || Data::Dot { expr: m, prop: prop.clone(), optional: *optional, quote: *quote, private: *private })
+            finish_with(n, c, || Data::Dot {
+                expr: m,
+                prop: prop.clone(),
+                optional: *optional,
+                quote: *quote,
+                private: *private,
+            })
         }
-        Data::Sub { expr, prop, optional } => {
+        Data::Sub {
+            expr,
+            prop,
+            optional,
+        } => {
             let expr_m = transform(expr, cx);
-            expose(cx, n, !Rc::ptr_eq(&expr_m, expr), || Data::Sub { expr: Rc::clone(&expr_m), prop: Rc::clone(prop), optional: *optional });
+            expose(cx, n, !Rc::ptr_eq(&expr_m, expr), || Data::Sub {
+                expr: Rc::clone(&expr_m),
+                prop: Rc::clone(prop),
+                optional: *optional,
+            });
             let prop_m = transform(prop, cx);
             let c = !Rc::ptr_eq(&expr_m, expr) || !Rc::ptr_eq(&prop_m, prop);
-            finish_with(n, c, || Data::Sub { expr: expr_m, prop: prop_m, optional: *optional })
+            finish_with(n, c, || Data::Sub {
+                expr: expr_m,
+                prop: prop_m,
+                optional: *optional,
+            })
         }
         Data::Chain { expr } => {
             let m = transform(expr, cx);
             let c = !Rc::ptr_eq(&m, expr);
             finish_with(n, c, || Data::Chain { expr: m })
         }
-        Data::Call { expr, args, optional, is_new } => {
+        Data::Call {
+            expr,
+            args,
+            optional,
+            is_new,
+        } => {
             let expr_m = transform(expr, cx);
             let mut c1 = !Rc::ptr_eq(&expr_m, expr);
             let edited = cx.iife_args.borrow_mut().remove(&n.id());
@@ -2528,9 +3277,19 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
                 }
                 None => args.as_slice(),
             };
-            expose(cx, n, c1, || Data::Call { expr: Rc::clone(&expr_m), args: args.to_vec(), optional: *optional, is_new: *is_new });
+            expose(cx, n, c1, || Data::Call {
+                expr: Rc::clone(&expr_m),
+                args: args.to_vec(),
+                optional: *optional,
+                is_new: *is_new,
+            });
             let (args, c2) = map_list(args, cx);
-            finish_with(n, c1 || c2, || Data::Call { expr: expr_m, args, optional: *optional, is_new: *is_new })
+            finish_with(n, c1 || c2, || Data::Call {
+                expr: expr_m,
+                args,
+                optional: *optional,
+                is_new: *is_new,
+            })
         }
         Data::Unary { op, expr, prefix } => {
             // `++`/`--` mark the operand. `delete` does not: only the direct
@@ -2540,10 +3299,18 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
             if write {
                 cx.in_lhs = true;
             }
-            let m = if op == "!" { transform_bool(expr, cx) } else { transform(expr, cx) };
+            let m = if op == "!" {
+                transform_bool(expr, cx)
+            } else {
+                transform(expr, cx)
+            };
             cx.in_lhs = prev_lhs;
             let c = !Rc::ptr_eq(&m, expr);
-            finish_with(n, c, || Data::Unary { op: op.clone(), expr: m, prefix: *prefix })
+            finish_with(n, c, || Data::Unary {
+                op: op.clone(),
+                expr: m,
+                prefix: *prefix,
+            })
         }
         Data::Binary { op, left, right } => {
             let old_bool = cx.in_bool;
@@ -2558,38 +3325,81 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
                 cx.eq_cmp = false;
             }
             let left_m = transform(left, cx);
-            expose(cx, n, !Rc::ptr_eq(&left_m, left), || Data::Binary { op: op.clone(), left: Rc::clone(&left_m), right: Rc::clone(right) });
+            expose(cx, n, !Rc::ptr_eq(&left_m, left), || Data::Binary {
+                op: op.clone(),
+                left: Rc::clone(&left_m),
+                right: Rc::clone(right),
+            });
             let right_m = transform(right, cx);
             cx.in_bool = old_bool;
             cx.eq_cmp = old_eq;
             let c = !Rc::ptr_eq(&left_m, left) || !Rc::ptr_eq(&right_m, right);
-            finish_with(n, c, || Data::Binary { op: op.clone(), left: left_m, right: right_m })
+            finish_with(n, c, || Data::Binary {
+                op: op.clone(),
+                left: left_m,
+                right: right_m,
+            })
         }
-        Data::Assign { op, left, right, logical } => {
+        Data::Assign {
+            op,
+            left,
+            right,
+            logical,
+        } => {
             cx.in_lhs = true;
             let left_m = transform(left, cx);
             cx.in_lhs = false;
-            expose(cx, n, !Rc::ptr_eq(&left_m, left), || Data::Assign { op: op.clone(), left: Rc::clone(&left_m), right: Rc::clone(right), logical: *logical });
+            expose(cx, n, !Rc::ptr_eq(&left_m, left), || Data::Assign {
+                op: op.clone(),
+                left: Rc::clone(&left_m),
+                right: Rc::clone(right),
+                logical: *logical,
+            });
             let right_m = transform(right, cx);
             let c = !Rc::ptr_eq(&left_m, left) || !Rc::ptr_eq(&right_m, right);
-            finish_with(n, c, || Data::Assign { op: op.clone(), left: left_m, right: right_m, logical: *logical })
+            finish_with(n, c, || Data::Assign {
+                op: op.clone(),
+                left: left_m,
+                right: right_m,
+                logical: *logical,
+            })
         }
         Data::DefaultAssign { left, right } => {
             let left_m = transform(left, cx);
-            expose(cx, n, !Rc::ptr_eq(&left_m, left), || Data::DefaultAssign { left: Rc::clone(&left_m), right: Rc::clone(right) });
+            expose(cx, n, !Rc::ptr_eq(&left_m, left), || Data::DefaultAssign {
+                left: Rc::clone(&left_m),
+                right: Rc::clone(right),
+            });
             let right_m = transform(right, cx);
             let c = !Rc::ptr_eq(&left_m, left) || !Rc::ptr_eq(&right_m, right);
-            finish_with(n, c, || Data::DefaultAssign { left: left_m, right: right_m })
+            finish_with(n, c, || Data::DefaultAssign {
+                left: left_m,
+                right: right_m,
+            })
         }
         Data::Cond { cond, cons, alt } => {
             let cond_m = transform_bool(cond, cx);
             let c1 = !Rc::ptr_eq(&cond_m, cond);
-            expose(cx, n, c1, || Data::Cond { cond: Rc::clone(&cond_m), cons: Rc::clone(cons), alt: Rc::clone(alt) });
+            expose(cx, n, c1, || Data::Cond {
+                cond: Rc::clone(&cond_m),
+                cons: Rc::clone(cons),
+                alt: Rc::clone(alt),
+            });
             let cons_m = transform(cons, cx);
-            expose(cx, n, c1 || !Rc::ptr_eq(&cons_m, cons), || Data::Cond { cond: Rc::clone(&cond_m), cons: Rc::clone(&cons_m), alt: Rc::clone(alt) });
+            expose(cx, n, c1 || !Rc::ptr_eq(&cons_m, cons), || Data::Cond {
+                cond: Rc::clone(&cond_m),
+                cons: Rc::clone(&cons_m),
+                alt: Rc::clone(alt),
+            });
             let alt_m = transform(alt, cx);
-            let c = !Rc::ptr_eq(&cond_m, cond) || !Rc::ptr_eq(&cons_m, cons) || !Rc::ptr_eq(&alt_m, alt);
-            finish_with(n, c, || Data::Cond { cond: cond_m, cons: cons_m, alt: alt_m })
+            let c = !Rc::ptr_eq(&cond_m, cond)
+                || !Rc::ptr_eq(&cons_m, cons)
+                || !Rc::ptr_eq(&alt_m, alt);
+            finish_with(n, c, || Data::Cond {
+                cond: cond_m,
+                cons: cons_m,
+                alt: alt_m,
+            })
         }
         Data::Await { expr } => {
             let m = transform(expr, cx);
@@ -2606,17 +3416,29 @@ fn map_children(n: &N, cx: &mut Cx) -> N {
         }
         Data::TaggedTemplate { tag, template } => {
             let tag_m = transform(tag, cx);
-            expose(cx, n, !Rc::ptr_eq(&tag_m, tag), || Data::TaggedTemplate { tag: Rc::clone(&tag_m), template: Rc::clone(template) });
+            expose(cx, n, !Rc::ptr_eq(&tag_m, tag), || Data::TaggedTemplate {
+                tag: Rc::clone(&tag_m),
+                template: Rc::clone(template),
+            });
             let template_m = transform(template, cx);
             let c = !Rc::ptr_eq(&tag_m, tag) || !Rc::ptr_eq(&template_m, template);
-            finish_with(n, c, || Data::TaggedTemplate { tag: tag_m, template: template_m })
+            finish_with(n, c, || Data::TaggedTemplate {
+                tag: tag_m,
+                template: template_m,
+            })
         }
         Data::PrivateIn { key, value } => {
             let key_m = transform(key, cx);
-            expose(cx, n, !Rc::ptr_eq(&key_m, key), || Data::PrivateIn { key: Rc::clone(&key_m), value: Rc::clone(value) });
+            expose(cx, n, !Rc::ptr_eq(&key_m, key), || Data::PrivateIn {
+                key: Rc::clone(&key_m),
+                value: Rc::clone(value),
+            });
             let value_m = transform(value, cx);
             let c = !Rc::ptr_eq(&key_m, key) || !Rc::ptr_eq(&value_m, value);
-            finish_with(n, c, || Data::PrivateIn { key: key_m, value: value_m })
+            finish_with(n, c, || Data::PrivateIn {
+                key: key_m,
+                value: value_m,
+            })
         }
         Data::Directive { .. }
         | Data::Empty

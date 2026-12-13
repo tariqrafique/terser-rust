@@ -43,10 +43,21 @@ static SINK: OnceLock<Option<Sink>> = OnceLock::new();
 fn sink() -> Option<&'static Sink> {
     SINK.get_or_init(|| {
         let path = std::env::var_os("TERSER_TRACE").filter(|p| !p.is_empty())?;
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok()?;
         let opt = std::env::var("TERSER_TRACE_OPT").is_ok_and(|v| !v.is_empty() && v != "0");
-        let out = Out { file: LineWriter::new(file), pending: Vec::new(), open: 0 };
-        Some(Sink { out: Mutex::new(out), opt })
+        let out = Out {
+            file: LineWriter::new(file),
+            pending: Vec::new(),
+            open: 0,
+        };
+        Some(Sink {
+            out: Mutex::new(out),
+            opt,
+        })
     })
     .as_ref()
 }
@@ -82,7 +93,9 @@ pub fn reserve() -> Option<usize> {
 
 /// Fill a reserved place (`None` drops it). The held lines are written once no place is open.
 pub fn fill(slot: Option<usize>, event: Option<(&str, Vec<(&str, Value)>)>) {
-    let (Some(slot), Some(sink)) = (slot, sink()) else { return };
+    let (Some(slot), Some(sink)) = (slot, sink()) else {
+        return;
+    };
     let Ok(mut out) = sink.out.lock() else { return };
     out.pending[slot] = event.map(|(kind, fields)| format_event(kind, fields));
     out.open -= 1;
@@ -156,10 +169,22 @@ pub fn trunc(s: String) -> String {
 pub fn type_name(n: &N) -> &'static str {
     match &n.data {
         Data::Toplevel { .. } => "Toplevel",
-        Data::Func { kind: FuncKind::Decl, .. } => "Defun",
-        Data::Func { kind: FuncKind::Expr, .. } => "Function",
-        Data::Func { kind: FuncKind::Arrow, .. } => "Arrow",
-        Data::Func { kind: FuncKind::Accessor, .. } => "Accessor",
+        Data::Func {
+            kind: FuncKind::Decl,
+            ..
+        } => "Defun",
+        Data::Func {
+            kind: FuncKind::Expr,
+            ..
+        } => "Function",
+        Data::Func {
+            kind: FuncKind::Arrow,
+            ..
+        } => "Arrow",
+        Data::Func {
+            kind: FuncKind::Accessor,
+            ..
+        } => "Accessor",
         Data::StaticBlock { .. } => "ClassStaticBlock",
         Data::Class { .. } => "Class",
         Data::Simple { .. } => "SimpleStatement",
@@ -168,7 +193,9 @@ pub fn type_name(n: &N) -> &'static str {
         Data::Return { .. } => "Return",
         Data::Defs { .. } => "Definitions",
         Data::VarDef { .. } => "VarDef",
-        Data::Symbol { kind: SymKind::Ref, .. } => "SymbolRef",
+        Data::Symbol {
+            kind: SymKind::Ref, ..
+        } => "SymbolRef",
         Data::Symbol { .. } => "Symbol",
         Data::True => "True",
         Data::False => "False",

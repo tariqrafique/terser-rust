@@ -58,7 +58,9 @@ fn optimize_do(n: &N, cx: &Cx) -> Option<N> {
     if lit.truthy() {
         let inner = eval::atom(
             body,
-            Data::Block { body: vec![Rc::clone(body), cond_stmt] },
+            Data::Block {
+                body: vec![Rc::clone(body), cond_stmt],
+            },
         );
         let for_n = for_node(n, None, None, None, inner);
         return Some(optimize_for(&for_n, cx).unwrap_or(for_n));
@@ -68,7 +70,12 @@ fn optimize_do(n: &N, cx: &Cx) -> Option<N> {
         return None;
     }
     // terser `make_node(AST_BlockStatement, ...).optimize(compressor)`.
-    let block = eval::atom(body, Data::Block { body: vec![Rc::clone(body), cond_stmt] });
+    let block = eval::atom(
+        body,
+        Data::Block {
+            body: vec![Rc::clone(body), cond_stmt],
+        },
+    );
     cx.pre_tighten.borrow_mut().insert(block.id());
     Some(block)
 }
@@ -81,7 +88,9 @@ fn has_break_or_continue(lp: &N, parent: Option<&N>) -> bool {
         stack.push(Rc::clone(p));
     }
     stack.push(Rc::clone(lp));
-    let Some(body) = lp.body_node() else { return false };
+    let Some(body) = lp.body_node() else {
+        return false;
+    };
     fn go(n: &N, stack: &mut Vec<N>, lp: &N) -> bool {
         if n.is_scope() {
             return false;
@@ -110,7 +119,13 @@ fn optimize_for(n: &N, cx: &Cx) -> Option<N> {
     if !cx.opts.loops {
         return None;
     }
-    let Data::For { init, cond, step, body } = &n.data else {
+    let Data::For {
+        init,
+        cond,
+        step,
+        body,
+    } = &n.data
+    else {
         return None;
     };
     let mut init = init.clone();
@@ -173,7 +188,15 @@ fn optimize_for(n: &N, cx: &Cx) -> Option<N> {
     }
     let _ = &mut body;
     // keep: `self.init = ..` / `self.condition = null` (index.js 1065-1111).
-    Some(eval::edit(n, Data::For { init, cond, step, body }))
+    Some(eval::edit(
+        n,
+        Data::For {
+            init,
+            cond,
+            step,
+            body,
+        },
+    ))
 }
 
 /// terser `if_break_in_loop`.
@@ -203,7 +226,12 @@ fn if_break(
         eval::extract_unreachable(body, &mut stmts, cx, true);
         return Some(eval::atom(span, Data::Block { body: stmts }));
     }
-    let Data::If { cond: if_cond, body: if_body, alt } = &first.data else {
+    let Data::If {
+        cond: if_cond,
+        body: if_body,
+        alt,
+    } = &first.data
+    else {
         return None;
     };
     let (new_cond, dropped) = if is_break_stmt(if_body, cx) {
@@ -220,7 +248,15 @@ fn if_break(
     let again_init = init.clone();
     let mut again_cond = Some(new_cond);
     let mut again_body = new_body;
-    if let Some(out) = if_break(span, &again_init, &again_cond, step, &again_body, cx, depth + 1) {
+    if let Some(out) = if_break(
+        span,
+        &again_init,
+        &again_cond,
+        step,
+        &again_body,
+        cx,
+        depth + 1,
+    ) {
         return Some(out);
     }
     // The recursive call saw no further break. Still a new loop.
@@ -230,7 +266,15 @@ fn if_break(
     // `self.body = ...transform(compressor)` (index.js 1052-1056).
     cx.transform_body.borrow_mut().insert(body.id());
     // keep: `self.condition = ..; self.body = ..` (index.js 1018-1058).
-    Some(eval::edit(span, Data::For { init: init.clone(), cond: Some(cond), step: step.clone(), body }))
+    Some(eval::edit(
+        span,
+        Data::For {
+            init: init.clone(),
+            cond: Some(cond),
+            step: step.clone(),
+            body,
+        },
+    ))
 }
 
 fn and_cond(span: &N, cond: &Option<N>, right: N) -> N {
@@ -279,7 +323,10 @@ fn as_statement_array(rest: Option<N>) -> Vec<N> {
 }
 
 fn as_statement(n: &N) -> N {
-    if matches!(n.data, Data::Defs { .. } | Data::Empty | Data::Simple { .. } | Data::Block { .. }) {
+    if matches!(
+        n.data,
+        Data::Defs { .. } | Data::Empty | Data::Simple { .. } | Data::Block { .. }
+    ) {
         Rc::clone(n)
     } else {
         eval::simple(n, Rc::clone(n))
@@ -298,7 +345,15 @@ fn smaller_constant(orig: &N, lit: Lit, cx: &Cx) -> N {
 
 /// new: `make_node(AST_For, self, ..)` from a `while` / `do` (index.js 964, 970).
 fn for_node(span: &N, init: Option<N>, cond: Option<N>, step: Option<N>, body: N) -> N {
-    eval::atom(span, Data::For { init, cond, step, body })
+    eval::atom(
+        span,
+        Data::For {
+            init,
+            cond,
+            step,
+            body,
+        },
+    )
 }
 
 fn opt_eq(a: &Option<N>, b: &Option<N>) -> bool {
@@ -367,7 +422,12 @@ fn tail(n: &N) -> &N {
 
 /// terser `def_optimize(AST_Try)`.
 fn optimize_try(n: &N, cx: &Cx) -> Option<N> {
-    let Data::Try { body, catch, finally } = &n.data else {
+    let Data::Try {
+        body,
+        catch,
+        finally,
+    } = &n.data
+    else {
         return None;
     };
     let mut finally = finally.clone();
@@ -400,7 +460,11 @@ fn optimize_try(n: &N, cx: &Cx) -> Option<N> {
     // keep: `self.bfinally = null` (def_optimize(AST_Try)).
     Some(eval::edit(
         n,
-        Data::Try { body: Rc::clone(body), catch: catch.clone(), finally },
+        Data::Try {
+            body: Rc::clone(body),
+            catch: catch.clone(),
+            finally,
+        },
     ))
 }
 
@@ -592,9 +656,17 @@ fn arm_node(arm: &Arm) -> N {
     match &arm.expr {
         Some(expr) => eval::edit(
             &arm.span,
-            Data::Case { expr: Rc::clone(expr), body: arm.body.clone() },
+            Data::Case {
+                expr: Rc::clone(expr),
+                body: arm.body.clone(),
+            },
         ),
-        None => eval::edit(&arm.span, Data::Default { body: arm.body.clone() }),
+        None => eval::edit(
+            &arm.span,
+            Data::Default {
+                body: arm.body.clone(),
+            },
+        ),
     }
 }
 
@@ -631,7 +703,8 @@ fn is_constant_node(n: &N) -> bool {
 
 fn arms_are_simple(arms: &[Arm], marker: Option<u32>) -> bool {
     arms.iter().enumerate().all(|(i, arm)| {
-        let const_ok = marker == Some(arm.id) || arm.expr.as_ref().is_some_and(|e| is_constant_node(e));
+        let const_ok =
+            marker == Some(arm.id) || arm.expr.as_ref().is_some_and(|e| is_constant_node(e));
         let shape = arm.body.is_empty() || list_aborts(&arm.body) || i + 1 == arms.len();
         const_ok && shape
     })
@@ -653,7 +726,9 @@ fn group_equivalent(arms: &mut Vec<Arm>, marker: Option<u32>, cx: &Cx) {
             if eq || eq_last {
                 if !eq && eq_last {
                     let span = Rc::clone(&arms[j].span);
-                    arms[j].body.push(eval::atom(&span, Data::Break { label: None }));
+                    arms[j]
+                        .body
+                        .push(eval::atom(&span, Data::Break { label: None }));
                 }
                 let mut x = j;
                 let mut fall = 0usize;
@@ -727,7 +802,12 @@ fn bodies_eq(branch: &[N], prev: &[N], span: &N, insert_break: bool) -> bool {
         return false;
     }
     let left = eval::atom(span, Data::Block { body: b });
-    let right = eval::atom(span, Data::Block { body: prev.to_vec() });
+    let right = eval::atom(
+        span,
+        Data::Block {
+            body: prev.to_vec(),
+        },
+    );
     eval::equivalent_to(&left, &right)
 }
 
@@ -749,17 +829,27 @@ pub(crate) fn stmt_has_side_effects(n: &N, cx: &Cx) -> bool {
         Data::Labeled { body, .. } => stmt_has_side_effects(body, cx),
         Data::Switch { expr, body } => has_side_effects(expr, cx) || any(body),
         Data::Case { expr, body } => has_side_effects(expr, cx) || any(body),
-        Data::Try { body, catch, finally } => {
+        Data::Try {
+            body,
+            catch,
+            finally,
+        } => {
             stmt_has_side_effects(body, cx)
                 || catch.as_ref().is_some_and(|c| stmt_has_side_effects(c, cx))
-                || finally.as_ref().is_some_and(|f| stmt_has_side_effects(f, cx))
+                || finally
+                    .as_ref()
+                    .is_some_and(|f| stmt_has_side_effects(f, cx))
         }
         Data::If { cond, body, alt } => {
-            has_side_effects(cond, cx) || stmt_has_side_effects(body, cx) || alt.as_ref().is_some_and(|a| stmt_has_side_effects(a, cx))
+            has_side_effects(cond, cx)
+                || stmt_has_side_effects(body, cx)
+                || alt.as_ref().is_some_and(|a| stmt_has_side_effects(a, cx))
         }
         // `AST_Lambda`: a function declaration has none.
         Data::Func { .. } => false,
-        Data::Defs { defs, .. } => defs.iter().any(|d| matches!(d.data, Data::VarDef { value: Some(_), .. })),
+        Data::Defs { defs, .. } => defs
+            .iter()
+            .any(|d| matches!(d.data, Data::VarDef { value: Some(_), .. })),
         Data::Class { .. } => crate::unary::may_side_effect(n, cx),
         _ => true,
     }
@@ -804,7 +894,9 @@ fn prune_trailing(arms: &mut Vec<Arm>, marker: &mut Option<u32>, decl: &mut Vec<
 /// only fall into it are removed. The removed branches are dropped, not `eliminate_branch`ed.
 fn prune_into_default(arms: &mut Vec<Arm>, marker: Option<u32>, cx: &Cx) {
     let Some(mid) = marker else { return };
-    let Some(default_index) = arms.iter().position(|a| a.id == mid) else { return };
+    let Some(default_index) = arms.iter().position(|a| a.id == mid) else {
+        return;
+    };
     let last = arms.len() - 1;
     let mut default_body_index = default_index;
     while default_body_index < last && is_inert(&arms[default_body_index], cx) {
@@ -866,23 +958,38 @@ fn fold_into_default(
     let Some(mi) = arms.iter().position(|a| a.id == mid) else {
         return None;
     };
-    let i = arms.iter().position(|a| !is_inert(a, cx)).map(|p| p as isize).unwrap_or(-1);
+    let i = arms
+        .iter()
+        .position(|a| !is_inert(a, cx))
+        .map(|p| p as isize)
+        .unwrap_or(-1);
     let mut case_body: Option<N> = None;
     if i == arms.len() as isize - 1 {
         if nested_break(arms, n) {
             return None;
         }
         let branch = &mut arms[i as usize];
-        case_body = Some(eval::atom(&branch.span, Data::Block { body: branch.body.clone() }));
+        case_body = Some(eval::atom(
+            &branch.span,
+            Data::Block {
+                body: branch.body.clone(),
+            },
+        ));
         branch.body.clear();
     } else if i != -1 {
         return None;
     }
-    let side = arms.iter().any(|a| a.id != mid && a.expr.as_ref().is_some_and(|e| has_side_effects(e, cx)));
+    let side = arms
+        .iter()
+        .any(|a| a.id != mid && a.expr.as_ref().is_some_and(|e| has_side_effects(e, cx)));
     if !side {
         let mut stmts = std::mem::take(decl);
         stmts.push(eval::simple(n, Rc::clone(expr)));
-        if let Some(e) = arms.iter().find(|a| a.id == mid).and_then(|a| a.expr.clone()) {
+        if let Some(e) = arms
+            .iter()
+            .find(|a| a.id == mid)
+            .and_then(|a| a.expr.clone())
+        {
             stmts.push(eval::simple(n, e));
         }
         if let Some(body) = case_body {
@@ -908,7 +1015,11 @@ fn fold_into_default(
 
 fn switch_two(span: &N, expr: &N, arms: &[Arm], marker: u32, cx: &Cx) -> Option<N> {
     let mark = arms.iter().find(|a| a.id == marker)?;
-    let branch = if arms[0].id == marker { &arms[1] } else { &arms[0] };
+    let branch = if arms[0].id == marker {
+        &arms[1]
+    } else {
+        &arms[0]
+    };
     let case_expr = branch.expr.clone()?;
     let exact_exp = mark.expr.clone().map(|e| eval::simple(span, e));
     if list_aborts(&arms[0].body) {
@@ -936,7 +1047,14 @@ fn switch_two(span: &N, expr: &N, arms: &[Arm], marker: u32, cx: &Cx) -> Option<
         // a block, so the returned node is the block and the `if` is not
         // `OPTIMIZED`. A later descend optimizes it again.
         if eval::aborts(&body) {
-            let iff = eval::atom(span, Data::If { cond, body, alt: None });
+            let iff = eval::atom(
+                span,
+                Data::If {
+                    cond,
+                    body,
+                    alt: None,
+                },
+            );
             return Some(finish_switch_block(span, vec![iff, alt], cx));
         }
         return Some(sealed_if(span, cond, body, Some(alt), cx));
@@ -954,7 +1072,14 @@ fn switch_two(span: &N, expr: &N, arms: &[Arm], marker: u32, cx: &Cx) -> Option<
     }
     let cond = eval::binary(span, operator, Rc::clone(expr), case_expr);
     // `make_node(AST_If, ..)` without `.optimize`: the descend optimizes it.
-    let iff = eval::atom(span, Data::If { cond, body: consequent, alt: None });
+    let iff = eval::atom(
+        span,
+        Data::If {
+            cond,
+            body: consequent,
+            alt: None,
+        },
+    );
     Some(finish_switch_block(span, vec![iff, always], cx))
 }
 
@@ -996,9 +1121,9 @@ fn walk_break(n: &N, stack: &mut Vec<N>, root: &N, found: &mut bool, direct: boo
         Data::Break { .. } => {
             if loop_target(n, stack).is_some_and(|t| t.id() == root.id()) {
                 let trailing = direct
-                    && stack.last().is_some_and(|p| {
-                        arm_last(p).is_some_and(|s| Rc::ptr_eq(s, n))
-                    });
+                    && stack
+                        .last()
+                        .is_some_and(|p| arm_last(p).is_some_and(|s| Rc::ptr_eq(s, n)));
                 if !trailing {
                     *found = true;
                 }
@@ -1079,7 +1204,11 @@ fn stmt_kids(n: &N) -> Vec<N> {
             vec![Rc::clone(init), Rc::clone(body)]
         }
         Data::Switch { body, .. } => body.clone(),
-        Data::Try { body, catch, finally } => {
+        Data::Try {
+            body,
+            catch,
+            finally,
+        } => {
             let mut v = vec![Rc::clone(body)];
             if let Some(c) = catch {
                 v.push(Rc::clone(c));
@@ -1143,11 +1272,10 @@ pub(crate) fn remove_label_ref(jump: &N, cx: &Cx) {
         _ => return,
     };
     let Some(name) = sym_name(label) else { return };
-    let Some(labeled) = cx
-        .parents
-        .iter()
-        .rev()
-        .find(|p| matches!(&p.data, Data::Labeled { label, .. } if sym_name(label) == Some(name)))
+    let Some(labeled) =
+        cx.parents.iter().rev().find(
+            |p| matches!(&p.data, Data::Labeled { label, .. } if sym_name(label) == Some(name)),
+        )
     else {
         return;
     };

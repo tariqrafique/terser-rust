@@ -16,7 +16,10 @@ fn main() {
             _ => files.push(a),
         }
     }
-    let opts = parser::ParseOptions { module: true, ..Default::default() };
+    let opts = parser::ParseOptions {
+        module: true,
+        ..Default::default()
+    };
     for file in &files {
         let src = std::fs::read_to_string(file).expect("read input");
         let mut times = Vec::new();

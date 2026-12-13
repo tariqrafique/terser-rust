@@ -19,23 +19,39 @@ pub(crate) fn size(n: &N) -> usize {
 /// terser `node.size(compressor)`: `stack` is the compressor's stack (outermost first), the
 /// walk's initial stack. With `mangle`, a symbol whose definition will be mangled counts 1.
 pub(crate) fn size_in(n: &N, stack: &[N], mangle: bool) -> usize {
-    let mut w = Walk { stack, path: Vec::new(), mangle };
+    let mut w = Walk {
+        stack,
+        path: Vec::new(),
+        mangle,
+    };
     w.node(n)
 }
 
 /// terser `common.js` `best_of_expression`: `b` when it is smaller than `a`, else `a`.
 pub(crate) fn best_of_expression(a: &N, b: &N) -> N {
-    if size(a) > size(b) { Rc::clone(b) } else { Rc::clone(a) }
+    if size(a) > size(b) {
+        Rc::clone(b)
+    } else {
+        Rc::clone(a)
+    }
 }
 
 /// terser `common.js` `best_of_statement`: the same, each wrapped in a statement.
 pub(crate) fn best_of_statement(a: &N, b: &N) -> N {
-    if statement_size(a) > statement_size(b) { Rc::clone(b) } else { Rc::clone(a) }
+    if statement_size(a) > statement_size(b) {
+        Rc::clone(b)
+    } else {
+        Rc::clone(a)
+    }
 }
 
 /// terser `common.js` `best_of(compressor, a, b)`; `first` is `first_in_statement(compressor)`.
 pub(crate) fn best_of(first: bool, a: &N, b: &N) -> N {
-    if first { best_of_statement(a, b) } else { best_of_expression(a, b) }
+    if first {
+        best_of_statement(a, b)
+    } else {
+        best_of_expression(a, b)
+    }
 }
 
 /// The size of `n` as the body of an `AST_SimpleStatement` (which adds nothing itself).
@@ -92,7 +108,9 @@ impl Walk<'_> {
                 self.block_body(body, size);
             }
             Data::Finally { body } => self.block_body(body, size),
-            Data::Prop { key, value, method, .. } => {
+            Data::Prop {
+                key, value, method, ..
+            } => {
                 match key {
                     Key::Computed(e) => self.add(e, size),
                     Key::Static { name, .. } | Key::Private(name) if method.is_some() => {
@@ -144,7 +162,9 @@ impl Walk<'_> {
     fn own(&self, n: &N, current: &N) -> usize {
         match &n.data {
             Data::Debugger => 8,
-            Data::Directive { value, units, .. } => 2 + units.as_ref().map_or_else(|| utf16_len(value), Vec::len),
+            Data::Directive { value, units, .. } => {
+                2 + units.as_ref().map_or_else(|| utf16_len(value), Vec::len)
+            }
             Data::Block { body } => 2 + overhead(body.len()),
             Data::Toplevel { body } => overhead(body.len()),
             Data::Empty => 1,
@@ -155,10 +175,18 @@ impl Walk<'_> {
             Data::ForIn { .. } | Data::ForOf { .. } => 8,
             Data::With { .. } => 6,
             Data::Spread { .. } => 3,
-            Data::Func { kind, args, body, async_, generator, .. } => {
+            Data::Func {
+                kind,
+                args,
+                body,
+                async_,
+                generator,
+                ..
+            } => {
                 let mods = usize::from(*generator) + if *async_ { 6 } else { 0 };
                 let lists = overhead(args.len()) + overhead(body.len());
-                let accessor = *kind == FuncKind::Accessor || (*kind == FuncKind::Expr && self.is_method_value(n));
+                let accessor = *kind == FuncKind::Accessor
+                    || (*kind == FuncKind::Expr && self.is_method_value(n));
                 if accessor {
                     mods + 4 + lists
                 } else {
@@ -169,7 +197,11 @@ impl Walk<'_> {
                             if !(args.len() == 1 && matches!(args[0].data, Data::Symbol { .. })) {
                                 args_and_arrow += 2;
                             }
-                            let body_overhead = if braceless_value(n).is_some() { 0 } else { overhead(body.len()) + 2 };
+                            let body_overhead = if braceless_value(n).is_some() {
+                                0
+                            } else {
+                                overhead(body.len()) + 2
+                            };
                             mods + args_and_arrow + body_overhead
                         }
                         _ => usize::from(self.first_in_statement(current)) * 2 + mods + 12 + lists,
@@ -178,20 +210,43 @@ impl Walk<'_> {
             }
             Data::Destructuring { .. } => 2,
             Data::Template { segments } => {
-                let exprs = segments.iter().filter(|s| matches!(s, Seg::Expr(_))).count();
+                let exprs = segments
+                    .iter()
+                    .filter(|s| matches!(s, Seg::Expr(_)))
+                    .count();
                 // terser's segments alternate string, expression, ..., string: 2k + 1 of them.
                 2 + exprs * 3
             }
-            Data::Return { value } => if value.is_some() { 7 } else { 6 },
+            Data::Return { value } => {
+                if value.is_some() {
+                    7
+                } else {
+                    6
+                }
+            }
             Data::Throw { .. } => 6,
-            Data::Break { label } => if label.is_some() { 6 } else { 5 },
-            Data::Continue { label } => if label.is_some() { 9 } else { 8 },
+            Data::Break { label } => {
+                if label.is_some() {
+                    6
+                } else {
+                    5
+                }
+            }
+            Data::Continue { label } => {
+                if label.is_some() {
+                    9
+                } else {
+                    8
+                }
+            }
             Data::If { .. } => 4,
             Data::Switch { body, .. } => 8 + overhead(body.len()),
             Data::Case { body, .. } => 5 + overhead(body.len()),
             Data::Default { body } => 8 + overhead(body.len()),
             Data::Try { .. } => 3,
-            Data::Catch { arg, body } => 7 + overhead(block_len(body)) + if arg.is_some() { 2 } else { 0 },
+            Data::Catch { arg, body } => {
+                7 + overhead(block_len(body)) + if arg.is_some() { 2 } else { 0 }
+            }
             Data::Finally { body } => 7 + overhead(block_len(body)),
             Data::Defs { kind, defs, await_ } => {
                 let base = match kind {
@@ -207,7 +262,11 @@ impl Walk<'_> {
                 let _ = name;
                 4
             }
-            Data::Import { imported_name, imported_names, .. } => {
+            Data::Import {
+                imported_name,
+                imported_names,
+                ..
+            } => {
                 let mut size = 6;
                 if imported_name.is_some() {
                     size += 1;
@@ -221,11 +280,22 @@ impl Walk<'_> {
                 size
             }
             Data::ImportMeta => 11,
-            Data::Export { is_default, names, value, module_name, .. } => {
+            Data::Export {
+                is_default,
+                names,
+                value,
+                module_name,
+                ..
+            } => {
                 let mut size = 7 + if *is_default { 8 } else { 0 };
                 if let Some(v) = value {
                     // `this.exported_value._size()`: no info, so nothing above it.
-                    size += Walk { stack: &[], path: Vec::new(), mangle: self.mangle }.own(v, v);
+                    size += Walk {
+                        stack: &[],
+                        path: Vec::new(),
+                        mangle: self.mangle,
+                    }
+                    .own(v, v);
                 }
                 if let Some(names) = names {
                     size += 2 + overhead(names.len());
@@ -235,7 +305,12 @@ impl Walk<'_> {
                 }
                 size
             }
-            Data::Call { args, optional, is_new, .. } => {
+            Data::Call {
+                args,
+                optional,
+                is_new,
+                ..
+            } => {
                 if *is_new {
                     6 + overhead(args.len())
                 } else if *optional {
@@ -245,10 +320,19 @@ impl Walk<'_> {
                 }
             }
             Data::Seq { exprs } => overhead(exprs.len()),
-            Data::Dot { prop, optional, private, .. } => {
-                utf16_len(prop) + if *private { 2 } else { 1 } + usize::from(*optional)
+            Data::Dot {
+                prop,
+                optional,
+                private,
+                ..
+            } => utf16_len(prop) + if *private { 2 } else { 1 } + usize::from(*optional),
+            Data::Sub { optional, .. } => {
+                if *optional {
+                    4
+                } else {
+                    2
+                }
             }
-            Data::Sub { optional, .. } => if *optional { 4 } else { 2 },
             Data::Unary { op, .. } => match op.as_str() {
                 "typeof" => 7,
                 "void" => 5,
@@ -273,9 +357,19 @@ impl Walk<'_> {
             Data::Cond { .. } => 3,
             Data::Array { elements } => 2 + overhead(elements.len()),
             Data::Object { props } => {
-                2 + if self.first_in_statement(current) { 2 } else { 0 } + overhead(props.len())
+                2 + if self.first_in_statement(current) {
+                    2
+                } else {
+                    0
+                } + overhead(props.len())
             }
-            Data::Prop { method, key, static_, private, .. } => {
+            Data::Prop {
+                method,
+                key,
+                static_,
+                private,
+                ..
+            } => {
                 let private = *private || matches!(key, Key::Private(_));
                 let statics = if *static_ { 7 } else { 0 };
                 match method {
@@ -304,13 +398,23 @@ impl Walk<'_> {
             }
             Data::StaticBlock { body } => 8 + overhead(body.len()),
             // `typeof this.key === "string"` never holds: a class field's key is a node.
-            Data::Field { key, value, static_, private, .. } => {
+            Data::Field {
+                key,
+                value,
+                static_,
+                private,
+                ..
+            } => {
                 let private = *private || matches!(key, Key::Private(_));
                 (if *static_ { 7 } else { 0 }) + usize::from(value.is_some()) + usize::from(private)
             }
             Data::Symbol { name, kind, .. } => match kind {
-                SymKind::ClassProperty | SymKind::ImportForeign | SymKind::ExportForeign => utf16_len(name),
-                SymKind::Method | SymKind::Label | SymKind::LabelRef | SymKind::Private => self.symbol(n, name),
+                SymKind::ClassProperty | SymKind::ImportForeign | SymKind::ExportForeign => {
+                    utf16_len(name)
+                }
+                SymKind::Method | SymKind::Label | SymKind::LabelRef | SymKind::Private => {
+                    self.symbol(n, name)
+                }
                 _ => {
                     if name == "arguments" {
                         9
@@ -322,7 +426,9 @@ impl Walk<'_> {
             Data::NewTarget => 10,
             Data::This => 4,
             Data::Super => 5,
-            Data::String { value, units, .. } => units.as_ref().map_or_else(|| utf16_len(value), Vec::len) + 2,
+            Data::String { value, units, .. } => {
+                units.as_ref().map_or_else(|| utf16_len(value), Vec::len) + 2
+            }
             Data::Number { value, .. } => number_size(*value),
             Data::BigInt { value } => value.len(),
             // `this.value.toString()`: the value is a `{ source, flags }` object, "[object Object]".
@@ -339,7 +445,11 @@ impl Walk<'_> {
 
     /// `AST_Symbol._size`: one character when the definition will be mangled.
     fn symbol(&self, n: &N, name: &str) -> usize {
-        if self.mangle && crate::eval::mangled_size(n) { 1 } else { utf16_len(name) }
+        if self.mangle && crate::eval::mangled_size(n) {
+            1
+        } else {
+            utf16_len(name)
+        }
     }
 
     /// The parser gives a concise method a `FuncKind::Expr` value; terser's is an `AST_Accessor`.
@@ -349,14 +459,22 @@ impl Walk<'_> {
 
     /// `output.js` `PARENS(AST_Binary)` with `info` as the output.
     fn binary_parens(&self, n: &N, op: &str) -> bool {
-        let Some(p) = self.parent(0) else { return false };
+        let Some(p) = self.parent(0) else {
+            return false;
+        };
         match &p.data {
             Data::Call { expr, .. } => Rc::ptr_eq(expr, n),
             Data::Unary { .. } => true,
             Data::Dot { expr, .. } | Data::Sub { expr, .. } => Rc::ptr_eq(expr, n),
-            Data::Binary { op: pop, right, .. } => binary_precedence_parens(pop, op, Rc::ptr_eq(right, n)),
-            Data::Assign { op: pop, right, .. } => binary_precedence_parens(pop, op, Rc::ptr_eq(right, n)),
-            Data::DefaultAssign { right, .. } => binary_precedence_parens("=", op, Rc::ptr_eq(right, n)),
+            Data::Binary { op: pop, right, .. } => {
+                binary_precedence_parens(pop, op, Rc::ptr_eq(right, n))
+            }
+            Data::Assign { op: pop, right, .. } => {
+                binary_precedence_parens(pop, op, Rc::ptr_eq(right, n))
+            }
+            Data::DefaultAssign { right, .. } => {
+                binary_precedence_parens("=", op, Rc::ptr_eq(right, n))
+            }
             Data::PrivateIn { value, .. } => {
                 let pp = precedence("in");
                 let sp = precedence(op);
@@ -376,7 +494,9 @@ impl Walk<'_> {
                 return true;
             }
         }
-        let Some(p) = self.parent(0) else { return false };
+        let Some(p) = self.parent(0) else {
+            return false;
+        };
         match &p.data {
             Data::Unary { .. } => true,
             Data::Binary { .. } | Data::DefaultAssign { .. } => true,
@@ -411,16 +531,28 @@ impl Walk<'_> {
             }
             let edge = match &p.data {
                 Data::Seq { exprs } => exprs.first().is_some_and(|e| Rc::ptr_eq(e, node)),
-                Data::Call { expr, is_new: false, .. } => Rc::ptr_eq(expr, node),
+                Data::Call {
+                    expr,
+                    is_new: false,
+                    ..
+                } => Rc::ptr_eq(expr, node),
                 Data::TaggedTemplate { tag, .. } => Rc::ptr_eq(tag, node),
-                Data::Dot { expr, private: false, .. } | Data::Sub { expr, .. } | Data::Chain { expr } => {
-                    Rc::ptr_eq(expr, node)
+                Data::Dot {
+                    expr,
+                    private: false,
+                    ..
                 }
+                | Data::Sub { expr, .. }
+                | Data::Chain { expr } => Rc::ptr_eq(expr, node),
                 Data::Cond { cond, .. } => Rc::ptr_eq(cond, node),
-                Data::Binary { left, .. } | Data::Assign { left, .. } | Data::DefaultAssign { left, .. } => {
-                    Rc::ptr_eq(left, node)
-                }
-                Data::Unary { expr, prefix: false, .. } => Rc::ptr_eq(expr, node),
+                Data::Binary { left, .. }
+                | Data::Assign { left, .. }
+                | Data::DefaultAssign { left, .. } => Rc::ptr_eq(left, node),
+                Data::Unary {
+                    expr,
+                    prefix: false,
+                    ..
+                } => Rc::ptr_eq(expr, node),
                 _ => false,
             };
             if !edge {
@@ -436,7 +568,11 @@ impl Walk<'_> {
 /// `AST_Arrow.is_braceless()`: the body is one `return` with a value.
 fn braceless_value(n: &N) -> Option<&N> {
     match &n.data {
-        Data::Func { kind: FuncKind::Arrow, body, .. } => match body.first().map(|s| &s.data) {
+        Data::Func {
+            kind: FuncKind::Arrow,
+            body,
+            ..
+        } => match body.first().map(|s| &s.data) {
             Some(Data::Return { value: Some(v) }) => Some(v),
             _ => None,
         },
@@ -521,10 +657,15 @@ mod tests {
     /// `SIZE_JSON` names (`node tools/size.mjs --files ...`).
     fn fixture() -> serde_json::Value {
         if let Ok(path) = std::env::var("SIZE_JSON") {
-            return serde_json::from_str(&std::fs::read_to_string(path).expect("SIZE_JSON")).unwrap();
+            return serde_json::from_str(&std::fs::read_to_string(path).expect("SIZE_JSON"))
+                .unwrap();
         }
-        let committed = std::fs::read_to_string(root().join("compress/tests/size.json")).expect("size.json");
-        let live = if root().join("oracle/node_modules/terser/lib/size.js").exists() {
+        let committed =
+            std::fs::read_to_string(root().join("compress/tests/size.json")).expect("size.json");
+        let live = if root()
+            .join("oracle/node_modules/terser/lib/size.js")
+            .exists()
+        {
             std::process::Command::new("node")
                 .arg(root().join("tools/size.mjs"))
                 .output()
@@ -535,7 +676,10 @@ mod tests {
             None
         };
         if let Some(live) = &live {
-            assert!(live == &committed, "compress/tests/size.json is stale: node tools/size.mjs compress/tests/size.json");
+            assert!(
+                live == &committed,
+                "compress/tests/size.json is stale: node tools/size.mjs compress/tests/size.json"
+            );
         }
         serde_json::from_str(live.as_deref().unwrap_or(&committed)).unwrap()
     }
@@ -545,10 +689,23 @@ mod tests {
         match (parent.map(|p| &p.data), &n.data) {
             (Some(Data::Try { body, .. }), _) if Rc::ptr_eq(body, n) => ty = "TryBlock".into(),
             (Some(Data::Catch { .. } | Data::Finally { .. }), Data::Block { .. }) => return None,
-            (Some(Data::Defs { kind: DefKind::Using, .. }), Data::VarDef { .. }) => ty = "UsingDef".into(),
-            (Some(Data::Prop { method: Some(ast::MethodKind::Method), .. }), Data::Func { kind: FuncKind::Expr, .. }) => {
-                ty = "Accessor".into()
-            }
+            (
+                Some(Data::Defs {
+                    kind: DefKind::Using,
+                    ..
+                }),
+                Data::VarDef { .. },
+            ) => ty = "UsingDef".into(),
+            (
+                Some(Data::Prop {
+                    method: Some(ast::MethodKind::Method),
+                    ..
+                }),
+                Data::Func {
+                    kind: FuncKind::Expr,
+                    ..
+                },
+            ) => ty = "Accessor".into(),
             _ => {}
         }
         Some(match &n.data {
@@ -564,7 +721,11 @@ mod tests {
     fn pre_order(n: &N, parent: Option<&N>, out: &mut Vec<(String, usize)>) {
         if let Some(l) = label(n, parent) {
             // A method's value is an `AST_Accessor` in terser; the port needs the parent to tell.
-            let stack: Vec<N> = parent.filter(|p| matches!(p.data, Data::Prop { .. })).into_iter().cloned().collect();
+            let stack: Vec<N> = parent
+                .filter(|p| matches!(p.data, Data::Prop { .. }))
+                .into_iter()
+                .cloned()
+                .collect();
             out.push((l, size_in(n, &stack, false)));
         }
         ast::walk_children(n, &mut |c| pre_order(c, Some(n), out));
@@ -582,10 +743,19 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|p| (p[0].as_str().unwrap().to_string(), p[1].as_u64().unwrap() as usize))
+                .map(|p| {
+                    (
+                        p[0].as_str().unwrap().to_string(),
+                        p[1].as_u64().unwrap() as usize,
+                    )
+                })
                 .collect();
             if got.len() != want.len() {
-                failures.push(format!("{src:?}: {} nodes, terser {}", got.len(), want.len()));
+                failures.push(format!(
+                    "{src:?}: {} nodes, terser {}",
+                    got.len(),
+                    want.len()
+                ));
             }
             for ((gl, gs), (wl, ws)) in got.iter().zip(&want) {
                 if gl != wl {

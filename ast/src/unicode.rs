@@ -1249,15 +1249,35 @@ mod tests {
     #[test]
     fn tables_are_terser_5_46_2() {
         // Not in Unicode 8.0: ID_Start U+1C80, U+0860 and U+1E900; ID_Continue U+0897.
-        assert!(!is_identifier_start('\u{1c80}') && !is_identifier_start('\u{860}') && !is_identifier_start('\u{1e900}'));
+        assert!(
+            !is_identifier_start('\u{1c80}')
+                && !is_identifier_start('\u{860}')
+                && !is_identifier_start('\u{1e900}')
+        );
         assert!(!is_identifier_char('\u{1c80}') && !is_identifier_char('\u{897}'));
         // In it.
-        assert!(is_identifier_start('\u{1c4d}') && is_identifier_start('\u{20000}') && is_identifier_start('\u{1d49c}'));
-        assert!(is_identifier_char('\u{200c}') && is_identifier_char('\u{200d}') && is_identifier_char('\u{b7}'));
-        assert!(is_identifier_start('$') && is_identifier_start('_') && !is_identifier_start('0') && is_identifier_char('0'));
+        assert!(
+            is_identifier_start('\u{1c4d}')
+                && is_identifier_start('\u{20000}')
+                && is_identifier_start('\u{1d49c}')
+        );
+        assert!(
+            is_identifier_char('\u{200c}')
+                && is_identifier_char('\u{200d}')
+                && is_identifier_char('\u{b7}')
+        );
+        assert!(
+            is_identifier_start('$')
+                && is_identifier_start('_')
+                && !is_identifier_start('0')
+                && is_identifier_char('0')
+        );
         for (lo, hi) in ID_START.iter().chain(ID_CONTINUE) {
             assert!(lo <= hi);
         }
-        assert!(ID_START.windows(2).all(|w| w[0].1 < w[1].0) && ID_CONTINUE.windows(2).all(|w| w[0].1 < w[1].0));
+        assert!(
+            ID_START.windows(2).all(|w| w[0].1 < w[1].0)
+                && ID_CONTINUE.windows(2).all(|w| w[0].1 < w[1].0)
+        );
     }
 }

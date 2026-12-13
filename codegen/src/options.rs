@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 /// The `comments` option after `OutputStream` turns it into a filter.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Comments {
     /// A falsy value: `comment_filter` is `return_false` and `append_comments` is a no-op.
     None,
@@ -13,7 +13,21 @@ pub enum Comments {
     All,
     /// A RegExp, or a string of the form `/.../flags`; tested against the comment value
     /// of every comment but a shebang.
-    Regex(regex::Regex),
+    Regex(regress::Regex),
+    /// Rust counterpart for a function-valued `format.comments` filter.
+    Callback(std::sync::Arc<dyn Fn(&ast::Comment) -> bool + Send + Sync>),
+}
+
+impl std::fmt::Debug for Comments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("None"),
+            Self::Some => f.write_str("Some"),
+            Self::All => f.write_str("All"),
+            Self::Regex(regex) => f.debug_tuple("Regex").field(regex).finish(),
+            Self::Callback(_) => f.write_str("Callback"),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -108,25 +122,18 @@ fn number(v: &Value) -> f64 {
 
 /// A JavaScript RegExp source and flags as a Rust regex. `g` and `y` only change
 /// `lastIndex`, which a fresh `test` per comment does not see in the cases ported.
-fn js_regex(source: &str, flags: &str) -> Option<regex::Regex> {
-    let mut prefix = String::new();
-    for f in flags.chars() {
-        match f {
-            'i' => prefix.push('i'),
-            'm' => prefix.push('m'),
-            's' => prefix.push('s'),
-            _ => {}
-        }
-    }
-    let pattern = if prefix.is_empty() { source.to_string() } else { format!("(?{prefix}){source}") };
-    regex::Regex::new(&pattern).ok()
+fn js_regex(source: &str, flags: &str) -> Option<regress::Regex> {
+    let flags = regress::Flags::new(flags.chars().map(|flag| flag as u32));
+    regress::Regex::with_flags(source, flags).ok()
 }
 
 impl OutputOptions {
     /// `OutputStream(options)` on an options object (`defaults(options, {...})`).
     pub fn from_json(value: &Value) -> Self {
         let mut o = Self::default();
-        let Some(map) = value.as_object() else { return o };
+        let Some(map) = value.as_object() else {
+            return o;
+        };
         let get = |k: &str| map.get(k);
         let flag = |k: &str, d: bool| get(k).map_or(d, truthy);
         o.ascii_only = flag("ascii_only", o.ascii_only);
@@ -181,7 +188,11 @@ impl OutputOptions {
     /// The format options `minify` builds from its own options: `format` (or the legacy
     /// `output`), then `set_shorthand` for `ecma`, `ie8` and `safari10`.
     pub fn from_minify(options: &Value) -> Self {
-        let mut format = match options.get("format").filter(|v| truthy(v)).or_else(|| options.get("output").filter(|v| truthy(v))) {
+        let mut format = match options
+            .get("format")
+            .filter(|v| truthy(v))
+            .or_else(|| options.get("output").filter(|v| truthy(v)))
+        {
             Some(Value::Object(m)) => m.clone(),
             _ => serde_json::Map::new(),
         };

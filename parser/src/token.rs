@@ -36,10 +36,22 @@ pub struct PErr {
 
 impl PErr {
     pub fn msg(message: impl Into<String>, line: u32, col: u32, pos: u32) -> Self {
-        Self { message: message.into(), line, col, pos, eof: false }
+        Self {
+            message: message.into(),
+            line,
+            col,
+            pos,
+            eof: false,
+        }
     }
     pub fn eof() -> Self {
-        Self { message: String::new(), line: 0, col: 0, pos: 0, eof: true }
+        Self {
+            message: String::new(),
+            line: 0,
+            col: 0,
+            pos: 0,
+            eof: true,
+        }
     }
 }
 
@@ -116,7 +128,7 @@ pub fn js_num_to_string(n: f64) -> String {
 /// Significant digits and the power of ten of the last digit (`value = int(digits) * 10^exp`).
 fn ryu_digits(raw: &str) -> (String, i32) {
     let (mant, exp_adj) = if let Some(e) = raw.find(['e', 'E']) {
-        ( &raw[..e], raw[e + 1..].parse::<i32>().unwrap_or(0) )
+        (&raw[..e], raw[e + 1..].parse::<i32>().unwrap_or(0))
     } else {
         (raw, 0)
     };
@@ -155,19 +167,32 @@ struct JsCh {
 
 impl JsCh {
     fn empty() -> Self {
-        Self { units: [0, 0], len: 0 }
+        Self {
+            units: [0, 0],
+            len: 0,
+        }
     }
     fn one(u: u16) -> Self {
-        Self { units: [u, 0], len: 1 }
+        Self {
+            units: [u, 0],
+            len: 1,
+        }
     }
     fn two(a: u16, b: u16) -> Self {
-        Self { units: [a, b], len: 2 }
+        Self {
+            units: [a, b],
+            len: 2,
+        }
     }
     fn is_empty(self) -> bool {
         self.len == 0
     }
     fn code0(self) -> Option<u16> {
-        if self.len == 0 { None } else { Some(self.units[0]) }
+        if self.len == 0 {
+            None
+        } else {
+            Some(self.units[0])
+        }
     }
     fn slice(self) -> [u16; 2] {
         self.units
@@ -176,7 +201,8 @@ impl JsCh {
         String::from_utf16_lossy(&self.units[..self.len as usize])
     }
     fn eq(self, s: &str) -> bool {
-        s.encode_utf16().eq(self.units[..self.len as usize].iter().copied())
+        s.encode_utf16()
+            .eq(self.units[..self.len as usize].iter().copied())
     }
     fn is_u(self, u: u16) -> bool {
         self.len == 1 && self.units[0] == u
@@ -199,9 +225,9 @@ fn jsch_char(ch: &JsCh) -> Option<char> {
     match ch.len {
         0 => None,
         1 => Some(char::from_u32(ch.units[0] as u32).unwrap_or('\u{fffd}')),
-        _ if is_high(ch.units[0]) && is_low(ch.units[1]) => {
-            char::from_u32(0x10000 + ((ch.units[0] as u32 - 0xd800) << 10) + (ch.units[1] as u32 - 0xdc00))
-        }
+        _ if is_high(ch.units[0]) && is_low(ch.units[1]) => char::from_u32(
+            0x10000 + ((ch.units[0] as u32 - 0xd800) << 10) + (ch.units[1] as u32 - 0xdc00),
+        ),
         _ => None,
     }
 }
@@ -228,12 +254,18 @@ fn is_legacy_octal_literal(s: &str) -> bool {
 /// `/^0o[0-7]+$/i`.
 fn is_octal_literal(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() > 2 && b[0] == b'0' && (b[1] | 0x20) == b'o' && b[2..].iter().all(|c| (b'0'..=b'7').contains(c))
+    b.len() > 2
+        && b[0] == b'0'
+        && (b[1] | 0x20) == b'o'
+        && b[2..].iter().all(|c| (b'0'..=b'7').contains(c))
 }
 /// `/^0b[01]+$/i`.
 fn is_binary_literal(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() > 2 && b[0] == b'0' && (b[1] | 0x20) == b'b' && b[2..].iter().all(|c| matches!(c, b'0' | b'1'))
+    b.len() > 2
+        && b[0] == b'0'
+        && (b[1] | 0x20) == b'b'
+        && b[2..].iter().all(|c| matches!(c, b'0' | b'1'))
 }
 /// `/^\d*\.?\d*(?:e[+-]?\d*(?:\d\.?|\.?\d)\d*)?$/i` on an ASCII string (`read_num` only
 /// takes ASCII characters): digits with at most one dot, then optionally `e`, a sign, and
@@ -241,7 +273,10 @@ fn is_binary_literal(s: &str) -> bool {
 fn is_decimal_literal(s: &str) -> bool {
     let b = s.as_bytes();
     debug_assert!(b.is_ascii());
-    let digits_one_dot = |part: &[u8]| part.iter().all(|c| c.is_ascii_digit() || *c == b'.') && part.iter().filter(|c| **c == b'.').count() <= 1;
+    let digits_one_dot = |part: &[u8]| {
+        part.iter().all(|c| c.is_ascii_digit() || *c == b'.')
+            && part.iter().filter(|c| **c == b'.').count() <= 1
+    };
     let (mantissa, exp) = match b.iter().position(|c| (c | 0x20) == b'e') {
         Some(e) => (&b[..e], Some(&b[e + 1..])),
         None => (b, None),
@@ -259,12 +294,18 @@ fn is_decimal_literal(s: &str) -> bool {
 /// `/^(0[xob])?[0-9a-f]+n$/i`.
 fn is_bigint_literal(s: &str) -> bool {
     let b = s.as_bytes();
-    let Some((n, body)) = b.split_last() else { return false };
+    let Some((n, body)) = b.split_last() else {
+        return false;
+    };
     if (n | 0x20) != b'n' {
         return false;
     }
     let hex = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_hexdigit);
-    hex(body) || (body.len() > 2 && body[0] == b'0' && matches!(body[1] | 0x20, b'x' | b'o' | b'b') && hex(&body[2..]))
+    hex(body)
+        || (body.len() > 2
+            && body[0] == b'0'
+            && matches!(body[1] | 0x20, b'x' | b'o' | b'b')
+            && hex(&body[2..]))
 }
 
 fn parse_int_f64(s: &str, radix: u32) -> f64 {
@@ -319,8 +360,7 @@ fn js_trim(s: &str) -> &str {
     s.trim_matches(|c: char| {
         matches!(
             c,
-            ' '
-                | '\t'
+            ' ' | '\t'
                 | '\n'
                 | '\r'
                 | '\u{000b}'
@@ -451,9 +491,11 @@ fn parse_js_number(num: &str, allow_e: bool) -> Option<f64> {
 
 fn is_ws(ch: &JsCh) -> bool {
     match ch.code0() {
-        Some(0x20 | 0xa0 | 0x0a | 0x0d | 0x09 | 0x0c | 0x0b | 0x200b | 0x2000 | 0x2001
-            | 0x2002 | 0x2003 | 0x2004 | 0x2005 | 0x2006 | 0x2007 | 0x2008 | 0x2009
-            | 0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff) => ch.len == 1,
+        Some(
+            0x20 | 0xa0 | 0x0a | 0x0d | 0x09 | 0x0c | 0x0b | 0x200b | 0x2000 | 0x2001 | 0x2002
+            | 0x2003 | 0x2004 | 0x2005 | 0x2006 | 0x2007 | 0x2008 | 0x2009 | 0x200a | 0x2028
+            | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff,
+        ) => ch.len == 1,
         _ => false,
     }
 }
@@ -463,10 +505,36 @@ fn is_nl(ch: &JsCh) -> bool {
 fn is_keyword(w: &str) -> bool {
     matches!(
         w.as_bytes(),
-        b"break" | b"case" | b"catch" | b"class" | b"const" | b"continue" | b"debugger" | b"default"
-            | b"delete" | b"do" | b"else" | b"export" | b"extends" | b"finally" | b"for" | b"function"
-            | b"if" | b"in" | b"instanceof" | b"let" | b"new" | b"return" | b"switch" | b"throw" | b"try"
-            | b"typeof" | b"var" | b"void" | b"while" | b"with"
+        b"break"
+            | b"case"
+            | b"catch"
+            | b"class"
+            | b"const"
+            | b"continue"
+            | b"debugger"
+            | b"default"
+            | b"delete"
+            | b"do"
+            | b"else"
+            | b"export"
+            | b"extends"
+            | b"finally"
+            | b"for"
+            | b"function"
+            | b"if"
+            | b"in"
+            | b"instanceof"
+            | b"let"
+            | b"new"
+            | b"return"
+            | b"switch"
+            | b"throw"
+            | b"try"
+            | b"typeof"
+            | b"var"
+            | b"void"
+            | b"while"
+            | b"with"
     )
 }
 fn is_keyword_atom(w: &str) -> bool {
@@ -476,16 +544,64 @@ pub fn is_reserved(w: &str) -> bool {
     is_keyword(w) || is_keyword_atom(w) || matches!(w, "enum" | "import" | "super" | "this")
 }
 fn is_kw_before_expr(w: &str) -> bool {
-    matches!(w.as_bytes(), b"return" | b"new" | b"delete" | b"throw" | b"else" | b"case" | b"yield" | b"await")
+    matches!(
+        w.as_bytes(),
+        b"return" | b"new" | b"delete" | b"throw" | b"else" | b"case" | b"yield" | b"await"
+    )
 }
 fn is_operator_word(w: &str) -> bool {
     matches!(
         w.as_bytes(),
-        b"in" | b"instanceof" | b"typeof" | b"new" | b"void" | b"delete" | b"++" | b"--" | b"+" | b"-"
-            | b"!" | b"~" | b"&" | b"|" | b"^" | b"*" | b"**" | b"/" | b"%" | b">>" | b"<<" | b">>>" | b"<"
-            | b">" | b"<=" | b">=" | b"==" | b"===" | b"!=" | b"!==" | b"?" | b"=" | b"+=" | b"-=" | b"||="
-            | b"&&=" | b"??=" | b"/=" | b"*=" | b"**=" | b"%=" | b">>=" | b"<<=" | b">>>=" | b"|=" | b"^="
-            | b"&=" | b"&&" | b"??" | b"||"
+        b"in"
+            | b"instanceof"
+            | b"typeof"
+            | b"new"
+            | b"void"
+            | b"delete"
+            | b"++"
+            | b"--"
+            | b"+"
+            | b"-"
+            | b"!"
+            | b"~"
+            | b"&"
+            | b"|"
+            | b"^"
+            | b"*"
+            | b"**"
+            | b"/"
+            | b"%"
+            | b">>"
+            | b"<<"
+            | b">>>"
+            | b"<"
+            | b">"
+            | b"<="
+            | b">="
+            | b"=="
+            | b"==="
+            | b"!="
+            | b"!=="
+            | b"?"
+            | b"="
+            | b"+="
+            | b"-="
+            | b"||="
+            | b"&&="
+            | b"??="
+            | b"/="
+            | b"*="
+            | b"**="
+            | b"%="
+            | b">>="
+            | b"<<="
+            | b">>>="
+            | b"|="
+            | b"^="
+            | b"&="
+            | b"&&"
+            | b"??"
+            | b"||"
     )
 }
 fn is_unary_postfix(w: &str) -> bool {
@@ -732,7 +848,9 @@ static ASCII_CLASS: [u8; 128] = ascii_classes();
 fn plain_string_run(text: &[u16], quote: u16) -> usize {
     for (i, &u) in text.iter().enumerate() {
         if u < 0x80 {
-            if ASCII_CLASS[u as usize] & C_STR != 0 && (u == quote || u == b'\\' as u16 || u == 0x0a || u == 0x0d) {
+            if ASCII_CLASS[u as usize] & C_STR != 0
+                && (u == quote || u == b'\\' as u16 || u == 0x0a || u == 0x0d)
+            {
                 return i;
             }
         } else if (0xd800..=0xdfff).contains(&u) || u == 0x2028 || u == 0x2029 {
@@ -751,7 +869,8 @@ fn is_ascii_id_char(u: u16) -> bool {
 fn is_ws_unit(u: u16) -> bool {
     matches!(
         u,
-        0x20 | 0xa0 | 0x0a | 0x0d | 0x09 | 0x0c | 0x0b | 0x200b | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff
+        0x20 | 0xa0 | 0x0a | 0x0d | 0x09 | 0x0c | 0x0b | 0x200b | 0x2000
+            ..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff
     )
 }
 fn is_nl_unit(u: u16) -> bool {
@@ -792,6 +911,7 @@ pub struct LiveTok {
 
 pub struct Tokenizer<'a> {
     src: &'a str,
+    filename: String,
     text: Vec<u16>,
     /// For each non-ASCII character of the source, the UTF-16 position after it and the
     /// number of bytes by which byte offsets are ahead of UTF-16 positions from there on.
@@ -848,6 +968,15 @@ pub struct Tokenizer<'a> {
 
 impl<'a> Tokenizer<'a> {
     pub fn new(src: &'a str, html5_comments: bool, shebang: bool) -> Self {
+        Self::new_with_filename(src, html5_comments, shebang, "0")
+    }
+
+    pub fn new_with_filename(
+        src: &'a str,
+        html5_comments: bool,
+        shebang: bool,
+        filename: &str,
+    ) -> Self {
         let bytes = src.as_bytes();
         let mut text: Vec<u16> = Vec::with_capacity(bytes.len());
         let mut nonascii = Vec::new();
@@ -875,9 +1004,12 @@ impl<'a> Tokenizer<'a> {
             }
         }
         let n = text.len();
-        let na_hi = nonascii.first().map_or(usize::MAX, |e: &(u32, u32)| e.0 as usize);
+        let na_hi = nonascii
+            .first()
+            .map_or(usize::MAX, |e: &(u32, u32)| e.0 as usize);
         let mut tz = Self {
             src,
+            filename: filename.to_owned(),
             text,
             nonascii,
             na_cursor: 0,
@@ -937,7 +1069,14 @@ impl<'a> Tokenizer<'a> {
             }
         }
         self.na_cursor = c;
-        (self.na_lo, self.na_delta) = if c == 0 { (0, 0) } else { (self.nonascii[c - 1].0 as usize, self.nonascii[c - 1].1 as usize) };
+        (self.na_lo, self.na_delta) = if c == 0 {
+            (0, 0)
+        } else {
+            (
+                self.nonascii[c - 1].0 as usize,
+                self.nonascii[c - 1].1 as usize,
+            )
+        };
         self.na_hi = self.nonascii.get(c).map_or(usize::MAX, |e| e.0 as usize);
         pos + self.na_delta
     }
@@ -960,7 +1099,11 @@ impl<'a> Tokenizer<'a> {
     fn val_of<'t>(&'t self, value: &'t TokVal) -> Option<&'t str> {
         match value {
             TokVal::Static(s) => Some(s),
-            TokVal::Src(at, len) => Some(self.src.get(*at as usize..(*at + *len) as usize).unwrap_or("")),
+            TokVal::Src(at, len) => Some(
+                self.src
+                    .get(*at as usize..(*at + *len) as usize)
+                    .unwrap_or(""),
+            ),
             TokVal::Str(s) => Some(s),
             TokVal::Undef | TokVal::Num(_) => None,
         }
@@ -1005,6 +1148,7 @@ impl<'a> Tokenizer<'a> {
     pub fn materialize(&self, idx: usize) -> Tok {
         let t = &self.tokens[idx];
         Tok {
+            file: self.filename.clone(),
             line: t.line,
             col: t.col,
             pos: t.pos,
@@ -1025,12 +1169,16 @@ impl<'a> Tokenizer<'a> {
             0 => 0,
             slot => self.list_epoch[slot as usize - 1],
         };
-        t.snap_epoch != 0 && since(t.comments_before) <= t.snap_epoch && since(t.comments_after) <= t.snap_epoch
+        t.snap_epoch != 0
+            && since(t.comments_before) <= t.snap_epoch
+            && since(t.comments_after) <= t.snap_epoch
     }
 
     fn snap_valid(&self, t: &LiveTok, snap: &Tok) -> bool {
         // Nearly always: no comment on either side, now or then.
-        if self.list_slot[t.comments_before as usize] == 0 && self.list_slot[t.comments_after as usize] == 0 {
+        if self.list_slot[t.comments_before as usize] == 0
+            && self.list_slot[t.comments_after as usize] == 0
+        {
             return snap.nlb == t.nlb
                 && snap.comments_id == t.comments_before + 1
                 && snap.comments_after_id == t.comments_after + 1
@@ -1039,11 +1187,17 @@ impl<'a> Tokenizer<'a> {
         }
         let same = |list: u32, id: u32, had: &[Comment]| {
             let now = self.list(list);
-            id == list + 1 && now.len() == had.len() && now.first().map(|c| c.nlb) == had.first().map(|c| c.nlb)
+            id == list + 1
+                && now.len() == had.len()
+                && now.first().map(|c| c.nlb) == had.first().map(|c| c.nlb)
         };
         snap.nlb == t.nlb
             && same(t.comments_before, snap.comments_id, &snap.comments_before)
-            && same(t.comments_after, snap.comments_after_id, &snap.comments_after)
+            && same(
+                t.comments_after,
+                snap.comments_after_id,
+                &snap.comments_after,
+            )
     }
 
     /// [`Tokenizer::materialize`], shared: the nodes that start or end at a token hold one
@@ -1079,7 +1233,10 @@ impl<'a> Tokenizer<'a> {
             // One count is the `stale` list's own.
             if Rc::strong_count(old) > 1 {
                 let pos = self.tokens[*idx].pos;
-                out.insert(Rc::as_ptr(old) as usize, self.index_of_pos(pos).unwrap_or(*idx));
+                out.insert(
+                    Rc::as_ptr(old) as usize,
+                    self.index_of_pos(pos).unwrap_or(*idx),
+                );
                 at.push(pos);
             }
         }
@@ -1148,7 +1305,11 @@ impl<'a> Tokenizer<'a> {
     pub fn val_is(&self, idx: usize, v: &str) -> bool {
         match &self.tokens[idx].value {
             TokVal::Static(s) => *s == v,
-            TokVal::Src(at, len) => *len as usize == v.len() && self.src.as_bytes().get(*at as usize..(*at + *len) as usize) == Some(v.as_bytes()),
+            TokVal::Src(at, len) => {
+                *len as usize == v.len()
+                    && self.src.as_bytes().get(*at as usize..(*at + *len) as usize)
+                        == Some(v.as_bytes())
+            }
             TokVal::Str(s) => **s == *v,
             TokVal::Undef | TokVal::Num(_) => false,
         }
@@ -1268,7 +1429,10 @@ impl<'a> Tokenizer<'a> {
 
     fn find_eol(&self) -> Option<usize> {
         let from = self.pos.min(self.text.len());
-        self.text[from..].iter().position(|&u| is_nl_unit(u)).map(|i| i + from)
+        self.text[from..]
+            .iter()
+            .position(|&u| is_nl_unit(u))
+            .map(|i| i + from)
     }
 
     fn find_str(&self, what: &str) -> Option<usize> {
@@ -1339,7 +1503,8 @@ impl<'a> Tokenizer<'a> {
         self.epoch += 1;
         ast::note_comment(ty, &value);
         let id = self.next_comment_id;
-        self.list_mut(self.comments_before).push(Comment { id, ty, value, nlb });
+        self.list_mut(self.comments_before)
+            .push(Comment { id, ty, value, nlb });
         self.next_comment_id += 1;
     }
 
@@ -1375,7 +1540,11 @@ impl<'a> Tokenizer<'a> {
             if is_nl(&ch) {
                 return (Some(ch.as_string()), pos);
             } else if in_ml {
-                let n1 = if pos + 1 < self.text.len() { self.full_char_at(pos + 1) } else { JsCh::empty() };
+                let n1 = if pos + 1 < self.text.len() {
+                    self.full_char_at(pos + 1)
+                } else {
+                    JsCh::empty()
+                };
                 if ch.eq("*") && n1.eq("/") {
                     pos += 2;
                     in_ml = false;
@@ -1384,13 +1553,21 @@ impl<'a> Tokenizer<'a> {
                 }
             } else if !is_ws(&ch) {
                 if ch.eq("/") {
-                    let next = if pos + 1 < self.text.len() { self.full_char_at(pos + 1) } else { JsCh::empty() };
+                    let next = if pos + 1 < self.text.len() {
+                        self.full_char_at(pos + 1)
+                    } else {
+                        JsCh::empty()
+                    };
                     if next.eq("/") {
                         // terser: `pos = find_eol()`, which searches from `S.pos`, the
                         // tokenizer's position, not from this scan's.
                         let eol = self.find_eol();
                         let p = eol.unwrap_or(usize::MAX);
-                        let ch = if eol.is_some() { Some(self.full_char_at(p).as_string()) } else { Some(String::new()) };
+                        let ch = if eol.is_some() {
+                            Some(self.full_char_at(p).as_string())
+                        } else {
+                            Some(String::new())
+                        };
                         return (ch, if eol.is_some() { p } else { usize::MAX });
                     } else if next.eq("*") {
                         in_ml = true;
@@ -1422,7 +1599,11 @@ impl<'a> Tokenizer<'a> {
         if is_identifier_start(&jsch) {
             // sticky /in(?:stanceof)?/y at pos
             if self.looking_at_from(pos, "in") {
-                let after_pos = if self.looking_at_from(pos, "instanceof") { pos + "instanceof".len() } else { pos + "in".len() };
+                let after_pos = if self.looking_at_from(pos, "instanceof") {
+                    pos + "instanceof".len()
+                } else {
+                    pos + "in".len()
+                };
                 let after = self.full_char_at(after_pos);
                 if !is_identifier_char(&after) && !after.eq("\\") {
                     return false;
@@ -1458,7 +1639,9 @@ impl<'a> Tokenizer<'a> {
         let start = self.tokpos;
         let mut i = 0usize;
         loop {
-            let Some(&code) = self.text.get(self.pos) else { break };
+            let Some(&code) = self.text.get(self.pos) else {
+                break;
+            };
             if is_big_int {
                 break;
             }
@@ -1504,7 +1687,9 @@ impl<'a> Tokenizer<'a> {
                     is_big_int = true;
                     true
                 } else {
-                    (48..=57).contains(&code) || (97..=102).contains(&code) || (65..=70).contains(&code)
+                    (48..=57).contains(&code)
+                        || (97..=102).contains(&code)
+                        || (65..=70).contains(&code)
                 }
             };
             if !accept {
@@ -1535,7 +1720,9 @@ impl<'a> Tokenizer<'a> {
         }
         if numeric_separator {
             if num.ends_with('_') {
-                return Err(self.parse_error("Numeric separators are not allowed at the end of numeric literals"));
+                return Err(self.parse_error(
+                    "Numeric separators are not allowed at the end of numeric literals",
+                ));
             } else if num.contains("__") {
                 return Err(self.parse_error("Only one underscore is allowed as numeric separator"));
             }
@@ -1546,7 +1733,12 @@ impl<'a> Tokenizer<'a> {
             let allow_e = is_hex_literal(without_n);
             let valid = parse_js_number(without_n, allow_e);
             if !has_dot && is_bigint_literal(&num) && valid.is_some() {
-                return Ok(self.push_token(TT::BigInt, TokVal::Str(without_n.into()), false, false));
+                return Ok(self.push_token(
+                    TT::BigInt,
+                    TokVal::Str(without_n.into()),
+                    false,
+                    false,
+                ));
             }
             return Err(self.parse_error("Invalid or unexpected token"));
         }
@@ -1579,7 +1771,12 @@ impl<'a> Tokenizer<'a> {
         String::from_utf16(units).unwrap_or_else(|_| String::from_utf16_lossy(units))
     }
 
-    fn read_escaped_char(&mut self, in_string: bool, strict_hex: bool, template_string: bool) -> Result<JsCh, PErr> {
+    fn read_escaped_char(
+        &mut self,
+        in_string: bool,
+        strict_hex: bool,
+        template_string: bool,
+    ) -> Result<JsCh, PErr> {
         let ch = self.next_ch(true, in_string)?;
         let code = ch.code0().unwrap_or(0);
         match code {
@@ -1630,7 +1827,9 @@ impl<'a> Tokenizer<'a> {
             if template_string && strict_hex {
                 let represents_null = ch.eq("0") && !Self::is_octal_ch(&self.peek_ch());
                 if !represents_null {
-                    return Err(self.parse_error("Octal escape sequences are not allowed in template strings"));
+                    return Err(self.parse_error(
+                        "Octal escape sequences are not allowed in template strings",
+                    ));
                 }
             }
             return self.read_octal_escape_sequence(ch.as_string(), strict_hex);
@@ -1638,7 +1837,11 @@ impl<'a> Tokenizer<'a> {
         Ok(ch)
     }
 
-    fn read_octal_escape_sequence(&mut self, mut ch: String, strict_octal: bool) -> Result<JsCh, PErr> {
+    fn read_octal_escape_sequence(
+        &mut self,
+        mut ch: String,
+        strict_octal: bool,
+    ) -> Result<JsCh, PErr> {
         let p = self.peek_ch();
         if Self::is_octal_ch(&p) {
             ch.push_str(&self.next_ch(true, false)?.as_string());
@@ -1651,14 +1854,22 @@ impl<'a> Tokenizer<'a> {
             return Ok(JsCh::one(0));
         }
         if !ch.is_empty() && self.has_directive("use strict") && strict_octal {
-            return Err(self.parse_error("Legacy octal escape sequences are not allowed in strict mode"));
+            return Err(
+                self.parse_error("Legacy octal escape sequences are not allowed in strict mode")
+            );
         }
         let v = u32::from_str_radix(&ch, 8).unwrap_or(0);
         Ok(Self::from_char_code_units(v))
     }
 
     fn hex_bytes(&mut self, mut n: usize, strict_hex: bool) -> Result<u32, PErr> {
-        let hex = |u: u16| if u < 0x80 { (u as u8 as char).to_digit(16) } else { None };
+        let hex = |u: u16| {
+            if u < 0x80 {
+                (u as u8 as char).to_digit(16)
+            } else {
+                None
+            }
+        };
         let mut num: u32 = 0;
         while n > 0 {
             if !strict_hex && self.text.get(self.pos).and_then(|&u| hex(u)).is_none() {
@@ -1677,11 +1888,17 @@ impl<'a> Tokenizer<'a> {
     fn finish_units(units: Vec<u16>) -> (TokVal, Option<Vec<u16>>) {
         if units.iter().all(|&u| u < 0x80) {
             let bytes: Vec<u8> = units.iter().map(|&u| u as u8).collect();
-            return (TokVal::Str(String::from_utf8(bytes).unwrap_or_default().into()), None);
+            return (
+                TokVal::Str(String::from_utf8(bytes).unwrap_or_default().into()),
+                None,
+            );
         }
         match String::from_utf16(&units) {
             Ok(s) => (TokVal::Str(s.into()), None),
-            Err(_) => (TokVal::Str(String::from_utf16_lossy(&units).into()), Some(units)),
+            Err(_) => (
+                TokVal::Str(String::from_utf16_lossy(&units).into()),
+                Some(units),
+            ),
         }
     }
 
@@ -1709,11 +1926,21 @@ impl<'a> Tokenizer<'a> {
             ret.extend_from_slice(&self.text[from..from + run]);
             self.pos += run;
             self.col += run as u32;
-            let ch = self.next_ch(true, true).map_err(|e| if e.eof { self.parse_error("Unterminated string constant") } else { e })?;
+            let ch = self.next_ch(true, true).map_err(|e| {
+                if e.eof {
+                    self.parse_error("Unterminated string constant")
+                } else {
+                    e
+                }
+            })?;
             if ch.eq("\\") {
-                let esc = self
-                    .read_escaped_char(true, true, false)
-                    .map_err(|e| if e.eof { self.parse_error("Unterminated string constant") } else { e })?;
+                let esc = self.read_escaped_char(true, true, false).map_err(|e| {
+                    if e.eof {
+                        self.parse_error("Unterminated string constant")
+                    } else {
+                        e
+                    }
+                })?;
                 ret.extend_from_slice(&esc.units[..esc.len as usize]);
             } else if ch.eq("\r") || ch.eq("\n") {
                 return Err(self.parse_error("Unterminated string constant"));
@@ -1743,8 +1970,18 @@ impl<'a> Tokenizer<'a> {
         let mut plain = true;
         let mut content: Vec<u16> = Vec::new();
         let mut raw: Vec<u16> = Vec::new();
-        let ty = if begin { TT::TemplateHead } else { TT::TemplateCont };
-        self.next_ch(true, true).map_err(|e| if e.eof { self.parse_error("Unterminated template") } else { e })?;
+        let ty = if begin {
+            TT::TemplateHead
+        } else {
+            TT::TemplateCont
+        };
+        self.next_ch(true, true).map_err(|e| {
+            if e.eof {
+                self.parse_error("Unterminated template")
+            } else {
+                e
+            }
+        })?;
         let seg_start = self.pos;
         let (seg_end, template_end) = loop {
             // The characters up to the next backquote, `$`, escape, line terminator or surrogate.
@@ -1769,7 +2006,13 @@ impl<'a> Tokenizer<'a> {
             }
             let at = self.pos;
             let unit = self.text.get(at).copied();
-            let mut ch = self.next_ch(true, true).map_err(|e| if e.eof { self.parse_error("Unterminated template") } else { e })?;
+            let mut ch = self.next_ch(true, true).map_err(|e| {
+                if e.eof {
+                    self.parse_error("Unterminated template")
+                } else {
+                    e
+                }
+            })?;
             if ch.is_u(b'`' as u16) {
                 break (at, true);
             }
@@ -1799,12 +2042,19 @@ impl<'a> Tokenizer<'a> {
                     .previous_token
                     .map(|p| {
                         let t = &self.tokens[p];
-                        t.ty == TT::Name || (t.ty == TT::Punc && matches!(t.value, TokVal::Static(")" | "]")))
+                        t.ty == TT::Name
+                            || (t.ty == TT::Punc && matches!(t.value, TokVal::Static(")" | "]")))
                     })
                     .unwrap_or(false);
                 let escaped = self
                     .read_escaped_char(true, !prev_is_tag, true)
-                    .map_err(|e| if e.eof { self.parse_error("Unterminated template") } else { e })?;
+                    .map_err(|e| {
+                        if e.eof {
+                            self.parse_error("Unterminated template")
+                        } else {
+                            e
+                        }
+                    })?;
                 let end = self.pos.min(self.text.len());
                 if tmp <= end {
                     raw.extend_from_slice(&self.text[tmp..end]);
@@ -1820,7 +2070,11 @@ impl<'a> Tokenizer<'a> {
         let (val, units, raw) = if plain {
             let a = self.byte_of(seg_start);
             let b = self.byte_of(seg_end);
-            (TokVal::Src(a as u32, (b - a) as u32), None, self.src[a..b].to_string())
+            (
+                TokVal::Src(a as u32, (b - a) as u32),
+                None,
+                self.src[a..b].to_string(),
+            )
         } else {
             let (val, units) = Self::finish_units(content);
             (val, units, units_string(&raw))
@@ -1871,9 +2125,13 @@ impl<'a> Tokenizer<'a> {
             if !self.peek_ch().eq("u") {
                 return Err(self.parse_error("Expecting UnicodeEscapeSequence -- uXXXX or u{XXXX}"));
             }
-            let esc = self
-                .read_escaped_char(false, true, false)
-                .map_err(|e| if e.eof { self.parse_error("Unterminated identifier name") } else { e })?;
+            let esc = self.read_escaped_char(false, true, false).map_err(|e| {
+                if e.eof {
+                    self.parse_error("Unterminated identifier name")
+                } else {
+                    e
+                }
+            })?;
             let s = Self::units_to_string(&esc.units[..esc.len as usize]);
             if !is_identifier_start(&string_to_jsch(&s)) {
                 return Err(self.parse_error("First identifier char is an invalid identifier char"));
@@ -1886,7 +2144,9 @@ impl<'a> Tokenizer<'a> {
             return Ok(String::new());
         }
         loop {
-            let Some(&u) = self.text.get(self.pos) else { break };
+            let Some(&u) = self.text.get(self.pos) else {
+                break;
+            };
             if u < 0x80 && u != b'\\' as u16 {
                 if !is_ascii_id_char(u) {
                     break;
@@ -1900,11 +2160,17 @@ impl<'a> Tokenizer<'a> {
                 escaped = true;
                 self.next_ch(false, false)?;
                 if !self.peek_ch().eq("u") {
-                    return Err(self.parse_error("Expecting UnicodeEscapeSequence -- uXXXX or u{XXXX}"));
+                    return Err(
+                        self.parse_error("Expecting UnicodeEscapeSequence -- uXXXX or u{XXXX}")
+                    );
                 }
-                let esc = self
-                    .read_escaped_char(false, true, false)
-                    .map_err(|e| if e.eof { self.parse_error("Unterminated identifier name") } else { e })?;
+                let esc = self.read_escaped_char(false, true, false).map_err(|e| {
+                    if e.eof {
+                        self.parse_error("Unterminated identifier name")
+                    } else {
+                        e
+                    }
+                })?;
                 let s = Self::units_to_string(&esc.units[..esc.len as usize]);
                 if !is_identifier_char(&string_to_jsch(&s)) {
                     return Err(self.parse_error("Invalid escaped identifier char"));
@@ -1926,7 +2192,13 @@ impl<'a> Tokenizer<'a> {
         let mut prev_backslash = false;
         let mut in_class = false;
         loop {
-            let ch = self.next_ch(true, false).map_err(|e| if e.eof { self.parse_error("Unterminated regular expression") } else { e })?;
+            let ch = self.next_ch(true, false).map_err(|e| {
+                if e.eof {
+                    self.parse_error("Unterminated regular expression")
+                } else {
+                    e
+                }
+            })?;
             if is_nl(&ch) {
                 return Err(self.parse_error("Unexpected line terminator"));
             } else if prev_backslash {
@@ -1982,7 +2254,12 @@ impl<'a> Tokenizer<'a> {
                 _ => break,
             }
         }
-        Ok(self.push_token(TT::Operator, TokVal::Static(op), !is_unary_postfix(op), false))
+        Ok(self.push_token(
+            TT::Operator,
+            TokVal::Static(op),
+            !is_unary_postfix(op),
+            false,
+        ))
     }
 
     fn handle_eq_sign(&mut self) -> Result<usize, PErr> {
@@ -2029,7 +2306,11 @@ impl<'a> Tokenizer<'a> {
                         set
                     };
                     let first = units[0].wrapping_sub(b'a' as u16);
-                    if units.len() >= 2 && units.len() <= buf.len() && first < 26 && FIRST >> first & 1 != 0 {
+                    if units.len() >= 2
+                        && units.len() <= buf.len()
+                        && first < 26
+                        && FIRST >> first & 1 != 0
+                    {
                         for (b, &u) in buf.iter_mut().zip(units) {
                             *b = u as u8;
                         }
@@ -2041,7 +2322,8 @@ impl<'a> Tokenizer<'a> {
                 Err(name) => name.as_bytes(),
             };
             if let Some((ty, s)) = classify_word(bytes) {
-                let regex_allowed = ty == TT::Operator || (ty == TT::Keyword && is_kw_before_expr(s));
+                let regex_allowed =
+                    ty == TT::Operator || (ty == TT::Keyword && is_kw_before_expr(s));
                 return self.push_token(ty, TokVal::Static(s), regex_allowed, false);
             }
         }
@@ -2082,7 +2364,11 @@ impl<'a> Tokenizer<'a> {
     }
 
     fn is_option_chain_op(&self) -> bool {
-        let b = if self.pos + 1 < self.text.len() { self.text[self.pos + 1] } else { return false };
+        let b = if self.pos + 1 < self.text.len() {
+            self.text[self.pos + 1]
+        } else {
+            return false;
+        };
         if b != b'.' as u16 {
             return false;
         }
@@ -2196,13 +2482,22 @@ impl<'a> Tokenizer<'a> {
                         b';' => ";",
                         _ => ":",
                     };
-                    return Ok(self.push_token(TT::Punc, TokVal::Static(s), !matches!(c, b']' | b')'), false));
+                    return Ok(self.push_token(
+                        TT::Punc,
+                        TokVal::Static(s),
+                        !matches!(c, b']' | b')'),
+                        false,
+                    ));
                 }
-                b'+' | b'-' | b'*' | b'&' | b'%' | b'<' | b'>' | b'!' | b'|' | b'~' | b'^' => return self.read_operator(None),
+                b'+' | b'-' | b'*' | b'&' | b'%' | b'<' | b'>' | b'!' | b'|' | b'~' | b'^' => {
+                    return self.read_operator(None)
+                }
                 b'#' => return self.read_private_word(),
                 _ => {
                     let ch = self.peek_ch();
-                    return Err(self.parse_error(format!("Unexpected character '{}'", ch.as_string())));
+                    return Err(
+                        self.parse_error(format!("Unexpected character '{}'", ch.as_string()))
+                    );
                 }
             }
         }
@@ -2227,7 +2522,11 @@ impl<'a> Tokenizer<'a> {
         let mut text = self.src_string(self.pos, i);
         let raw = &self.text[self.pos..i];
         if raw.iter().any(|&u| u == 0x0d || u == 0x2028 || u == 0x2029) {
-            text = text.replace("\r\n", "\n").replace('\r', "\n").replace('\u{2028}', "\n").replace('\u{2029}', "\n");
+            text = text
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
+                .replace('\u{2028}', "\n")
+                .replace('\u{2029}', "\n");
         }
         let n = full_char_length(&text) + 2;
         if self.forward(n).is_err() {
@@ -2317,7 +2616,12 @@ impl<'a> Tokenizer<'a> {
         let first = self.index_of_pos(tok.pos)?;
         let made = (first..self.tokens.len())
             .take_while(|&i| self.tokens[i].pos == tok.pos)
-            .find(|&i| self.tokens[i].snap.as_ref().is_some_and(|s| Rc::ptr_eq(s, tok)));
+            .find(|&i| {
+                self.tokens[i]
+                    .snap
+                    .as_ref()
+                    .is_some_and(|s| Rc::ptr_eq(s, tok))
+            });
         Some(made.unwrap_or(first))
     }
 
@@ -2402,9 +2706,16 @@ mod tests {
     /// runtime's.
     #[test]
     fn unicode_id() {
-        assert!(is_identifier_start(&string_to_jsch("\u{1d49c}")) && !is_identifier_start(&JsCh::one(0xd835)));
-        assert!(!is_identifier_start(&JsCh::two(0x61, 0x62)) && !is_identifier_start(&JsCh::empty()));
-        assert!(!is_identifier_start(&JsCh::one(0x1c80)) && !is_identifier_start(&JsCh::one(0x860)));
+        assert!(
+            is_identifier_start(&string_to_jsch("\u{1d49c}"))
+                && !is_identifier_start(&JsCh::one(0xd835))
+        );
+        assert!(
+            !is_identifier_start(&JsCh::two(0x61, 0x62)) && !is_identifier_start(&JsCh::empty())
+        );
+        assert!(
+            !is_identifier_start(&JsCh::one(0x1c80)) && !is_identifier_start(&JsCh::one(0x860))
+        );
         assert!(is_identifier_char(&JsCh::one(0x200c)) && !is_identifier_char(&JsCh::one(0x1c80)));
     }
 
@@ -2417,10 +2728,16 @@ mod tests {
             (is_legacy_octal_literal, r"\A0[0-7]+\z"),
             (is_octal_literal, r"(?i)\A0o[0-7]+\z"),
             (is_binary_literal, r"(?i)\A0b[01]+\z"),
-            (is_decimal_literal, r"(?i)\A\d*\.?\d*(?:e[+-]?\d*(?:\d\.?|\.?\d)\d*)?\z"),
+            (
+                is_decimal_literal,
+                r"(?i)\A\d*\.?\d*(?:e[+-]?\d*(?:\d\.?|\.?\d)\d*)?\z",
+            ),
             (is_bigint_literal, r"(?i)\A(0[xob])?[0-9a-f]+n\z"),
         ];
-        let cases: Vec<(fn(&str) -> bool, Regex)> = cases.into_iter().map(|(f, re)| (f, Regex::new(re).unwrap())).collect();
+        let cases: Vec<(fn(&str) -> bool, Regex)> = cases
+            .into_iter()
+            .map(|(f, re)| (f, Regex::new(re).unwrap()))
+            .collect();
         let alphabet = b"0178.eE+-xXoObnNaF_g";
         let mut s = String::new();
         for len in 0..=5u32 {

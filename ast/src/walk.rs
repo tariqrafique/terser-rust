@@ -17,7 +17,7 @@
 //! - `Catch` and `Finally` hold their statements in a `Block` node, where terser's `AST_Catch` and
 //!   `AST_Finally` are blocks themselves. (`Try`'s `Block` is terser's `AST_TryBlock`.)
 
-use crate::{Data, DefKind, FuncKind, Key, MethodKind, N, Node, NodeId, Seg, SymKind};
+use crate::{Data, DefKind, FuncKind, Key, MethodKind, Node, NodeId, Seg, SymKind, N};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -98,7 +98,7 @@ pub fn data_children<F: FnMut(&N) + ?Sized>(data: &Data, f: &mut F) {
 
 #[inline(never)]
 fn data_children_of<F: FnMut(&N) + ?Sized>(data: &Data, f: &mut F) {
-    let o =|x: &Option<N>, f: &mut F| {
+    let o = |x: &Option<N>, f: &mut F| {
         if let Some(v) = x {
             f(v)
         }
@@ -131,14 +131,22 @@ fn data_children_of<F: FnMut(&N) + ?Sized>(data: &Data, f: &mut F) {
             f(body)
         }
         // AST_For: init, condition, step, body
-        Data::For { init, cond, step, body } => {
+        Data::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
             o(init, f);
             o(cond, f);
             o(step, f);
             f(body)
         }
         // AST_ForIn, AST_ForOf: init, object, body
-        Data::ForIn { init, object, body } | Data::ForOf { init, object, body, .. } => {
+        Data::ForIn { init, object, body }
+        | Data::ForOf {
+            init, object, body, ..
+        } => {
             f(init);
             f(object);
             f(body)
@@ -162,7 +170,11 @@ fn data_children_of<F: FnMut(&N) + ?Sized>(data: &Data, f: &mut F) {
         // AST_Default; AST_ClassStaticBlock
         Data::Default { body } | Data::StaticBlock { body } => l(body, f),
         // AST_Try: body (AST_TryBlock), bcatch, bfinally
-        Data::Try { body, catch, finally } => {
+        Data::Try {
+            body,
+            catch,
+            finally,
+        } => {
             f(body);
             o(catch, f);
             o(finally, f)
@@ -182,13 +194,20 @@ fn data_children_of<F: FnMut(&N) + ?Sized>(data: &Data, f: &mut F) {
             o(value, f)
         }
         // AST_Defun, AST_Function, AST_Arrow, AST_Accessor (AST_Lambda): name, argnames, body
-        Data::Func { name, args, body, .. } => {
+        Data::Func {
+            name, args, body, ..
+        } => {
             o(name, f);
             l(args, f);
             l(body, f)
         }
         // AST_DefClass, AST_ClassExpression (AST_Class): name, extends, properties
-        Data::Class { name, extends, props, .. } => {
+        Data::Class {
+            name,
+            extends,
+            props,
+            ..
+        } => {
             o(name, f);
             o(extends, f);
             l(props, f)
@@ -199,7 +218,12 @@ fn data_children_of<F: FnMut(&N) + ?Sized>(data: &Data, f: &mut F) {
         // AST_Break, AST_Continue (AST_LoopControl): label
         Data::Break { label } | Data::Continue { label } => o(label, f),
         // AST_Import: imported_name, imported_names, module_name. Not attributes.
-        Data::Import { imported_name, imported_names, module_name, .. } => {
+        Data::Import {
+            imported_name,
+            imported_names,
+            module_name,
+            ..
+        } => {
             o(imported_name, f);
             if let Some(v) = imported_names {
                 l(v, f)
@@ -208,7 +232,13 @@ fn data_children_of<F: FnMut(&N) + ?Sized>(data: &Data, f: &mut F) {
         }
         // AST_Export: exported_definition, exported_value, exported_names, module_name. Not
         // attributes.
-        Data::Export { names, value, definition, module_name, .. } => {
+        Data::Export {
+            names,
+            value,
+            definition,
+            module_name,
+            ..
+        } => {
             o(definition, f);
             o(value, f);
             if let Some(v) = names {
@@ -260,7 +290,9 @@ fn data_children_of<F: FnMut(&N) + ?Sized>(data: &Data, f: &mut F) {
         // AST_UnaryPrefix, AST_UnaryPostfix: expression
         Data::Unary { expr, .. } => f(expr),
         // AST_Binary, AST_Assign, AST_DefaultAssign: left, right
-        Data::Binary { left, right, .. } | Data::Assign { left, right, .. } | Data::DefaultAssign { left, right } => {
+        Data::Binary { left, right, .. }
+        | Data::Assign { left, right, .. }
+        | Data::DefaultAssign { left, right } => {
             f(left);
             f(right)
         }
@@ -352,13 +384,16 @@ pub fn map_children_same(n: &N, f: &mut dyn FnMut(&N) -> N) -> N {
         at += 1;
         m.unwrap_or_else(|| Rc::clone(c))
     });
-    debug_assert_eq!(at, count, "map_children_same: transform_children and map_data disagree");
+    debug_assert_eq!(
+        at, count,
+        "map_children_same: transform_children and map_data disagree"
+    );
     n.rebuild(data)
 }
 
 /// The data of [`map_children`], before it is a node.
 fn map_data(n: &N, f: &mut dyn FnMut(&N) -> N) -> Data {
-    let o =|x: &Option<N>, f: &mut dyn FnMut(&N) -> N| x.as_ref().map(|v| f(v));
+    let o = |x: &Option<N>, f: &mut dyn FnMut(&N) -> N| x.as_ref().map(|v| f(v));
     let l = |xs: &[N], f: &mut dyn FnMut(&N) -> N| xs.iter().map(|v| f(v)).collect::<Vec<N>>();
     let key = |k: &Key, f: &mut dyn FnMut(&N) -> N| match k {
         Key::Computed(e) => Key::Computed(f(e)),
@@ -368,23 +403,94 @@ fn map_data(n: &N, f: &mut dyn FnMut(&N) -> N) -> Data {
         Data::Toplevel { body } => Data::Toplevel { body: l(body, f) },
         Data::Simple { body } => Data::Simple { body: f(body) },
         Data::Block { body } => Data::Block { body: l(body, f) },
-        Data::Labeled { label, body } => Data::Labeled { label: f(label), body: f(body) },
-        Data::Do { body, cond } => Data::Do { body: f(body), cond: f(cond) },
-        Data::While { cond, body } => Data::While { cond: f(cond), body: f(body) },
-        Data::For { init, cond, step, body } => Data::For { init: o(init, f), cond: o(cond, f), step: o(step, f), body: f(body) },
-        Data::ForIn { init, object, body } => Data::ForIn { init: f(init), object: f(object), body: f(body) },
-        Data::ForOf { init, object, body, await_ } => Data::ForOf { init: f(init), object: f(object), body: f(body), await_: *await_ },
-        Data::With { expr, body } => Data::With { expr: f(expr), body: f(body) },
-        Data::If { cond, body, alt } => Data::If { cond: f(cond), body: f(body), alt: o(alt, f) },
-        Data::Switch { expr, body } => Data::Switch { expr: f(expr), body: l(body, f) },
-        Data::Case { expr, body } => Data::Case { expr: f(expr), body: l(body, f) },
+        Data::Labeled { label, body } => Data::Labeled {
+            label: f(label),
+            body: f(body),
+        },
+        Data::Do { body, cond } => Data::Do {
+            body: f(body),
+            cond: f(cond),
+        },
+        Data::While { cond, body } => Data::While {
+            cond: f(cond),
+            body: f(body),
+        },
+        Data::For {
+            init,
+            cond,
+            step,
+            body,
+        } => Data::For {
+            init: o(init, f),
+            cond: o(cond, f),
+            step: o(step, f),
+            body: f(body),
+        },
+        Data::ForIn { init, object, body } => Data::ForIn {
+            init: f(init),
+            object: f(object),
+            body: f(body),
+        },
+        Data::ForOf {
+            init,
+            object,
+            body,
+            await_,
+        } => Data::ForOf {
+            init: f(init),
+            object: f(object),
+            body: f(body),
+            await_: *await_,
+        },
+        Data::With { expr, body } => Data::With {
+            expr: f(expr),
+            body: f(body),
+        },
+        Data::If { cond, body, alt } => Data::If {
+            cond: f(cond),
+            body: f(body),
+            alt: o(alt, f),
+        },
+        Data::Switch { expr, body } => Data::Switch {
+            expr: f(expr),
+            body: l(body, f),
+        },
+        Data::Case { expr, body } => Data::Case {
+            expr: f(expr),
+            body: l(body, f),
+        },
         Data::Default { body } => Data::Default { body: l(body, f) },
-        Data::Try { body, catch, finally } => Data::Try { body: f(body), catch: o(catch, f), finally: o(finally, f) },
-        Data::Catch { arg, body } => Data::Catch { arg: o(arg, f), body: f(body) },
+        Data::Try {
+            body,
+            catch,
+            finally,
+        } => Data::Try {
+            body: f(body),
+            catch: o(catch, f),
+            finally: o(finally, f),
+        },
+        Data::Catch { arg, body } => Data::Catch {
+            arg: o(arg, f),
+            body: f(body),
+        },
         Data::Finally { body } => Data::Finally { body: f(body) },
-        Data::Defs { kind, defs, await_ } => Data::Defs { kind: *kind, defs: l(defs, f), await_: *await_ },
-        Data::VarDef { name, value } => Data::VarDef { name: f(name), value: o(value, f) },
-        Data::Func { kind, name, args, body, async_, generator } => Data::Func {
+        Data::Defs { kind, defs, await_ } => Data::Defs {
+            kind: *kind,
+            defs: l(defs, f),
+            await_: *await_,
+        },
+        Data::VarDef { name, value } => Data::VarDef {
+            name: f(name),
+            value: o(value, f),
+        },
+        Data::Func {
+            kind,
+            name,
+            args,
+            body,
+            async_,
+            generator,
+        } => Data::Func {
             kind: *kind,
             name: o(name, f),
             args: l(args, f),
@@ -392,28 +498,70 @@ fn map_data(n: &N, f: &mut dyn FnMut(&N) -> N) -> Data {
             async_: *async_,
             generator: *generator,
         },
-        Data::Class { stmt, name, extends, props } => Data::Class { stmt: *stmt, name: o(name, f), extends: o(extends, f), props: l(props, f) },
+        Data::Class {
+            stmt,
+            name,
+            extends,
+            props,
+        } => Data::Class {
+            stmt: *stmt,
+            name: o(name, f),
+            extends: o(extends, f),
+            props: l(props, f),
+        },
         Data::Return { value } => Data::Return { value: o(value, f) },
         Data::Throw { value } => Data::Throw { value: f(value) },
         Data::Break { label } => Data::Break { label: o(label, f) },
         Data::Continue { label } => Data::Continue { label: o(label, f) },
-        Data::Import { imported_name, imported_names, module_name, attributes } => Data::Import {
+        Data::Import {
+            imported_name,
+            imported_names,
+            module_name,
+            attributes,
+        } => Data::Import {
             imported_name: o(imported_name, f),
             imported_names: imported_names.as_ref().map(|v| l(v, f)),
             module_name: f(module_name),
             attributes: attributes.clone(),
         },
-        Data::Export { is_default, names, value, definition, module_name, attributes } => {
+        Data::Export {
+            is_default,
+            names,
+            value,
+            definition,
+            module_name,
+            attributes,
+        } => {
             let definition = o(definition, f);
             let value = o(value, f);
             let names = names.as_ref().map(|v| l(v, f));
             let module_name = o(module_name, f);
-            Data::Export { is_default: *is_default, names, value, definition, module_name, attributes: attributes.clone() }
+            Data::Export {
+                is_default: *is_default,
+                names,
+                value,
+                definition,
+                module_name,
+                attributes: attributes.clone(),
+            }
         }
-        Data::NameMap { foreign, name } => Data::NameMap { foreign: f(foreign), name: f(name) },
-        Data::Array { elements } => Data::Array { elements: l(elements, f) },
+        Data::NameMap { foreign, name } => Data::NameMap {
+            foreign: f(foreign),
+            name: f(name),
+        },
+        Data::Array { elements } => Data::Array {
+            elements: l(elements, f),
+        },
         Data::Object { props } => Data::Object { props: l(props, f) },
-        Data::Prop { method, key: k, value, static_, private, generator, async_ } => Data::Prop {
+        Data::Prop {
+            method,
+            key: k,
+            value,
+            static_,
+            private,
+            generator,
+            async_,
+        } => Data::Prop {
             method: *method,
             key: key(k, f),
             value: f(value),
@@ -422,22 +570,93 @@ fn map_data(n: &N, f: &mut dyn FnMut(&N) -> N) -> Data {
             generator: *generator,
             async_: *async_,
         },
-        Data::Field { key: k, value, static_, private } => Data::Field { key: key(k, f), value: o(value, f), static_: *static_, private: *private },
+        Data::Field {
+            key: k,
+            value,
+            static_,
+            private,
+        } => Data::Field {
+            key: key(k, f),
+            value: o(value, f),
+            static_: *static_,
+            private: *private,
+        },
         Data::StaticBlock { body } => Data::StaticBlock { body: l(body, f) },
         Data::Spread { expr } => Data::Spread { expr: f(expr) },
-        Data::Destructuring { array, names } => Data::Destructuring { array: *array, names: l(names, f) },
+        Data::Destructuring { array, names } => Data::Destructuring {
+            array: *array,
+            names: l(names, f),
+        },
         Data::Seq { exprs } => Data::Seq { exprs: l(exprs, f) },
-        Data::Dot { expr, prop, optional, quote, private } => Data::Dot { expr: f(expr), prop: prop.clone(), optional: *optional, quote: *quote, private: *private },
-        Data::Sub { expr, prop, optional } => Data::Sub { expr: f(expr), prop: f(prop), optional: *optional },
+        Data::Dot {
+            expr,
+            prop,
+            optional,
+            quote,
+            private,
+        } => Data::Dot {
+            expr: f(expr),
+            prop: prop.clone(),
+            optional: *optional,
+            quote: *quote,
+            private: *private,
+        },
+        Data::Sub {
+            expr,
+            prop,
+            optional,
+        } => Data::Sub {
+            expr: f(expr),
+            prop: f(prop),
+            optional: *optional,
+        },
         Data::Chain { expr } => Data::Chain { expr: f(expr) },
-        Data::Call { expr, args, optional, is_new } => Data::Call { expr: f(expr), args: l(args, f), optional: *optional, is_new: *is_new },
-        Data::Unary { op, expr, prefix } => Data::Unary { op: op.clone(), expr: f(expr), prefix: *prefix },
-        Data::Binary { op, left, right } => Data::Binary { op: op.clone(), left: f(left), right: f(right) },
-        Data::Assign { op, left, right, logical } => Data::Assign { op: op.clone(), left: f(left), right: f(right), logical: *logical },
-        Data::DefaultAssign { left, right } => Data::DefaultAssign { left: f(left), right: f(right) },
-        Data::Cond { cond, cons, alt } => Data::Cond { cond: f(cond), cons: f(cons), alt: f(alt) },
+        Data::Call {
+            expr,
+            args,
+            optional,
+            is_new,
+        } => Data::Call {
+            expr: f(expr),
+            args: l(args, f),
+            optional: *optional,
+            is_new: *is_new,
+        },
+        Data::Unary { op, expr, prefix } => Data::Unary {
+            op: op.clone(),
+            expr: f(expr),
+            prefix: *prefix,
+        },
+        Data::Binary { op, left, right } => Data::Binary {
+            op: op.clone(),
+            left: f(left),
+            right: f(right),
+        },
+        Data::Assign {
+            op,
+            left,
+            right,
+            logical,
+        } => Data::Assign {
+            op: op.clone(),
+            left: f(left),
+            right: f(right),
+            logical: *logical,
+        },
+        Data::DefaultAssign { left, right } => Data::DefaultAssign {
+            left: f(left),
+            right: f(right),
+        },
+        Data::Cond { cond, cons, alt } => Data::Cond {
+            cond: f(cond),
+            cons: f(cons),
+            alt: f(alt),
+        },
         Data::Await { expr } => Data::Await { expr: f(expr) },
-        Data::Yield { expr, star } => Data::Yield { expr: o(expr, f), star: *star },
+        Data::Yield { expr, star } => Data::Yield {
+            expr: o(expr, f),
+            star: *star,
+        },
         Data::Template { segments } => Data::Template {
             segments: segments
                 .iter()
@@ -447,8 +666,14 @@ fn map_data(n: &N, f: &mut dyn FnMut(&N) -> N) -> Data {
                 })
                 .collect(),
         },
-        Data::TaggedTemplate { tag, template } => Data::TaggedTemplate { tag: f(tag), template: f(template) },
-        Data::PrivateIn { key: k, value } => Data::PrivateIn { key: f(k), value: f(value) },
+        Data::TaggedTemplate { tag, template } => Data::TaggedTemplate {
+            tag: f(tag),
+            template: f(template),
+        },
+        Data::PrivateIn { key: k, value } => Data::PrivateIn {
+            key: f(k),
+            value: f(value),
+        },
         Data::Directive { .. }
         | Data::Empty
         | Data::Debugger
@@ -600,7 +825,12 @@ pub fn terser_type(n: &Node) -> &'static str {
         Data::Array { .. } => "Array",
         Data::Hole => "Hole",
         Data::Object { .. } => "Object",
-        Data::Prop { method, key, private, .. } => match (method, *private || matches!(key, Key::Private(_))) {
+        Data::Prop {
+            method,
+            key,
+            private,
+            ..
+        } => match (method, *private || matches!(key, Key::Private(_))) {
             (None, _) => "ObjectKeyVal",
             (Some(MethodKind::Get), false) => "ObjectGetter",
             (Some(MethodKind::Set), false) => "ObjectSetter",
